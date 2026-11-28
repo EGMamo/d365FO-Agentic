@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { credentialEntryCode } from './login.js';
+import { credentialEntryCode, trustedRunCodeTool } from './login.js';
 
 const secret = 'fake-password-for-isolated-tests';
 function fixture(over: { origin?: string; name?: string; type?: string; action?: string; hidden?: boolean; nested?: boolean; duplicate?: boolean; redirectOnInput?: boolean } = {}) {
@@ -70,5 +70,14 @@ describe('atomic credential entry', () => {
     const page = fixture({ redirectOnInput: true });
     await assert.rejects(page.execute(), /Credential entry refused/);
     assert.equal(page.submitted(), false);
+  });
+});
+
+describe('trustedRunCodeTool', () => {
+  it('prefers browser_run_code_unsafe from Playwright MCP 0.0.82+, else the legacy name', () => {
+    assert.equal(trustedRunCodeTool([{ name: 'browser_run_code_unsafe' }, { name: 'browser_click' }]), 'browser_run_code_unsafe');
+    assert.equal(trustedRunCodeTool([{ name: 'browser_run_code' }]), 'browser_run_code');
+    assert.equal(trustedRunCodeTool([{ name: 'browser_evaluate' }]), undefined);
+    assert.equal(trustedRunCodeTool(undefined), undefined);
   });
 });

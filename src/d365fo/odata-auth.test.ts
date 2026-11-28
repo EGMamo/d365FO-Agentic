@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -52,6 +52,8 @@ describe('tenant discovery and errors', () => {
   it('reads the tenant from the 401 challenge', async () => {
     const f = (async () => new Response('', { status: 401, headers: { 'www-authenticate': 'authorization_uri="https://login.windows.net/Contoso.onmicrosoft.com/oauth2/authorize", Bearer' } })) as typeof fetch;
     assert.equal(await discoverTenant(ORIGIN, f), 'Contoso.onmicrosoft.com');
+    assert.equal(await discoverTenant(ORIGIN, (async () => new Response('', { status: 302, headers: { location: 'https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/authorize?client_id=x' } })) as typeof fetch), 'contoso.onmicrosoft.com');
+    assert.equal(await discoverTenant(ORIGIN, (async () => new Response('', { status: 401, headers: { 'www-authenticate': 'authorization_uri="https://login.microsoftonline.com/common/oauth2/authorize"' } })) as typeof fetch), undefined);
     assert.equal(await discoverTenant(ORIGIN, (async () => new Response('', { status: 401 })) as typeof fetch), undefined);
     assert.equal(await discoverTenant(ORIGIN, (async () => { throw new Error('offline'); }) as typeof fetch), undefined);
   });
@@ -60,7 +62,10 @@ describe('tenant discovery and errors', () => {
     assert.match(describeTokenError({ error: 'interaction_required', error_description: 'AADSTS50076: MFA' }), /multi-factor[\s\S]*browser/);
     assert.match(describeTokenError({ error_description: 'AADSTS50126: Error validating credentials' }), /refused the username or password/);
     assert.match(describeTokenError({ error: 'invalid_grant', error_description: 'AADSTS700082: expired' }, true), /expired[\s\S]*Sign in again/);
-    assert.match(describeTokenError({ error_description: 'AADSTS65001: no consent' }), /administrator/);
+    assert.match(describeTokenError({ error_description: 'AADSTS65001: no consent' }), /Azure CLI/);
+    assert.match(describeTokenError({ error_description: 'AADSTS65001: no consent' }, false, '11111111-2222-3333-4444-555555555555'), /11111111-2222-3333-4444-555555555555[\s\S]*user_impersonation/);
+    assert.match(describeTokenError({ error_description: 'AADSTS7000218: client_secret required' }), /Allow public client flows/);
+    assert.match(describeTokenError({ error_description: 'AADSTS50194: not multi-tenant' }), /single-tenant[\s\S]*reachable/);
     assert.match(describeTokenError({ error: 'weird', error_description: 'Something odd\nmore' }), /^Microsoft refused the sign-in for data access: Something odd$/);
   });
 
@@ -189,6 +194,7 @@ describe('a custom client id (D365_MCP_CLIENT_ID)', () => {
   it('defaults to the Azure CLI client, accepts a GUID and rejects anything else', () => {
     assert.equal(dataClientId({}), PUBLIC_CLIENT_ID);
     assert.equal(dataClientId({ D365_MCP_CLIENT_ID: `  ${OWN} ` }), OWN);
+    assert.equal(dataClientId({ D365_MCP_CLIENT_ID: OWN.toUpperCase() }), OWN);
     assert.throws(() => dataClientId({ D365_MCP_CLIENT_ID: 'my-app' }), /must be the Application \(client\) ID/);
   });
 
@@ -201,7 +207,7 @@ describe('a custom client id (D365_MCP_CLIENT_ID)', () => {
     const login = tokenEndpoint(() => json({ access_token: jwt({ upn: 'jo@contoso.com' }), refresh_token: 'r1', expires_in: 3600 }));
     let authorizeUrl = '';
     const source = new BrowserTokenSource(ORIGIN, file, login.f, () => 0, OWN);
-    await source.login({ tenant: 'contoso.com', open: async (url) => { authorizeUrl = url; const u = new URL(url); await fetch(`${u.searchParams.get('redirect_uri')}/?code=c&state=${u.searchParams.get('state')}`); } });
+    await source.login({ tenant: 'contoso.com', open: async (url) => { authorizeUrl = url; const u = new URL(url); await fetch(`${u.searchParams.get('redirect_uri')!.replace('localhost', '127.0.0.1')}/?code=c&state=${u.searchParams.get('state')}`); } });
     assert.equal(new URL(authorizeUrl).searchParams.get('client_id'), OWN);
     assert.equal(login.forms[0].get('client_id'), OWN);
     assert.equal(JSON.parse(await readFile(file, 'utf8')).clientId, OWN);
@@ -210,12 +216,41 @@ describe('a custom client id (D365_MCP_CLIENT_ID)', () => {
     assert.equal(later.forms[0].get('client_id'), OWN);
   });
 
+  it('uses the configured client for the password and browser sources a run builds', async () => {
+    const password = tokenEndpoint(() => json({ access_token: 'T', expires_in: 3600 }));
+    await createODataTokenSource({ D365_BASE_URL: ORIGIN, D365_ODATA_AUTH: 'password', D365_USERNAME: 'u', D365_PASSWORD: 'p', D365_MCP_CLIENT_ID: OWN.toUpperCase() } as AppConfig, { fetch: password.f }).token();
+    const passwordForm = password.forms.find((form) => form.get('grant_type') === 'password');
+    assert.equal(passwordForm?.get('client_id'), OWN);
+    const home = await mkdtemp(join(tmpdir(), 'odata-home-'));
+    const file = signInFile({ PROFILE_ID: 'abc12345' }, home);
+    await mkdir(join(home, 'odata'), { recursive: true });
+    await writeFile(file, JSON.stringify({ origin: ORIGIN, tenant: 'contoso.com', refreshToken: 'r', clientId: OWN.toUpperCase() }));
+    const browser = tokenEndpoint(() => json({ access_token: 'T2', expires_in: 3600 }));
+    await createODataTokenSource({ D365_BASE_URL: ORIGIN, D365_ODATA_AUTH: 'browser', PROFILE_ID: 'abc12345', D365_MCP_CLIENT_ID: OWN } as AppConfig, { fetch: browser.f, home }).token();
+    assert.equal(browser.forms[0].get('client_id'), OWN);
+    assert.equal(browser.forms[0].get('refresh_token'), 'r');
+  });
+
   it('does not reuse a sign-in made by another app, and the Azure CLI mode refuses a custom client', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'odata-'));
     const file = join(dir, 'p.json');
+    await writeFile(file, JSON.stringify({ origin: ORIGIN, tenant: 'contoso.com', refreshToken: 'r', clientId: OWN.toUpperCase() }));
+    assert.equal((await new BrowserTokenSource(ORIGIN, file, undefined, undefined, OWN).status()).signedIn, true);
     await writeFile(file, JSON.stringify({ origin: ORIGIN, tenant: 'contoso.com', refreshToken: 'r' }));
-    assert.equal((await new BrowserTokenSource(ORIGIN, file, undefined, undefined, OWN).status()).signedIn, false);
+    const ep = tokenEndpoint(() => json({ access_token: 'nope' }));
+    const source = new BrowserTokenSource(ORIGIN, file, ep.f, undefined, OWN);
+    assert.equal((await source.status()).signedIn, false);
+    await assert.rejects(source.token(), /Not signed in for data access/);
+    assert.equal(ep.forms.length, 0, 'another app\'s refresh token is not sent');
     assert.equal((await new BrowserTokenSource(ORIGIN, file).status()).signedIn, true);
     assert.throws(() => createODataTokenSource({ D365_BASE_URL: ORIGIN, D365_ODATA_AUTH: 'azure-cli', D365_MCP_CLIENT_ID: OWN } as AppConfig), /cannot use D365_MCP_CLIENT_ID/);
+    assert.equal(createODataTokenSource({ D365_BASE_URL: ORIGIN, D365_ODATA_AUTH: 'azure-cli', D365_MCP_CLIENT_ID: PUBLIC_CLIENT_ID.toUpperCase() } as AppConfig).mode, 'azure-cli');
+  });
+
+  it('explains a password grant the app refuses and a single-tenant app sent to organizations', async () => {
+    const secret = tokenEndpoint(() => json({ error: 'invalid_client', error_description: 'AADSTS7000218: The request body must contain client_assertion or client_secret' }, 400));
+    await assert.rejects(new PasswordTokenSource(ORIGIN, 'u', 'p', 'contoso.com', secret.f, Date.now, OWN).token(), /Allow public client flows/);
+    const single = tokenEndpoint(() => json({ error: 'invalid_request', error_description: 'AADSTS50194: Application is not configured as a multi-tenant application' }, 400));
+    await assert.rejects(new PasswordTokenSource(ORIGIN, 'u', 'p', 'organizations', single.f, Date.now, OWN).token(), /single-tenant/);
   });
 });

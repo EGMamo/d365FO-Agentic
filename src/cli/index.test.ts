@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 
@@ -21,5 +25,20 @@ describe('d365fo-agent CLI', () => {
     const res = spawnSync(process.execPath, [cli, '--version'], { encoding: 'utf8', timeout: 30_000 });
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout.trim(), /^\d+\.\d+\.\d+$/);
+  });
+
+  it('forgets a data-access sign-in when the client id is not a GUID', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'd365-logout-'));
+    const file = join(home, 'odata', 'abc12345.json');
+    await mkdir(join(home, 'odata'), { recursive: true });
+    await writeFile(file, JSON.stringify({ origin: 'https://x.sandbox.operations.dynamics.com', tenant: 'contoso.com', refreshToken: 'r' }));
+    const res = spawnSync(process.execPath, [cli, 'd365-data-login', '--logout'], {
+      encoding: 'utf8',
+      timeout: 30_000,
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, D365FO_AGENT_HOME: home, D365FO_PROFILE: '', D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_MCP_CLIENT_ID: 'not-a-guid', PROFILE_ID: 'abc12345', LLM_PROVIDER: 'anthropic' },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /removed/);
+    assert.equal(existsSync(file), false);
   });
 });

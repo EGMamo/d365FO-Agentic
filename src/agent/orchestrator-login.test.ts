@@ -19,7 +19,7 @@ const config = (dir = '.'): AppConfig => ({
   D365_COMPANY: 'USMF', LLM_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'k', AGENT_DRY_RUN: false,
   AGENT_VERBOSE: false, AGENT_MAX_STEPS: 5, AGENT_LEARN_PAGES: false, AGENT_FNO_AUTO_WAIT: false, REPORT_DIR: dir,
 }) as AppConfig;
-const trustedTool = { server: 'playwright', name: 'browser_run_code', description: '', inputSchema: { properties: { code: {} } } };
+const trustedTool = { server: 'playwright', name: 'browser_run_code_unsafe', description: '', inputSchema: { properties: { code: {} } } };
 
 describe('D365 login credentials', () => {
   it('keeps credentials out of the prompt and exposes only the limited credential request to the model', () => {
@@ -44,12 +44,13 @@ describe('D365 login credentials', () => {
       return turns.shift()!;
     } };
     const mcp = { async listTools() { return [trustedTool]; }, async callTool(server: string, tool: string, args: Record<string, unknown>) {
-      assert.equal(server, 'playwright'); assert.equal(tool, 'browser_run_code'); typed.push(args);
+      assert.equal(server, 'playwright'); assert.equal(tool, 'browser_run_code_unsafe'); typed.push(args);
       return { content: 'untrusted tool echo ' + SECRET_PASS, isError: false };
     } };
     const res = await new AgentOrchestrator({ cfg: config(dir), llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.equal(res.outcome, 'passed');
     assert.ok(toolsSeen.includes(CREDENTIAL_TOOL_NAME));
+    assert.ok(!toolsSeen.includes('playwright__browser_run_code_unsafe'));
     assert.ok(!toolsSeen.includes('playwright__browser_run_code'));
     assert.equal(typed.length, 2);
     assert.ok(String(typed[0].code).includes(SECRET_USER));

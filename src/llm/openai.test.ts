@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
-import { normalizeOpenAiBaseUrl, OpenAiCompatibleProvider, toWireMessages } from './openai.js';
+import { normalizeOpenAiBaseUrl, OpenAiCompatibleProvider, sanitizeToolName, toWireMessages } from './openai.js';
 import { createLlmProvider } from './index.js';
 import { checkAnthropicEndpoint } from './endpoint.js';
 import { toUnavailable } from './errors.js';
@@ -71,6 +71,7 @@ describe('OpenAI-compatible gateway adapter', () => {
       { role: 'tool', tool_call_id: 'call_1', content: '{"run":null}' },
     ]);
     assert.deepEqual(sent.body.tools, [{ type: 'function', function: { name: 'list_profiles', description: 'List', parameters: { type: 'object', properties: {} } } }]);
+    assert.equal(sent.body.tool_choice, 'required');
     assert.deepEqual(answer, {
       text: '',
       toolCalls: [{ id: 'call_9', name: 'list_profiles', arguments: { all: true } }],
@@ -89,6 +90,13 @@ describe('OpenAI-compatible gateway adapter', () => {
     handler = (_req, _body, res) => json(res, 200, { choices: [{ finish_reason: 'tool_calls', message: { tool_calls: [{ function: { name: 'get_run', arguments: '{oops' } }] } }] });
     const call = await llm().complete({ messages: [{ role: 'user', content: 'x' }] });
     assert.deepEqual(call.toolCalls, [{ id: 'call_0', name: 'get_run', arguments: {} }]);
+
+    handler = (_req, _body, res) => json(res, 200, {
+      choices: [{ finish_reason: 'tool_calls', message: { tool_calls: [{ id: 'c1', function: { name: 'd365_odata_query<|channel|>commentary', arguments: '{"top":1}' } }] } }],
+    });
+    const channel = await llm().complete({ messages: [{ role: 'user', content: 'x' }], tools: [{ name: 'd365_odata_query', description: 'q', inputSchema: { type: 'object', properties: {} } }] });
+    assert.deepEqual(channel.toolCalls, [{ id: 'c1', name: 'd365_odata_query', arguments: { top: 1 } }]);
+    assert.equal(sanitizeToolName('browser_navigate<|channel|>analysis'), 'browser_navigate');
   });
 
   it('reports HTTP failures with their status, so auth and outages are classified', async () => {

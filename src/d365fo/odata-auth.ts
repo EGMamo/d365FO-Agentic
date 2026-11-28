@@ -17,8 +17,9 @@ import { AzureCliTokenSource, type AzResult, type AzRunner, AZ_INSTALL_HINT } fr
  *   accounts without MFA.
  * - azure-cli: the Microsoft account of `az login`.
  *
- * No app registration is needed: sign-in uses Microsoft's public Azure CLI client id, which the Azure SDKs use as
- * the default for interactive sign-in too.
+ * By default no app registration is needed: sign-in uses Microsoft's public Azure CLI client id, which the Azure
+ * SDKs use for interactive sign-in too. D365_MCP_CLIENT_ID uses your own public Entra app for the browser and
+ * password sign-ins. The Azure CLI sign-in always uses the Azure CLI app.
  */
 export type ODataAuthMode = 'browser' | 'password' | 'azure-cli';
 
@@ -52,12 +53,28 @@ export function fnoOrigin(baseUrl: string | undefined): string {
   return url.origin;
 }
 
-/** The tenant F&O asks for tokens from, read from its 401 challenge, so a guest account signs in to the right directory. */
+const MULTI_TENANT_ALIAS = /^(common|organizations|consumers)$/i;
+
+/** A directory id from a Microsoft login URL. `common` and `organizations` are not a tenant: a single-tenant app cannot use them. */
+function tenantIn(value: string | null): string | undefined {
+  if (!value) return undefined;
+  const re = /https?:\/\/(?:login\.microsoftonline\.com|login\.windows\.net)\/([^/?#"'\s]+)/gi;
+  for (const match of value.matchAll(re)) {
+    let tenant = match[1];
+    try { tenant = decodeURIComponent(tenant); } catch { /* the raw segment is all there is */ }
+    if (TENANT.test(tenant) && !MULTI_TENANT_ALIAS.test(tenant)) return tenant;
+  }
+  return undefined;
+}
+
+/**
+ * The tenant F&O asks for tokens from, so a guest account and a single-tenant app sign in to the right directory.
+ * Read from the 401 challenge, or from a login redirect when that challenge is missing.
+ */
 export async function discoverTenant(origin: string, f: Fetch = fetch): Promise<string | undefined> {
   try {
     const res = await f(`${origin}/data`, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
-    const m = /authorization_uri="https?:\/\/[^/"]+\/([^/"]+)\//i.exec(res.headers.get('www-authenticate') ?? '');
-    return m && TENANT.test(m[1]) ? m[1] : undefined;
+    return tenantIn(res.headers.get('www-authenticate')) ?? tenantIn(res.headers.get('location'));
   } catch {
     return undefined;
   }
@@ -65,9 +82,10 @@ export async function discoverTenant(origin: string, f: Fetch = fetch): Promise<
 
 interface TokenResponse { access_token?: string; refresh_token?: string; expires_in?: number | string; error?: string; error_description?: string }
 
-/** Plain-words reason for a refused token request. */
-export function describeTokenError(body: { error?: string; error_description?: string }, hasRefresh = false): string {
+/** Plain-words reason for a refused token request. `clientId` is the Entra app the request used. */
+export function describeTokenError(body: { error?: string; error_description?: string }, hasRefresh = false, clientId: string = PUBLIC_CLIENT_ID): string {
   const text = `${body.error ?? ''} ${body.error_description ?? ''}`;
+  const ownApp = clientId.toLowerCase() !== PUBLIC_CLIENT_ID;
   if (/AADSTS50076|AADSTS50079|AADSTS50158|AADSTS53003|AADSTS530\d\d|multi-?factor|interaction_required/i.test(text) && !hasRefresh) {
     return 'This account needs multi-factor verification, so a password cannot be used for data access. Set "Data access sign-in" to browser and use "Sign in for data access" (or `d365fo-agent d365-data-login`).';
   }
@@ -75,7 +93,13 @@ export function describeTokenError(body: { error?: string; error_description?: s
     return 'The data-access sign-in expired. Sign in again with "Sign in for data access" (or `d365fo-agent d365-data-login`).';
   }
   if (/AADSTS50126|AADSTS50034|AADSTS50053/i.test(text)) return 'Microsoft refused the username or password (or the account is locked). Check D365_USERNAME and D365_PASSWORD.';
-  if (/AADSTS65001/i.test(text)) return 'This account has not allowed the Azure CLI to access F&O. Ask an administrator to grant consent, or choose another data-access sign-in.';
+  if (/AADSTS65001/i.test(text)) {
+    return ownApp
+      ? `The Entra app ${clientId} does not have consent to access F&O. An administrator grants the Dynamics ERP permission (user_impersonation) for that app, then you sign in again.`
+      : 'This account has not allowed the Azure CLI to access F&O. Ask an administrator to grant consent, or choose another data-access sign-in.';
+  }
+  if (/AADSTS7000218/i.test(text)) return 'This Entra app cannot sign in with a username and password until "Allow public client flows" is turned on for it. Turn that on, or set "Data access sign-in" to browser and use "Sign in for data access".';
+  if (/AADSTS50194/i.test(text)) return 'This Entra app is single-tenant, and the sign-in used the organizations endpoint because F&O did not say which directory to use. Check that the F&O address is reachable, then try again.';
   const first = (body.error_description ?? body.error ?? 'no details').split('\n')[0].trim();
   return `Microsoft refused the sign-in for data access: ${first.slice(0, 300)}`;
 }
@@ -86,7 +110,7 @@ export function dataClientId(cfg: Pick<AppConfig, 'D365_MCP_CLIENT_ID'>): string
   const id = cfg.D365_MCP_CLIENT_ID?.trim();
   if (!id) return PUBLIC_CLIENT_ID;
   if (!GUID.test(id)) throw new ODataSignInError('D365_MCP_CLIENT_ID must be the Application (client) ID of an Entra app registration: a GUID such as 00000000-0000-0000-0000-000000000000.');
-  return id;
+  return id.toLowerCase();
 }
 
 async function tokenRequest(tenant: string, params: Record<string, string>, f: Fetch, hasRefresh = false, clientId: string = PUBLIC_CLIENT_ID): Promise<Required<Pick<TokenResponse, 'access_token'>> & TokenResponse> {
@@ -97,7 +121,7 @@ async function tokenRequest(tenant: string, params: Record<string, string>, f: F
     signal: AbortSignal.timeout(30_000),
   });
   const body = (await res.json().catch(() => ({}))) as TokenResponse;
-  if (!res.ok || !body.access_token) throw new ODataSignInError(describeTokenError(body, hasRefresh));
+  if (!res.ok || !body.access_token) throw new ODataSignInError(describeTokenError(body, hasRefresh, clientId));
   return body as Required<Pick<TokenResponse, 'access_token'>> & TokenResponse;
 }
 
@@ -131,6 +155,7 @@ export class PasswordTokenSource extends Cached implements ODataTokenSource {
   readonly mode = 'password' as const;
   constructor(private origin: string, private username: string, private password: string, private tenant?: string, private f: Fetch = fetch, now: () => number = Date.now, private clientId: string = PUBLIC_CLIENT_ID) {
     super(now);
+    this.clientId = clientId.toLowerCase();
   }
   async token(): Promise<string> {
     const cached = this.get();
@@ -153,13 +178,15 @@ export class BrowserTokenSource extends Cached implements ODataTokenSource {
   readonly mode = 'browser' as const;
   constructor(private origin: string, private file: string, private f: Fetch = fetch, now: () => number = Date.now, private clientId: string = PUBLIC_CLIENT_ID) {
     super(now);
+    this.clientId = clientId.toLowerCase();
   }
 
   private async load(): Promise<StoredSignIn | undefined> {
     try {
       const stored = JSON.parse(await readFile(this.file, 'utf8')) as Partial<StoredSignIn>;
-      // A refresh token belongs to the app that got it: another client id means signing in again.
-      return stored.origin === this.origin && stored.refreshToken && stored.tenant && (stored.clientId ?? PUBLIC_CLIENT_ID) === this.clientId ? (stored as StoredSignIn) : undefined;
+      // A refresh token belongs to the app that got it. Letter case is not part of the app id.
+      const sameApp = (stored.clientId ?? PUBLIC_CLIENT_ID).toLowerCase() === this.clientId;
+      return stored.origin === this.origin && stored.refreshToken && stored.tenant && sameApp ? (stored as StoredSignIn) : undefined;
     } catch {
       return undefined;
     }

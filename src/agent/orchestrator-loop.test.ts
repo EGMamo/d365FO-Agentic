@@ -78,6 +78,42 @@ describe('repeated tool call guard', () => {
   });
 });
 
+describe('empty model response', () => {
+  it('nudges once then continues when the model later calls a tool', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const called: string[] = [];
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'end_turn', toolCalls: [] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const res = await build(dir, {}, () => turns.shift()!, called).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.equal(turns.length, 0);
+  });
+
+  it('blocks after a second empty response', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const called: string[] = [];
+    const res = await build(dir, {}, () => ({ text: '', stopReason: 'end_turn', toolCalls: [] }), called).runTestCase(tc);
+    assert.equal(res.outcome, 'blocked');
+    assert.match(res.errorMessage ?? '', /no tool calls and no final verdict/);
+  });
+});
+
+describe('bare playwright tool names', () => {
+  it('accepts browser_navigate without the playwright__ prefix', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const called: string[] = [];
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: '1', name: 'browser_navigate', arguments: { url: 'https://x' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const res = await build(dir, {}, () => turns.shift()!, called).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.deepEqual(called, ['browser_navigate']);
+  });
+});
+
 describe('turn budget', () => {
   it('scales with the number of steps but never goes below AGENT_MAX_STEPS', () => {
     assert.equal(turnBudget(40, 5), 40);
