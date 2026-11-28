@@ -21,6 +21,12 @@ describe('menu item navigation', () => {
     const pay = resolveMenuItem(BUILTIN_MENU_ITEMS, 'Accounts payable > Payments > Vendor payment journal');
     assert.ok('item' in pay);
     assert.equal(pay.item.mi, 'LedgerJournalTable5');
+    const release = resolveMenuItem(BUILTIN_MENU_ITEMS, 'Release approved purchase requisitions');
+    assert.ok('item' in release);
+    assert.equal(release.item.mi, 'PurchReqCreatePurchListPage');
+    const requests = resolveMenuItem(BUILTIN_MENU_ITEMS, 'Procurement and sourcing > Vendors > Vendor requests');
+    assert.ok('item' in requests);
+    assert.equal(requests.item.mi, 'VendRequestListPage');
     const gl = resolveMenuItem(BUILTIN_MENU_ITEMS, 'General journals');
     assert.ok('item' in gl);
     assert.equal(gl.item.mi, 'LedgerJournalTable');
