@@ -2,7 +2,7 @@ import type { LlmProvider, LlmTool } from '../llm/types.js';
 import type { CaseUsage, StepResult, TestCase } from '../testing/types.js';
 
 /**
- * Preflight: before a case opens the browser, find the placeholders its steps still carry (TBC, TBD, {{name}}) and
+ * Preflight: before a case opens the browser, find the placeholders its steps still carry (TBC, TBD, {{name}}, {name}) and
  * decide which ones stand for data the run cannot make up. A case that needs a supplier group nobody has named will
  * end blocked however long the agent works on it, so it is better to say so in seconds than after minutes of browsing.
  */
@@ -54,8 +54,12 @@ export interface PreflightReport {
  * to be confirmed" is one, and "Status is ready to be confirmed" or "Price to be determined by the agreement" are not.
  */
 const MARKER_WORDS = /\b(?:TBC|TBD|TBA)\b|(?<=^\s*|[(\[{"'“:=]\s*|\s[-–—]\s*)to be (?:confirmed|defined|decided|determined|advised)(?=\s*(?:$|[-–—:)\]}"'”,;]|\.(?:\s|$)))/gi;
-/** `{{supplier group}}` and `<supplier group>`. Angle brackets need a word of three letters or more, so `a < b > c` is not one. */
-const BRACKETED = /\{\{\s*[^{}\n]{1,80}?\s*\}\}|<[A-Za-z][A-Za-z0-9 _./-]{2,60}>/g;
+/**
+ * `{{supplier group}}`, `{restrictedRole}` / `{customer}` (a single identifier in braces, as in the local examples),
+ * and `<supplier group>`. Angle brackets need a word of three letters or more, so `a < b > c` is not one.
+ * Double-brace forms are matched first so `{{x}}` is not read as two single-brace tokens.
+ */
+const BRACKETED = /\{\{\s*[^{}\n]{1,80}?\s*\}\}|\{[A-Za-z_][A-Za-z0-9_]{0,60}\}|<[A-Za-z][A-Za-z0-9 _./-]{2,60}>/g;
 /**
  * `@Name`: an Azure DevOps test parameter. When the case's parameter values (or shared parameter set) have a value
  * for it, it was already replaced when the case was read, so one that is still here has no value. Not the middle of
