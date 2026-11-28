@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
-import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, normalizeTarget } from './run-guard.js';
+import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, nextDataLookups, normalizeTarget } from './run-guard.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -43,6 +43,19 @@ describe('AttemptGuard', () => {
     assert.equal(g.checkBudgets(), undefined);
     t = 1500;
     assert.equal(g.checkBudgets()?.reason, 'timeout');
+  });
+
+  it('refuses further data lookups until the step is reported', () => {
+    let n = 0;
+    for (const name of ['d365_odata_query', 'd365__data_find_entities', 'd365_odata_query']) {
+      const step = nextDataLookups(n, name);
+      n = step.count;
+      assert.equal(step.hold, false);
+    }
+    const held = nextDataLookups(n, 'd365__data_find_entity_type');
+    assert.equal(held.hold, true);
+    assert.equal(nextDataLookups(held.count, 'playwright__browser_snapshot').count, held.count);
+    assert.equal(nextDataLookups(held.count, 'report_step').count, 0);
   });
 
   it('stops on the token budget, and a limit of 0 disables it', () => {

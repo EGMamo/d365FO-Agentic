@@ -10,6 +10,26 @@ export const DEFAULT_TEST_TIMEOUT_MS = 4 * 60_000;
 /** New tokens only: input minus cache reads, plus output. A resent prompt is not counted again. */
 export const DEFAULT_MAX_TOKENS_PER_TEST = 200_000;
 export const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
+/** Data lookups in a row before further queries are refused, so the case does the step instead. */
+export const DATA_LOOKUP_LIMIT = 3;
+
+const DATA_TOOL = /^(?:d365__data_|d365_odata_query$)/;
+
+/**
+ * Counts data lookups in a row. After the limit, the next lookup is refused until the step is reported.
+ * A browser action does not reset the count; reporting the step does.
+ */
+export function nextDataLookups(count: number, toolName: string, limit = DATA_LOOKUP_LIMIT): { count: number; hold: boolean } {
+  if (DATA_TOOL.test(toolName)) {
+    const next = count + 1;
+    return { count: next, hold: next > limit };
+  }
+  if (toolName === 'report_step' || toolName === 'report_steps' || toolName === 'finish_test') return { count: 0, hold: false };
+  return { count, hold: false };
+}
+
+export const DATA_LOOKUP_HOLD_MESSAGE =
+  'Not run. You already looked this up. A record you found is not missing data: report the current step with what you found, then do the next step in the browser with d365_open_menu_item. Do not query again until that step is reported.';
 export const DEFAULT_MAX_UNREACHABLE_TARGETS = 3;
 
 export type StopReason = 'unreachable' | 'auth' | 'timeout' | 'budget' | 'errors';

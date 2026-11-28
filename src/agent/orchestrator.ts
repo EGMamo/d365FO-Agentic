@@ -18,7 +18,7 @@ import { baseSystemPrompt, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, nextDataLookups, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -431,6 +431,7 @@ export class AgentOrchestrator {
     const maxRepeats = this.cfg.AGENT_MAX_REPEATED_CALLS ?? DEFAULT_MAX_REPEATED_CALLS;
     let lastCallKey: string | undefined;
     let repeats = 0;
+    let dataLookups = 0;
     /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
     let emptyResponseNudge = false;
     const guard = new AttemptGuard(this.cfg);
@@ -503,6 +504,18 @@ export class AgentOrchestrator {
             overallError = `Agent stopped: ${call.name} was called ${repeats} times in a row with identical arguments (limit ${maxRepeats}, AGENT_MAX_REPEATED_CALLS). The run is not making progress.`;
             stopped = true;
             break;
+          }
+          const lookup = nextDataLookups(dataLookups, call.name);
+          dataLookups = lookup.count;
+          if (lookup.hold) {
+            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held after repeated data lookups`);
+            messages.push({
+              role: 'tool',
+              content: DATA_LOOKUP_HOLD_MESSAGE,
+              toolCallId: call.id,
+              toolName: call.name,
+            });
+            continue;
           }
           if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} ${JSON.stringify(call.arguments)}`);
           const dispatched = await this.dispatch(call, {
