@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, pageInfo, ranLocators, responseText, slimSnapshot } from './playwright-response.js';
+import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, pageInfo, ranLocators, responseText, slimSnapshot } from './playwright-response.js';
 
 // Shapes copied from @playwright/mcp 0.0.83 responses (run against a page with data-dyn-controlname attributes).
 const CLICK = [
@@ -58,5 +58,12 @@ describe('Playwright MCP response parsing', () => {
     assert.match(slim, /button "New" \[ref=e3\]/);
     assert.match(slim, /generic \[ref=e7\]: Please wait/, 'a wrapper with text is kept');
     assert.equal(slimSnapshot('- generic [ref=e1]:'), '- generic [ref=e1]:', 'text outside a yaml block is untouched');
+  });
+
+  it('keeps a short tool result and cuts a long one', () => {
+    assert.equal(capToolContent('short'), 'short');
+    const cut = capToolContent('x'.repeat(20), 10);
+    assert.equal(cut.startsWith('x'.repeat(10)), true);
+    assert.match(cut, /truncated 10 characters/);
   });
 });

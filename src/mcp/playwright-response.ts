@@ -106,6 +106,15 @@ export function isMissingTarget(text: string): boolean {
  * snapshot. F&O nests every control in several of them, so this shrinks snapshots a lot without
  * losing anything a step can act on: named nodes, text and refs of interactive elements stay.
  */
+/** How much of one tool result is sent back to the model. The rest of a snapshot is chrome the next action does not need. */
+const TOOL_RESULT_LIMIT = 5000;
+
+/** Keeps the start of a tool result and says how much was cut, so a large snapshot is not resent in full on later turns. */
+export function capToolContent(text: string, limit = TOOL_RESULT_LIMIT): string {
+  if (text.length <= limit) return text;
+  return `${text.slice(0, limit)}\n…[truncated ${text.length - limit} characters]`;
+}
+
 export function slimSnapshot(text: string): string {
   return text.replace(/```yaml\n([\s\S]*?)```/g, (_m, yaml: string) => {
     const kept = yaml.split('\n').filter((line) => !/^\s*- (?:generic|group|none|presentation)(?: \[ref=[\w]+\])?:\s*$/.test(line));

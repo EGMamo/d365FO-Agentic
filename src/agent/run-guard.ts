@@ -6,8 +6,9 @@ import type { AppConfig } from '../config/index.js';
  * Pure helpers plus a small stateful tracker, so the orchestrator only has to ask "may I continue?".
  */
 
-export const DEFAULT_TEST_TIMEOUT_MS = 15 * 60_000;
-export const DEFAULT_MAX_TOKENS_PER_TEST = 1_000_000;
+export const DEFAULT_TEST_TIMEOUT_MS = 4 * 60_000;
+/** New tokens only: input minus cache reads, plus output. A resent prompt is not counted again. */
+export const DEFAULT_MAX_TOKENS_PER_TEST = 200_000;
 export const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
 export const DEFAULT_MAX_UNREACHABLE_TARGETS = 3;
 
@@ -120,8 +121,13 @@ export class AttemptGuard {
     return this.failedTargets.size;
   }
 
-  recordUsage(usage?: { inputTokens?: number; outputTokens?: number }): void {
-    this.tokens += (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0);
+  /**
+   * Adds the tokens this turn actually added. Cache reads are the previous prompt sent again,
+   * so they are not counted: the budget is new input plus output.
+   */
+  recordUsage(usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }): void {
+    const freshInput = Math.max(0, (usage?.inputTokens ?? 0) - (usage?.cacheReadTokens ?? 0));
+    this.tokens += freshInput + (usage?.outputTokens ?? 0);
   }
 
   /** Tracks consecutive failing tool calls; any success resets the count. */
@@ -166,7 +172,7 @@ export class AttemptGuard {
       return {
         reason: 'budget',
         retryable: false,
-        message: `Agent stopped: the test used ${this.tokens} tokens, over its budget of ${budget} (AGENT_MAX_TOKENS_PER_TEST).`,
+        message: `Agent stopped: the test used ${this.tokens} new tokens, over its budget of ${budget} (AGENT_MAX_TOKENS_PER_TEST). Cached prompt reads are not counted.`,
       };
     }
     return undefined;
