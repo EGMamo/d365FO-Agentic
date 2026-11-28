@@ -53,7 +53,7 @@ export function baseSystemPrompt(cfg: AppConfig): string {
       : []),
     ...(cfg.AGENT_IGNORE_USER_ROLE
       ? [
-          `${fillFromErpEnabled(cfg) ? '14' : '13'}. Some cases name a user role or another user to act as (for example "User Role = Category Head", a role left as TBC, "sign in as the approver"). Do not block the case and do not look for other credentials: do those steps as the user who is signed in, and say so in \`observed\` ("done as the signed-in user, not as <role>"). If F&O then refuses an action for lack of permission, that is a real result: report it blocked with \`cause: "no_access"\`.`,
+          `${fillFromErpEnabled(cfg) ? '14' : '13'}. Some cases name a user role or another user to act as (for example "User Role = Category Head", a role left as TBC, "Sign in as a named person", "sign in as the approver"). A person named in the step is not a second account. Do not block the case, do not report it before you try, and do not look for other credentials: do those steps as the user who is signed in, and say so in \`observed\` ("done as the signed-in user, not as <name>"). Approve or submit from the document's workflow bar, or open Work items assigned to me, as that same user. Report \`cause: "no_access"\` only after F&O itself refuses the action for lack of permission.`,
         ]
       : []),
     '',
@@ -68,6 +68,8 @@ export function testCaseUserPrompt(
   toFind: Array<{ step: number; text: string }> = [],
   /** Set when filling from F&O is on but preflight sorted nothing (it is off, or its answer was unusable): the agent sorts the parameters itself. */
   unclassified?: { company: string; ignoreUserRole: boolean; judge?: boolean },
+  /** Repeat the signed-in-user rule next to the steps. A named "Sign in as …" is easy to treat as a second account when it only appears in the system rules. */
+  actAsSignedIn = false,
 ): string {
   return [
     `Test case #${tc.id}: ${tc.title}`,
@@ -122,6 +124,12 @@ export function testCaseUserPrompt(
       ? [
           `Expected results the test case leaves unset: ${cannotCheck.map((p) => `step ${p.step} ("${p.text}")`).join('; ')}.`,
           'Do these steps\' actions, since later steps may need what they create, but do not judge the result: report each as blocked with `cause: "missing_data"`, naming the placeholder. A later failure is not a consequence of these steps.',
+          '',
+        ]
+      : []),
+    ...(actAsSignedIn || unclassified?.ignoreUserRole
+      ? [
+          'Steps that say "Sign in as <person>", "as the approver", or name a user role are done as the user already signed in. Do not block the step and do not start another sign-in. Approve or submit from the document\'s workflow bar, or from Work items assigned to me. Say "done as the signed-in user, not as <name>". Report cause "no_access" only after F&O itself refuses the action.',
           '',
         ]
       : []),

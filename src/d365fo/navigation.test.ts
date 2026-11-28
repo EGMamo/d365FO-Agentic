@@ -14,6 +14,18 @@ describe('menu item navigation', () => {
     }
   });
 
+  it('opens the purchase-requisition list and the vendor payment journal by their module path', () => {
+    const req = resolveMenuItem(BUILTIN_MENU_ITEMS, 'Procurement and sourcing > Purchase requisitions > All purchase requisitions');
+    assert.ok('item' in req);
+    assert.equal(req.item.mi, 'PurchReqTableAll');
+    const pay = resolveMenuItem(BUILTIN_MENU_ITEMS, 'Accounts payable > Payments > Vendor payment journal');
+    assert.ok('item' in pay);
+    assert.equal(pay.item.mi, 'LedgerJournalTable5');
+    const gl = resolveMenuItem(BUILTIN_MENU_ITEMS, 'General journals');
+    assert.ok('item' in gl);
+    assert.equal(gl.item.mi, 'LedgerJournalTable');
+  });
+
   it('matches the UK English captions of a page (suppliers, purchase ledger)', () => {
     for (const q of ['All suppliers', 'Purchase ledger > Suppliers > All suppliers', 'Procurement and sourcing > Suppliers > All suppliers']) {
       const m = resolveMenuItem(BUILTIN_MENU_ITEMS, q);
