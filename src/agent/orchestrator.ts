@@ -19,7 +19,7 @@ import { baseSystemPrompt, isLineStep, namesForm, stepActionLine, stepSearchWord
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, HELD_LOOKUP_CONTINUES, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, HELD_LOOKUP_CONTINUES, RECORDED_FORM_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -553,6 +553,17 @@ export class AgentOrchestrator {
             messages.push({
               role: 'tool',
               content: recordedRowNote(recorded),
+              toolCallId: call.id,
+              toolName: call.name,
+            });
+            continue;
+          }
+          const stepRecorded = recordedRows.some((row) => row.step === stepIndex);
+          if (stepRecorded && progress.formOpen && (isBrowserSnapshot(call.name) || isBrowserFind(call.name) || isDataQuery(call.name))) {
+            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (recorded form)`);
+            messages.push({
+              role: 'tool',
+              content: RECORDED_FORM_MESSAGE,
               toolCallId: call.id,
               toolName: call.name,
             });

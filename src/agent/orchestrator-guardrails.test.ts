@@ -221,7 +221,15 @@ describe('tool argument validation', () => {
 });
 
 describe('context compaction in the run loop', () => {
-  const page = `### Page state\n${'- button "Save" [ref=e5]\n'.repeat(80)}`;
+  const page = [
+    '### Page',
+    '- Page Title: Open records -- Finance and Operations',
+    '### Snapshot',
+    '```yaml',
+    ...Array.from({ length: 3 }, (_, row) => [`- row [ref=r${row}]`, ...Array.from({ length: 6 }, (_, cell) => `  - gridcell "Column ${cell}" [ref=g${row}${cell}]: ${'value '.repeat(6)}`)].join('\n')),
+    '- button "Save" [ref=e5]',
+    '```',
+  ].join('\n');
   const stubbed = (m: LlmMessage) => m.content.startsWith('[Omitted older tool result');
   const snapshots = (n: number) => [...Array.from({ length: n }, (_, i) => call('playwright__browser_snapshot', { n: i }, `s${i}`)), ...reportAll(), finish()];
 

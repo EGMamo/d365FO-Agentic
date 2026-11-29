@@ -407,6 +407,53 @@ describe('held lookup', () => {
   });
 });
 
+describe('recorded lookup on an open form', () => {
+  it('does not add another snapshot, find, or query payload', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const called: string[] = [];
+    const notes: string[] = [];
+    const form = '### Page\n- Page URL: https://x/?cmp=USMF&mi=Records\n- Page Title: Open records -- Finance and Operations\n';
+    const row = JSON.stringify({ Result: { Value: [{ Name: 'Open record', RecId: 7 }] } });
+    const matched = "SELECT Name FROM Records WHERE Name LIKE '%Open record%'";
+    const step: TestCase = { id: 'T1', source: 'local', title: 'login', steps: [{ index: 1, action: 'Confirm the open record is ready' }] };
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 's', name: 'playwright__browser_snapshot', arguments: {} }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'q', name: 'd365__data_find_entities_sql', arguments: { sqlExpression: matched } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 's2', name: 'playwright__browser_snapshot', arguments: { target: 'grid' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'find', name: 'playwright__browser_find', arguments: { text: 'Open record' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'q2', name: 'd365__data_find_entities_sql', arguments: { sqlExpression: "SELECT Name FROM Records WHERE Name LIKE '%Other%'" } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'report_step', arguments: { index: 1, status: 'passed' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const llm = {
+      name: 'fake',
+      async complete(req: { messages: LlmMessage[] }) {
+        const last = req.messages.filter((m) => m.role === 'tool').at(-1);
+        if (last) notes.push(last.content);
+        return turns.shift()!;
+      },
+    };
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string) {
+        called.push(tool);
+        return { content: tool.includes('sql') || tool.includes('find_entities') ? row : form, isError: false };
+      },
+    };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['d365', 'playwright'] } as never).runTestCase(step);
+    assert.equal(res.outcome, 'passed');
+    assert.deepEqual(called, ['browser_snapshot', 'data_find_entities_sql']);
+    assert.match(notes[2], /form is open/);
+    assert.match(notes[3], /Continue the step on that form/);
+    assert.match(notes[4], /already recorded/);
+    assert.ok(notes.slice(2, 5).every((note) => note.length < 200));
+  });
+});
+
 describe('turn budget', () => {
   it('scales with the number of steps but never goes below AGENT_MAX_STEPS', () => {
     assert.equal(turnBudget(40, 5), 40);

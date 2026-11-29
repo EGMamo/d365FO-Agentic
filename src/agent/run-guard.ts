@@ -52,6 +52,10 @@ export interface DataLookupState {
 export const HELD_LOOKUP_CONTINUES =
   'A refused lookup is not missing data. When the form for this step is already open, do the next action on that form. The step stays in progress. Do not end the step because another lookup of the same signature was refused.';
 
+/** A lookup is already recorded and the form is open, so another snapshot, find, or query adds no payload. */
+export const RECORDED_FORM_MESSAGE =
+  'This lookup is already recorded and the form is open. Continue the step on that form.';
+
 /** The same browser find or snapshot was already run in this step. */
 export const DATA_LOOKUP_HOLD_MESSAGE =
   `This same query was already run. Do the step on the form already open. Do not ask it again. ${HELD_LOOKUP_CONTINUES}`;

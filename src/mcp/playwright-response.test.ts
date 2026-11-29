@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, navigationSearchRef, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
+import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, MODEL_TOOL_RESULT_LIMIT, navigationSearchRef, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
 
 // Shapes copied from @playwright/mcp 0.0.83 responses (run against a page with data-dyn-controlname attributes).
 const CLICK = [
@@ -83,6 +83,53 @@ describe('Playwright MCP response parsing', () => {
     const slim = slimToolResult(tree);
     assert.doesNotMatch(slim, /Navigation bar|Office 365|Copilot|generic \[ref=e4\]/);
     assert.match(slim, /button "New" \[ref=e6\]/);
+  });
+
+  it('keeps the open form title, grid, and actions inside the model cap', () => {
+    const cells = Array.from({ length: 30 }, (_, i) => `                      - gridcell "Value ${i}" [ref=c${i}]: ${i}`).join('\n');
+    const tree = [
+      'Opened the list. Page title: Open records.',
+      '### Page',
+      '- Page URL: https://x/?cmp=USMF&mi=Records',
+      '- Page Title: Open records -- Finance and Operations',
+      '### Snapshot',
+      '```yaml',
+      '- banner "Navigation bar" [ref=b1]:',
+      '  - button "Copilot" [ref=b2]',
+      '- navigation "Navigation menu" [ref=n1]:',
+      '  - button "Home" [ref=n2]',
+      '- main [ref=m1]:',
+      '  - button "New" [ref=a1]',
+      '  - button "Delete" [ref=a2]',
+      '  - grid "Records" [ref=g1]:',
+      '    - row "header" [ref=r0]:',
+      '      - columnheader "Name" [ref=h1]',
+      '    - row [ref=r1]:',
+      '      - gridcell "Name" [ref=c0]: Open record',
+      cells,
+      '    - row [ref=r2]:',
+      '      - gridcell "Name" [ref=c2]: Second',
+      '    - row [ref=r3]:',
+      '      - gridcell "Name" [ref=c3]: Third',
+      '    - row [ref=r9]:',
+      '      - gridcell "Name" [ref=c9]: Later row',
+      '```',
+    ].join('\n');
+    const slim = slimToolResult(tree);
+    assert.ok(slim.length <= MODEL_TOOL_RESULT_LIMIT + 40);
+    assert.match(slim, /Page Title: Open records/);
+    assert.match(slim, /grid "Records"/);
+    assert.match(slim, /Open record/);
+    assert.match(slim, /button "New"/);
+    assert.doesNotMatch(slim, /Navigation bar|Copilot|Later row/);
+  });
+
+  it('truncates a query payload to the model cap', () => {
+    const payload = JSON.stringify({ Value: [{ Name: 'Open record' }, { Name: 'x'.repeat(2000) }] });
+    const slim = slimToolResult(payload);
+    assert.ok(slim.length < payload.length);
+    assert.match(slim, /Open record/);
+    assert.match(slim, /truncated/);
   });
 
   it('finds the navigation search textbox and skips a different search field', () => {
