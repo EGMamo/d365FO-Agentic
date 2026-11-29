@@ -7,7 +7,7 @@ import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets, trustedRunCodeTool } from '../d365fo/login.js';
@@ -18,7 +18,7 @@ import { baseSystemPrompt, isLineStep, namesForm, stepActionLine, stepSearchWord
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -530,7 +530,7 @@ export class AgentOrchestrator {
             if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${lookup.hold || find.hold || shot.hold})`);
             messages.push({
               role: 'tool',
-              content: lookup.hold === 'limit' ? DATA_LOOKUP_LIMIT_MESSAGE : DATA_LOOKUP_HOLD_MESSAGE,
+              content: DATA_LOOKUP_HOLD_MESSAGE,
               toolCallId: call.id,
               toolName: call.name,
             });
@@ -1267,16 +1267,18 @@ export class AgentOrchestrator {
       await this.callMcp('playwright', 'browser_wait_for', { textGone: FNO_BUSY_TEXT }, this.cfg.AGENT_NAV_TIMEOUT_MS ?? 60000, ctx.signal);
       const snap = await this.callMcp('playwright', 'browser_snapshot', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000, ctx.signal);
       if (!snap.isError) {
-        const raw = responseText(snap.content);
-        this.learnFromResult('browser_snapshot', {}, raw, ctx);
-        const text = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(raw) : raw;
+        const rawSnap = responseText(snap.content);
+        this.learnFromResult('browser_snapshot', {}, rawSnap, ctx);
+        if (blankPageTitle(pageInfo(rawSnap)?.title)) return this.searchForStepWords(call, page || label, ctx, 'The page title is blank, so this is not an open.');
+        const text = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(rawSnap) : rawSnap;
         const hint = this.takeHint(ctx);
-        return { content: redactSecrets(this.cfg, `${this.openedPageNote(label, mi!, company, page || raw || label, raw, ctx)}\n${text}${hint ? `\n\n${hint}` : ''}`) };
+        return { content: redactSecrets(this.cfg, `${this.openedPageNote(label, mi!, company, page || raw || label, rawSnap, ctx)}\n${text}${hint ? `\n\n${hint}` : ''}`) };
       }
     } catch {
       ctx.signal?.throwIfAborted();
       // The navigation result below still carries a snapshot; the model can wait and snapshot itself.
     }
+    if (blankPageTitle(pageInfo(nav.content)?.title)) return this.searchForStepWords(call, page || label, ctx, 'The page title is blank, so this is not an open.');
     const hint = this.takeHint(ctx);
     return { ...nav, content: `${this.openedPageNote(label, mi!, company, page || raw || label, nav.content, ctx)}\n${nav.content}${hint ? `\n\n${hint}` : ''}` };
   }
@@ -1289,13 +1291,14 @@ export class AgentOrchestrator {
     call: LlmToolCall,
     page: string,
     ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+    lead = '',
   ): Promise<DispatchResult> {
     const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
     const words = stepSearchWords(active?.action ?? '', page);
     const guide = active ? stepActionLine(active.action) : '';
     const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
     const note = (detail: string, body = ''): DispatchResult => ({
-      content: redactSecrets(this.cfg, `No exact caption match. ${detail}${guide ? ` ${guide}` : ''}${body ? `\n${body}` : ''}`),
+      content: redactSecrets(this.cfg, `${lead ? `${lead} ` : ''}No exact caption match. ${detail}${guide ? ` ${guide}` : ''}${body ? `\n${body}` : ''}`),
     });
     try {
       let snap = await this.snapshotText(ctx, timeout);

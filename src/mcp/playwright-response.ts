@@ -69,6 +69,21 @@ export function formCaption(title: string | undefined): string | undefined {
   return caption && caption.length <= 120 ? caption : undefined;
 }
 
+/** The product shell, with no form name in front of it. */
+const SHELL_TITLE = /^(?:finance and operations|dynamics 365(?: finance(?: and operations)?)?)$/i;
+
+/**
+ * A reported page title with no form name: empty, only a separator, or only the product shell.
+ * A result that does not report a title is left alone. A titled form is not blank.
+ */
+export function blankPageTitle(title: string | undefined): boolean {
+  if (title === undefined) return false;
+  if (!title.trim()) return true;
+  const withoutLead = title.replace(/^\s*(?:--+|–+|—+|\|)\s*/, '').trim();
+  const caption = formCaption(withoutLead || title)?.replace(SHELL_TITLE, '').trim();
+  return !caption || !/[a-z0-9]/i.test(caption);
+}
+
 const ACTIONS = 'click|dblclick|fill|selectOption|hover|check|uncheck|press|pressSequentially|setChecked';
 const RAN_LINE = new RegExp(`^await page\\.(.+)\\.(?:${ACTIONS})\\(.*\\);?\\s*$`);
 

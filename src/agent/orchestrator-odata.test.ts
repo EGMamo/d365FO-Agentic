@@ -220,6 +220,51 @@ describe('filling unset data from F&O', () => {
     assert.equal(calls.some((c) => c.tool === 'browser_navigate'), false);
   });
 
+  it('keeps looking when the opened page has a blank title', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-odata-'));
+    const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+    const notes: string[] = [];
+    const snap = [
+      '### Page',
+      '- Page URL: https://x.sandbox.operations.dynamics.com/?cmp=USMF&mi=VendTableListPage',
+      '- Page Title: -- Finance and Operations',
+      '### Snapshot',
+      '```yaml',
+      '- search [ref=e1]:',
+      '  - textbox "Find" [ref=e2]',
+      '```',
+    ].join('\n');
+    const step = 'Navigate to: One module > Another area > Words the step wrote.';
+    const turns = [call('d365_open_menu_item', { page: 'All vendors' }, 'm'), finish()];
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 6, REPORT_DIR: dir,
+      D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_COMPANY: 'USMF', AGENT_FNO_AUTO_WAIT: false,
+      AGENT_LEARN_PAGES: false, AGENT_PREFLIGHT: 'off', AGENT_DISCARD_UNSAVED: false,
+    } as AppConfig;
+    const llm = {
+      name: 'fake',
+      async complete(req: LlmCompleteRequest) {
+        if (req.tools?.some((t) => t.name === 'classify_placeholders')) return call('classify_placeholders', { placeholders: [] });
+        const last = req.messages.at(-1);
+        if (last?.role === 'tool') notes.push(last.content);
+        return turns.shift() ?? finish();
+      },
+    };
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string, args: Record<string, unknown>) {
+        calls.push({ tool, args });
+        return { content: snap, isError: false };
+      },
+    };
+    const testCase: TestCase = { id: 'S', source: 'local', title: 'Search', legalEntity: 'USMF', steps: [{ index: 1, action: step }] };
+    await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(testCase);
+    assert.equal(calls.some((c) => c.tool === 'browser_navigate'), true);
+    assert.equal(calls.find((c) => c.tool === 'browser_type')?.args.text, 'Words the step wrote');
+    assert.match(notes[0], /title is blank/);
+    assert.doesNotMatch(notes[0], /Opened /);
+  });
+
   it('runs a role step as the signed-in user instead of blocking, but only when the setting is on', async () => {
     const roleCase: TestCase = { id: 'R', source: 'devops', title: 'Role', steps: [{ index: 1, action: 'Pre-requisites: 1. User Role = [TBC] 2. Open the page' }] };
     const classify = [{ id: 0, kind: 'missing' }];

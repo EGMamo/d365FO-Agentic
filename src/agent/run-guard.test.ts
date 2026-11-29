@@ -79,7 +79,11 @@ describe('AttemptGuard', () => {
       capped = step.state;
       assert.equal(step.hold, false);
     }
-    assert.equal(nextDataLookups(capped, 'd365_odata_query', { entity: 'E', filter: 'D', company: 'C' }, 3).hold, 'limit');
+    const fourth = nextDataLookups(capped, 'd365_odata_query', { entity: 'E', filter: 'D', company: 'C' }, 3);
+    assert.equal(fourth.hold, false);
+    const otherEntity = nextDataLookups(fourth.state, 'd365_odata_query', { entity: 'Other', company: 'C' }, 3);
+    assert.equal(otherEntity.hold, false);
+    assert.equal(nextDataLookups(otherEntity.state, 'd365_odata_query', { entity: 'E', filter: 'A', company: 'C' }, 3).hold, 'same');
   });
 
   it('holds the same browser find in a step, and a different find or a new step still runs', () => {
