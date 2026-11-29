@@ -347,6 +347,66 @@ describe('finished step', () => {
   });
 });
 
+describe('held lookup', () => {
+  const form = '### Page\n- Page URL: https://x/?cmp=USMF&mi=Records\n- Page Title: Open records -- Finance and Operations\n';
+  const query = (id: string, filter: string): LlmCompleteResponse => ({
+    text: '', stopReason: 'tool_use',
+    toolCalls: [{ id, name: 'd365_odata_query', arguments: { entity: 'Records', company: 'USMF', filter } }],
+  });
+
+  it('does not end the step as missing data when a held lookup finds the form already open', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const notes: string[] = [];
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 's', name: 'playwright__browser_snapshot', arguments: {} }] },
+      query('1', "Name eq 'A'"),
+      query('2', "Name eq 'B'"),
+      query('3', "Name eq 'C'"),
+      query('4', "Name eq 'D'"),
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'report_step', arguments: { index: 1, status: 'blocked', cause: 'missing_data', observed: 'The lookup was refused' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'r2', name: 'report_step', arguments: { index: 1, status: 'passed', observed: 'Did the step on the open form' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const llm = {
+      name: 'fake',
+      async complete(req: { messages: LlmMessage[] }) {
+        const last = req.messages.filter((m) => m.role === 'tool').at(-1);
+        if (last) notes.push(last.content);
+        return turns.shift()!;
+      },
+    };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: form, isError: false }; } };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.match(notes[4], /not missing data/);
+    assert.match(notes[4], /step stays in progress/);
+    assert.match(notes[5], /Nothing was recorded/);
+    assert.deepEqual(res.steps.map((s) => [s.index, s.status]), [[1, 'passed']]);
+  });
+
+  it('still records missing data when no lookup was held', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 's', name: 'playwright__browser_snapshot', arguments: {} }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'report_step', arguments: { index: 1, status: 'blocked', cause: 'missing_data', observed: 'The value is not in the case' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'blocked' } }] },
+    ];
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const llm = { name: 'fake', async complete() { return turns.shift()!; } };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: form, isError: false }; } };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(res.outcome, 'blocked');
+    assert.deepEqual(res.steps.map((s) => [s.index, s.status, s.cause]), [[1, 'blocked', 'missing_data']]);
+  });
+});
+
 describe('turn budget', () => {
   it('scales with the number of steps but never goes below AGENT_MAX_STEPS', () => {
     assert.equal(turnBudget(40, 5), 40);

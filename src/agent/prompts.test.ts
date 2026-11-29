@@ -19,6 +19,8 @@ describe('case action rules', () => {
     assert.match(rules, /same case created/);
     assert.match(rules, /same data query/);
     assert.match(rules, /form already open/);
+    assert.match(rules, /not missing data/);
+    assert.match(rules, /step stays in progress/);
     assert.doesNotMatch(rules, /asked again, stops/);
     const prompt = baseSystemPrompt(cfg);
     assert.equal(prompt.split('On every case:').length, 2);

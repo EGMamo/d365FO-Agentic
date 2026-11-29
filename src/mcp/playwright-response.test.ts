@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, navigationSearchRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
+import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, navigationSearchRef, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
 
 // Shapes copied from @playwright/mcp 0.0.83 responses (run against a page with data-dyn-controlname attributes).
 const CLICK = [
@@ -21,6 +21,10 @@ describe('Playwright MCP response parsing', () => {
     assert.deepEqual(info, { url: 'https://fo.sandbox.operations.dynamics.com/?cmp=USMF&mi=VendTableListPage', title: 'All vendors -- Finance and Operations' });
     assert.equal(menuItemOf(info?.url), 'VendTableListPage');
     assert.equal(formCaption(info?.title), 'All vendors');
+    assert.equal(openFormCaption(CLICK), 'All vendors');
+    assert.equal(openFormCaption('### Page\n- Page Title: Dashboard -- Finance and Operations'), undefined);
+    assert.equal(openFormCaption('Page title: -- Finance and Operations.'), undefined);
+    assert.equal(openFormCaption('Page title: Open records.'), 'Open records');
     assert.equal(menuItemOf('https://x/?mi=bad%26cmp'), undefined);
     assert.equal(pageInfo('no page section'), undefined);
   });

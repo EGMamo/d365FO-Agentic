@@ -46,16 +46,22 @@ export interface DataLookupState {
   seen: string[];
 }
 
+/**
+ * A refused lookup is not a missing value. The step stays in progress and the next action is on the open form.
+ */
+export const HELD_LOOKUP_CONTINUES =
+  'A refused lookup is not missing data. When the form for this step is already open, do the next action on that form. The step stays in progress. Do not end the step because another lookup of the same signature was refused.';
+
 /** The same browser find or snapshot was already run in this step. */
 export const DATA_LOOKUP_HOLD_MESSAGE =
-  'This same query was already run. Do the step on the form already open. Do not ask it again.';
+  `This same query was already run. Do the step on the form already open. Do not ask it again. ${HELD_LOOKUP_CONTINUES}`;
 
 /**
  * A repeated lookup accepted no row for this signature.
  * The text does not cite a stored value, and it does not describe how many queries a step may ask.
  */
 export const DATA_LOOKUP_LIMIT_MESSAGE =
-  'Continue the current step on the form already open. Do not repeat this lookup.';
+  `Continue the current step on the form already open. Do not repeat this lookup. ${HELD_LOOKUP_CONTINUES}`;
 
 function argText(args: Record<string, unknown>, keys: string[]): string {
   for (const key of keys) {

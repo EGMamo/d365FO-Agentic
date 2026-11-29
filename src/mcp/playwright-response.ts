@@ -69,6 +69,25 @@ export function formCaption(title: string | undefined): string | undefined {
   return caption && caption.length <= 120 ? caption : undefined;
 }
 
+/** A caption that is only the product shell or the home page, not a form a step can act on. */
+function shellCaption(caption: string): boolean {
+  const folded = caption.toLowerCase().replace(/:\s*$/, '').trim();
+  if (!folded || folded.startsWith('--') || /^-+$/.test(folded)) return true;
+  return folded === 'finance and operations' || folded === 'dynamics 365' || folded === 'dashboard';
+}
+
+/**
+ * The form caption in a tool result, when the result shows a form rather than the product shell.
+ * Reads both the snapshot line and the short "Page title:" note.
+ */
+export function openFormCaption(text: string): string | undefined {
+  const fromSnapshot = formCaption(pageInfo(text)?.title);
+  const noted = /Page title:\s*([^.\n]+)/i.exec(text)?.[1]?.trim();
+  const caption = fromSnapshot ?? (noted ? formCaption(noted) ?? noted : undefined);
+  if (!caption || shellCaption(caption)) return undefined;
+  return caption;
+}
+
 const ACTIONS = 'click|dblclick|fill|selectOption|hover|check|uncheck|press|pressSequentially|setChecked';
 const RAN_LINE = new RegExp(`^await page\\.(.+)\\.(?:${ACTIONS})\\(.*\\);?\\s*$`);
 

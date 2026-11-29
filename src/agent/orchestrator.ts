@@ -7,7 +7,7 @@ import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets, trustedRunCodeTool } from '../d365fo/login.js';
@@ -19,7 +19,7 @@ import { baseSystemPrompt, isLineStep, namesForm, stepActionLine, stepSearchWord
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, HELD_LOOKUP_CONTINUES, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -450,6 +450,8 @@ export class AgentOrchestrator {
     const recordedRows: Array<RecordedRow & { step: number | undefined }> = [];
     /** A step was just reported succeeded. Snapshots and queries wait until the next step starts. */
     let stepSucceeded = false;
+    /** A held lookup on this step, and whether a form is already open, so that hold is not recorded as missing data. */
+    const progress = { step: undefined as number | undefined, lookupHeld: false, formOpen: false };
     /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
     let emptyResponseNudge = false;
     const guard = new AttemptGuard(this.cfg);
@@ -526,6 +528,11 @@ export class AgentOrchestrator {
           }
           const callArgs = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments) ? call.arguments : {};
           const stepIndex = recordingStep(recording, tc, steps);
+          if (progress.step !== stepIndex) {
+            progress.step = stepIndex;
+            progress.lookupHeld = false;
+            progress.formOpen = false;
+          }
           if (call.name === 'begin_step') {
             const index = typeof callArgs.index === 'string' && /^\d+$/.test(callArgs.index) ? Number(callArgs.index) : callArgs.index;
             if (typeof index === 'number' && !steps.some((s) => s.index === index && s.status === 'passed')) stepSucceeded = false;
@@ -558,6 +565,7 @@ export class AgentOrchestrator {
           const shot = lookup.hold || find.hold ? { state: browserSnapshots, hold: false as const } : nextBrowserSnapshots(browserSnapshots, call.name, callArgs, stepIndex);
           browserSnapshots = shot.state;
           if (lookup.hold || find.hold || shot.hold) {
+            progress.lookupHeld = true;
             if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${lookup.hold || find.hold || shot.hold})`);
             const accepted = lookup.hold === 'same'
               ? recordedRows.find((row) => row.step === stepIndex && repeatsAcceptedLookup(call.name, callArgs, row.signature))
@@ -584,6 +592,7 @@ export class AgentOrchestrator {
             recording,
             guard,
             page,
+            progress,
             placeholders,
             browser,
             verdicts,
@@ -591,6 +600,7 @@ export class AgentOrchestrator {
             signal,
           });
           signal?.throwIfAborted();
+          if (openFormCaption(dispatched.content)) progress.formOpen = true;
           if (dispatched.recorded) recordedRows.push({ step: stepIndex, ...dispatched.recorded });
           if (steps.some((s) => s.status === 'passed' && !passedBefore.has(s.index))) stepSucceeded = true;
           if (this.cfg.AGENT_VERBOSE) this.log(`← ${dispatched.content}`);
@@ -753,6 +763,8 @@ export class AgentOrchestrator {
       guard: AttemptGuard;
       /** The F&O form the browser is on, and the forms whose learned hints were already shown this attempt. */
       page: { key?: string; hinted: Set<string> };
+      /** Whether this step already held a lookup, and whether a form is already open. */
+      progress: { step: number | undefined; lookupHeld: boolean; formOpen: boolean };
       /** The placeholders of each step (0 = preconditions), to block the other steps that use one found missing. */
       placeholders: Map<number, Placeholder[]>;
       /** Set once a browser action that can change data was sent to the page. */
@@ -1126,6 +1138,9 @@ export class AgentOrchestrator {
     const status = normalizeStepStatus(args.status);
     if (!status) {
       return { error: `Invalid status ${JSON.stringify(args.status)} for step ${index}. Use one of: ${STEP_STATUSES.join(', ')}. Nothing was recorded.` };
+    }
+    if (ctx.progress.lookupHeld && ctx.progress.formOpen && args.cause === 'missing_data' && (status === 'blocked' || status === 'skipped' || status === 'failed')) {
+      return { error: `${HELD_LOOKUP_CONTINUES} Nothing was recorded.` };
     }
     const expected = ctx.tc.steps.find((s) => s.index === index)?.expected;
     if (expected && status === 'passed' && typeof args.verified !== 'boolean') {
