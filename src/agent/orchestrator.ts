@@ -7,7 +7,7 @@ import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets, trustedRunCodeTool } from '../d365fo/login.js';
@@ -1353,6 +1353,7 @@ export class AgentOrchestrator {
       if (!snap.isError) {
         const raw = responseText(snap.content);
         this.learnFromResult('browser_snapshot', {}, raw, ctx);
+        if (blankPageTitle(pageInfo(raw)?.title)) return this.searchForStepWords(call, page || label, ctx, 'The page title is blank, so this is not an open.');
         const closed = await this.dismissMismatchedDialog(raw, ctx);
         const seen = closed?.snapshot ?? raw;
         const body = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(seen) : seen;
@@ -1364,6 +1365,7 @@ export class AgentOrchestrator {
       ctx.signal?.throwIfAborted();
       // The navigation result below still carries a snapshot; the model can wait and snapshot itself.
     }
+    if (blankPageTitle(pageInfo(nav.content)?.title)) return this.searchForStepWords(call, page || label, ctx, 'The page title is blank, so this is not an open.');
     const hint = this.takeHint(ctx);
     return { ...nav, content: `${this.openedPageNote(label, mi!, company, page || raw || label, nav.content, ctx)}\n${nav.content}${hint ? `\n\n${hint}` : ''}` };
   }
@@ -1376,13 +1378,14 @@ export class AgentOrchestrator {
     call: LlmToolCall,
     page: string,
     ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+    lead = '',
   ): Promise<DispatchResult> {
     const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
     const words = stepSearchWords(active?.action ?? '', page);
     const guide = active ? stepActionLine(active.action) : '';
     const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
     const note = (detail: string, body = ''): DispatchResult => ({
-      content: redactSecrets(this.cfg, `No exact caption match. ${detail}${guide ? ` ${guide}` : ''}${body ? `\n${body}` : ''}`),
+      content: redactSecrets(this.cfg, `${lead ? `${lead} ` : ''}No exact caption match. ${detail}${guide ? ` ${guide}` : ''}${body ? `\n${body}` : ''}`),
     });
     try {
       let snap = await this.snapshotText(ctx, timeout);

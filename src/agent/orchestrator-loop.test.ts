@@ -155,7 +155,7 @@ describe('same data query', () => {
   it('does not cite a stored value when nothing was accepted for the lookup being held', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'orch-'));
     const notes: string[] = [];
-    const turns = ['A', 'B', 'C', 'D'].map((filter, i) => query(String(i), `Name eq '${filter}'`));
+    const turns = ['A', 'B', 'C', 'A'].map((filter, i) => query(String(i), `Name eq '${filter}'`));
     turns.push({ text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] });
     const cfg = {
       LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
@@ -365,7 +365,7 @@ describe('held lookup', () => {
       query('1', "Name eq 'A'"),
       query('2', "Name eq 'B'"),
       query('3', "Name eq 'C'"),
-      query('4', "Name eq 'D'"),
+      query('4', "Name eq 'A'"),
       { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'report_step', arguments: { index: 1, status: 'blocked', cause: 'missing_data', observed: 'The lookup was refused' } }] },
       { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'r2', name: 'report_step', arguments: { index: 1, status: 'passed', observed: 'Did the step on the open form' } }] },
       { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },

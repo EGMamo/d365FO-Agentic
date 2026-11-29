@@ -10,11 +10,6 @@ export const DEFAULT_TEST_TIMEOUT_MS = 4 * 60_000;
 /** New tokens only: input minus cache reads, plus output. A resent prompt is not counted again. */
 export const DEFAULT_MAX_TOKENS_PER_TEST = 200_000;
 export const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
-/**
- * How many different row queries one step may ask. A safety limit only.
- * The same query is refused on the second attempt, whatever this number is.
- */
-export const DATA_LOOKUP_LIMIT = 3;
 
 /** Queries that return rows. Metadata lookups are how a query is formed, so they are not counted. */
 const DATA_QUERY = /^(?:d365_odata_query|d365__data_find_entities(?:_sql)?)$/;
@@ -149,20 +144,18 @@ export function dataQuerySignature(toolName: string, args: Record<string, unknow
 
 /**
  * Holds a row query whose signature was already run in this step, on the second attempt.
- * A different signature is a new question. The memory resets only when the step index changes.
+ * A different signature, including a different entity, still runs. The memory resets only when the step index changes.
  */
 export function nextDataLookups(
   state: DataLookupState,
   toolName: string,
   args: Record<string, unknown> = {},
   step?: number,
-  limit = DATA_LOOKUP_LIMIT,
-): { state: DataLookupState; hold: false | 'same' | 'limit' } {
+): { state: DataLookupState; hold: false | 'same' } {
   const current = step === state.step ? state : { step, seen: [] as string[] };
   const signature = dataQuerySignature(toolName, args);
   if (!signature) return { state: current, hold: false };
   if (current.seen.includes(signature)) return { state: current, hold: 'same' };
-  if (limit > 0 && current.seen.length >= limit) return { state: current, hold: 'limit' };
   return { state: { step, seen: [...current.seen, signature] }, hold: false };
 }
 

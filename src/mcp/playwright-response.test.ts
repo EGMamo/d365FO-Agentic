@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, MODEL_TOOL_RESULT_LIMIT, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
+import { blankPageTitle, capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, MODEL_TOOL_RESULT_LIMIT, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
 
 // Shapes copied from @playwright/mcp 0.0.83 responses (run against a page with data-dyn-controlname attributes).
 const CLICK = [
@@ -25,6 +25,12 @@ describe('Playwright MCP response parsing', () => {
     assert.equal(openFormCaption('### Page\n- Page Title: Dashboard -- Finance and Operations'), undefined);
     assert.equal(openFormCaption('Page title: -- Finance and Operations.'), undefined);
     assert.equal(openFormCaption('Page title: Open records.'), 'Open records');
+    assert.equal(blankPageTitle(undefined), false);
+    assert.equal(blankPageTitle(''), true);
+    assert.equal(blankPageTitle('-- Finance and Operations'), true);
+    assert.equal(blankPageTitle(' -- Finance and Operations'), true);
+    assert.equal(blankPageTitle('Finance and Operations'), true);
+    assert.equal(blankPageTitle('All vendors -- Finance and Operations'), false);
     assert.equal(menuItemOf('https://x/?mi=bad%26cmp'), undefined);
     assert.equal(pageInfo('no page section'), undefined);
   });
