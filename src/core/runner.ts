@@ -12,7 +12,6 @@ import type { TestCase, TestResult } from '../testing/types.js';
 import { AzureDevOpsClient } from '../devops/client.js';
 import { LlmUnavailableError } from '../llm/errors.js';
 import { FAILURE_CATEGORY_HINTS, summarizeFailures } from '../testing/triage.js';
-import { applyCarriedValues, rememberValues, type CarriedValues } from './carry.js';
 import { iterationCount, iterationIndexes, testCaseForIteration } from './iterations.js';
 
 export interface RunExecutionOptions {
@@ -166,8 +165,7 @@ export async function runCases(
   options: { allIterations?: boolean } = {},
 ): Promise<{ results: TestResult[]; aborted?: string }> {
   const results: TestResult[] = [];
-  // Values from earlier cases are the starting point of every row. Values produced by one row never enter another row.
-  const carried: CarriedValues = new Map();
+  // Each case keeps the values it created. Nothing recorded in one case is copied into the next, and one row never enters another.
   const total = cases.reduce((n, tc) => n + (options.allIterations ? iterationCount(tc) : 1), 0);
   log(`Running ${cases.length} test case(s), ${total} iteration(s).`);
   for (const [i, original] of cases.entries()) {
@@ -178,24 +176,20 @@ export async function runCases(
       return { results, aborted: reason };
     }
     const rows = iterationIndexes(original, options.allIterations);
-    const produced: CarriedValues = new Map();
-    for (const [rowPosition, row] of rows.entries()) {
+    for (const row of rows) {
       if (signal?.aborted) {
         const reason = 'Run interrupted';
         log(`\n${reason}: the remaining iterations were not run.`);
         logTriage(results, log);
         return { results, aborted: reason };
       }
-      const base = testCaseForIteration(original, row);
-      const { tc, used } = applyCarriedValues(base, carried);
+      const tc = testCaseForIteration(original, row);
       const iteration = { row: row + 1, count: iterationCount(original) };
       log(`\n▶ Running [${tc.id}] ${tc.title}${iteration.count > 1 ? ` (row ${iteration.row}/${iteration.count})` : ''}`);
-      if (used.length) log(`  ↳ values from earlier cases of this run: ${used.map((u) => `@${u.name} (case ${u.from})`).join(', ')}`);
       try {
         const result = await orchestrator.runTestCase(tc, signal);
         result.iteration = iteration;
         results.push(result);
-        rememberValues(produced, result);
         if (result.interrupted) {
           const reason = 'Run interrupted';
           log(`  → interrupted before it finished; recorded as not a test result`);
@@ -232,7 +226,6 @@ export async function runCases(
         log(`\nRun aborted: ${options.allIterations ? 'the remaining iterations were not run' : `${cases.length - i - 1} further case(s) were not run`}.`);
         return { results, aborted: e.message };
       }
-      if (rowPosition === rows.length - 1) for (const [key, value] of produced) carried.set(key, value);
     }
   }
   logTriage(results, log);

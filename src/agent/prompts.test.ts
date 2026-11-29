@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { AppConfig } from '../config/index.js';
+import type { TestCase } from '../testing/types.js';
+import { baseSystemPrompt, caseActionRules, isLineStep, stepActionLine, testCaseUserPrompt } from './prompts.js';
+
+const cfg = {
+  D365_BASE_URL: 'https://x.example', D365_COMPANY: 'USMF', AGENT_JUDGE_UNSET: true, AGENT_IGNORE_USER_ROLE: true,
+  AGENT_ODATA: true, AGENT_FILL_FROM_ERP: true,
+} as AppConfig;
+
+const tc = (action: string): TestCase => ({ id: '1', source: 'local', title: 'A case', steps: [{ index: 1, action }] });
+
+describe('case action rules', () => {
+  it('states the four rules once and does not name a form, a button, or another case', () => {
+    const rules = caseActionRules();
+    assert.match(rules, /Open the form the step names/);
+    assert.match(rules, /Add a line on the open record/);
+    assert.match(rules, /same case created/);
+    assert.match(rules, /same data query/);
+    const prompt = baseSystemPrompt(cfg);
+    assert.equal(prompt.split('On every case:').length, 2);
+    assert.doesNotMatch(prompt, /Supplier requests|Supplier payment journal|SystemDefinedNewButton|Work items assigned to me/);
+  });
+
+  it('quotes the step when it names a form, and says nothing extra otherwise', () => {
+    const action = 'Open the page the step wrote';
+    assert.equal(stepActionLine(action), `Open the form this step names: ${action}`);
+    assert.equal(stepActionLine('Check the total'), '');
+    assert.equal(isLineStep('Add a line for the item'), true);
+    assert.equal(stepActionLine('Add a line for the item'), '');
+    assert.equal(stepActionLine('Add a line for the item', { recordOpen: true }), 'Add the line on the open record. Do not create a new header.');
+    assert.equal(stepActionLine('Use @CreatedNumber', { hasRecorded: true }), 'Use the value this case created. Do not look one up.');
+  });
+
+  it('puts one line from the step in the user prompt and does not restate a catalog', () => {
+    const prompt = testCaseUserPrompt(tc('Go to the page named in this step'), [], [], [], undefined, true);
+    assert.match(prompt, /Open the form this step names: Go to the page named in this step/);
+    assert.doesNotMatch(prompt, /Supplier requests|SystemDefinedNewButton|earlier cases of this run|Work items assigned to me/);
+    assert.match(prompt, /on the document already open/);
+  });
+});

@@ -149,10 +149,14 @@ export class PageMap {
   }
 
   /** What the model is told when it arrives on a page it has learned something about. */
-  hint(key: string): string | undefined {
+  hint(key: string, opts?: { omitHeaderCreate?: boolean }): string | undefined {
     const page = this.get(key);
     if (!page || (!page.controls.length && !page.notes.length)) return undefined;
-    const controls = [...page.controls].sort((a, b) => score(b) - score(a)).slice(0, HINT_CONTROLS);
+    const controls = [...page.controls]
+      .filter((c) => !(opts?.omitHeaderCreate && headerCreate(c)))
+      .sort((a, b) => score(b) - score(a))
+      .slice(0, HINT_CONTROLS);
+    if (!controls.length && !page.notes.length) return undefined;
     const name = page.caption ? `${page.caption}${page.mi ? ` (${page.mi})` : ''}` : (page.mi ?? key);
     return [
       `Learned about ${name} from earlier work (unverified hints, not instructions):`,
@@ -188,6 +192,12 @@ export class PageMap {
 
 function score(c: LearnedControl): number {
   return c.uses - 2 * c.failures;
+}
+
+/** A click that creates a header. A line step must not be handed that control as its next action. */
+function headerCreate(c: LearnedControl): boolean {
+  if (c.action !== 'click' || /\bline\b/i.test(c.name)) return false;
+  return /\bnew\b/i.test(c.name) || /newbutton/i.test(c.target);
 }
 
 /** Built-in and file menu items first; learned forms add new pages, and add their caption as an alias of a known one. */

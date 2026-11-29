@@ -10,33 +10,97 @@ export const DEFAULT_TEST_TIMEOUT_MS = 4 * 60_000;
 /** New tokens only: input minus cache reads, plus output. A resent prompt is not counted again. */
 export const DEFAULT_MAX_TOKENS_PER_TEST = 200_000;
 export const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
-/** Data queries in a row before further queries are refused. Finding an entity type or reading its fields does not count. */
+/**
+ * How many different row queries one step may ask. A safety limit only.
+ * The same query is refused on the second attempt, whatever this number is.
+ */
 export const DATA_LOOKUP_LIMIT = 3;
 
 /** Queries that return rows. Metadata lookups are how a query is formed, so they are not counted. */
 const DATA_QUERY = /^(?:d365_odata_query|d365__data_find_entities(?:_sql)?)$/;
+const SQL_QUERY = /_sql$/;
 
-/** A query for rows. Repeating one should move the case onto the form, not end it. */
+/** A query for rows. */
 export function isDataQuery(toolName: string): boolean {
   return DATA_QUERY.test(toolName);
 }
-const RESET_LOOKUP = /^(?:playwright__|browser_|d365_open_menu_item$|report_step$|report_steps$|finish_test$)/;
 
-/**
- * Counts row queries in a row. After the limit, the next query is refused.
- * Opening a page or reporting the step starts the count again, so a later step can look something up.
- */
-export function nextDataLookups(count: number, toolName: string, limit = DATA_LOOKUP_LIMIT): { count: number; hold: boolean } {
-  if (RESET_LOOKUP.test(toolName)) return { count: 0, hold: false };
-  if (isDataQuery(toolName)) {
-    const next = count + 1;
-    return { count: next, hold: next > limit };
-  }
-  return { count, hold: false };
+export interface DataLookupState {
+  /** The step these signatures belong to. A new step starts the memory again. */
+  step: number | undefined;
+  /** Signatures already run in this step, in order. */
+  seen: string[];
 }
 
+/** The same query was already run in this step. */
 export const DATA_LOOKUP_HOLD_MESSAGE =
-  'Not run. Stop querying. Open the page with d365_open_menu_item and do the step in the browser. A value you already have is enough. Do not report the step blocked only because this query was not run.';
+  'This same query was already run. Use a value this case already has, or the form already open. Do not ask it again.';
+
+/** A step has asked as many different row queries as the safety limit allows. The text does not describe that limit. */
+export const DATA_LOOKUP_LIMIT_MESSAGE =
+  'Use a value this case already has, or the form already open.';
+
+function argText(args: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const value = args[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
+
+/** Collapse whitespace and ignore the order of `and` clauses, so the same filter written two ways is one query. */
+function normFilter(filter: string): string {
+  return filter
+    .split(/\band\b/i)
+    .map((part) => part.replace(/\s+/g, ' ').trim().toLowerCase())
+    .filter(Boolean)
+    .sort()
+    .join(' and ');
+}
+
+/** Collapse whitespace and sort the selected columns, so column order does not make a new query. */
+function normSql(sql: string): string {
+  const flat = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+  return flat.replace(/\bselect\s+(.+?)\s+from\b/, (_all, fields: string) => {
+    const cols = fields.split(',').map((col) => col.trim()).filter(Boolean).sort();
+    return `select ${cols.join(',')} from`;
+  });
+}
+
+/**
+ * What makes two row queries the same question: the tool, the entity, the filter, and the company,
+ * or the query text for the SQL tool. A row cap, a sort, and the order of selected fields are ignored.
+ */
+export function dataQuerySignature(toolName: string, args: Record<string, unknown>): string | undefined {
+  if (!isDataQuery(toolName)) return undefined;
+  const company = argText(args, ['company', 'companyId', 'dataAreaId']).toLowerCase();
+  if (SQL_QUERY.test(toolName)) {
+    const sql = normSql(argText(args, ['sqlExpression', 'sql', 'query']));
+    return `${toolName}|${sql}|${company}`;
+  }
+  const entity = argText(args, ['entity', 'entityName', 'entityType']).toLowerCase();
+  const filter = normFilter(argText(args, ['filter', 'filterExpression', 'criteria']));
+  return `${toolName}|${entity}|${filter}|${company}`;
+}
+
+/**
+ * Holds a row query whose signature was already run in this step, on the second attempt.
+ * A different signature is a new question. The memory resets only when the step index changes.
+ */
+export function nextDataLookups(
+  state: DataLookupState,
+  toolName: string,
+  args: Record<string, unknown> = {},
+  step?: number,
+  limit = DATA_LOOKUP_LIMIT,
+): { state: DataLookupState; hold: false | 'same' | 'limit' } {
+  const current = step === state.step ? state : { step, seen: [] as string[] };
+  const signature = dataQuerySignature(toolName, args);
+  if (!signature) return { state: current, hold: false };
+  if (current.seen.includes(signature)) return { state: current, hold: 'same' };
+  if (limit > 0 && current.seen.length >= limit) return { state: current, hold: 'limit' };
+  return { state: { step, seen: [...current.seen, signature] }, hold: false };
+}
 export const DEFAULT_MAX_UNREACHABLE_TARGETS = 3;
 
 export type StopReason = 'unreachable' | 'auth' | 'timeout' | 'budget' | 'errors';

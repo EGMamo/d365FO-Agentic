@@ -7,18 +7,18 @@ import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { isFnoLoading, isMissingTarget, isSnapshotRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets, trustedRunCodeTool } from '../d365fo/login.js';
-import { isMenuItemName, loadMenuItems, menuItemUrl, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, resolveMenuItem, type MenuItem } from '../d365fo/navigation.js';
+import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, resolveMenuItem, type MenuItem } from '../d365fo/navigation.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
-import { baseSystemPrompt, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, isLineStep, namesForm, stepActionLine, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, isDataQuery, nextDataLookups, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -113,7 +113,7 @@ const LOCAL_TOOLS: LlmTool[] = [
   {
     name: 'record_value',
     description:
-      'Save a value created or discovered during this run (a generated vendor account, an order number) so later steps of this case and the report can use it. Never store secrets. Use `recall_values` to read them back.',
+      'Save a value created or discovered during this case so later steps of this case and the report can use it. Never store secrets. Use `recall_values` to read them back.',
     inputSchema: {
       type: 'object',
       required: ['key', 'value'],
@@ -333,7 +333,7 @@ export class AgentOrchestrator {
       outcome: 'blocked', runState: 'blocked', startedAt, finishedAt, durationMs: Date.parse(finishedAt) - Date.parse(startedAt),
       steps: preflightSteps(tc, report.missing), artifacts: [], learnings: [], policyBlocks: [], timeouts: [], data: {}, usage: report.usage,
       errorMessage: this.clean(
-        `Missing test data: the case was not run because ${n} placeholder${n > 1 ? 's' : ''} stand${n > 1 ? '' : 's'} for existing data or setup that the test case does not name: ${describeMissing(report.missing)}.${report.missing.some((p) => p.text.startsWith('@')) ? " Set a parameter in the test case's parameter values; a value that an earlier case creates is passed on when that case passes earlier in the same run (for example --case 38,39)." : ''} Fill ${n > 1 ? 'them' : 'it'} in, or run with --preflight partial to run the other steps.`,
+        `Missing test data: the case was not run because ${n} placeholder${n > 1 ? 's' : ''} stand${n > 1 ? '' : 's'} for existing data or setup that the test case does not name: ${describeMissing(report.missing)}.${report.missing.some((p) => p.text.startsWith('@')) ? ' A value this case did not create, and that the step does not contain, stays unset. Do not look it up.' : ''} Fill ${n > 1 ? 'them' : 'it'} in, or run with --preflight partial to run the other steps.`,
         LIMITS.error,
       ),
     };
@@ -376,7 +376,7 @@ export class AgentOrchestrator {
         console.warn(`[agent] page learning is off for this run: ${(e as Error).message}`);
       }
     }
-    // Reloaded per case, so forms learned by earlier cases of this run can be opened by caption.
+    // Reloaded per case. A form learned on an earlier visit can be opened by its caption.
     if (canOpenPages) this.menuItems = mergeMenuItems(await withCancellation(signal, () => loadMenuItems(this.cfg.KB_DIR ?? './knowledge')), this.pageMap?.menuItems() ?? []);
     const tools: LlmTool[] = [
       ...allowedTools.map((t) => ({
@@ -386,7 +386,7 @@ export class AgentOrchestrator {
       })),
       ...LOCAL_TOOLS,
       CREDENTIAL_TOOL,
-      ...(canOpenPages && this.menuItems ? [openMenuItemTool(this.menuItems)] : []),
+      ...(canOpenPages && this.menuItems ? [openMenuItemTool()] : []),
       ...(this.odataEnabled() ? [odataTool(this.fillEnabled())] : []),
       ...(this.fillEnabled() ? [RECORD_PARAMETER_TOOL] : []),
       ...(this.pageMap ? [PAGE_NOTE_TOOL] : []),
@@ -433,7 +433,7 @@ export class AgentOrchestrator {
     const maxRepeats = this.cfg.AGENT_MAX_REPEATED_CALLS ?? DEFAULT_MAX_REPEATED_CALLS;
     let lastCallKey: string | undefined;
     let repeats = 0;
-    let dataLookups = 0;
+    let dataLookups: DataLookupState = { step: undefined, seen: [] };
     /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
     let emptyResponseNudge = false;
     const guard = new AttemptGuard(this.cfg);
@@ -501,19 +501,20 @@ export class AgentOrchestrator {
           const callKey = `${call.name}:${JSON.stringify(call.arguments)}`;
           repeats = callKey === lastCallKey ? repeats + 1 : 1;
           lastCallKey = callKey;
-          if (maxRepeats > 0 && repeats > maxRepeats && !isDataQuery(call.name)) {
+          if (maxRepeats > 0 && repeats > maxRepeats) {
             outcome = 'blocked';
             overallError = `Agent stopped: ${call.name} was called ${repeats} times in a row with identical arguments (limit ${maxRepeats}, AGENT_MAX_REPEATED_CALLS). The run is not making progress.`;
             stopped = true;
             break;
           }
-          const lookup = nextDataLookups(dataLookups, call.name);
-          dataLookups = lookup.count;
+          const callArgs = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments) ? call.arguments : {};
+          const lookup = nextDataLookups(dataLookups, call.name, callArgs, recordingStep(recording, tc, steps));
+          dataLookups = lookup.state;
           if (lookup.hold) {
-            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held after repeated data lookups`);
+            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${lookup.hold})`);
             messages.push({
               role: 'tool',
-              content: DATA_LOOKUP_HOLD_MESSAGE,
+              content: lookup.hold === 'same' ? DATA_LOOKUP_HOLD_MESSAGE : DATA_LOOKUP_LIMIT_MESSAGE,
               toolCallId: call.id,
               toolName: call.name,
             });
@@ -1257,14 +1258,41 @@ export class AgentOrchestrator {
         this.learnFromResult('browser_snapshot', {}, raw, ctx);
         const text = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(raw) : raw;
         const hint = this.takeHint(ctx);
-        return { content: redactSecrets(this.cfg, `Opened ${label} (${mi}) in ${company}. The title may say Supplier where the test says Vendor; this is the right page. Create a record with the toolbar New button (SystemDefinedNewButton). Do not search for the page again.\n${text}${hint ? `\n\n${hint}` : ''}`) };
+        return { content: redactSecrets(this.cfg, `${this.openedPageNote(label, mi!, company, page || raw || label, raw, ctx)}\n${text}${hint ? `\n\n${hint}` : ''}`) };
       }
     } catch {
       ctx.signal?.throwIfAborted();
       // The navigation result below still carries a snapshot; the model can wait and snapshot itself.
     }
     const hint = this.takeHint(ctx);
-    return { ...nav, content: `Opened ${label} (${mi}) in ${company}; the page may still be loading. The title may say Supplier where the test says Vendor; this is the right page. Create a record with the toolbar New button (SystemDefinedNewButton). Do not search for the page again.\n${nav.content}${hint ? `\n\n${hint}` : ''}` };
+    return { ...nav, content: `${this.openedPageNote(label, mi!, company, page || raw || label, nav.content, ctx)}\n${nav.content}${hint ? `\n\n${hint}` : ''}` };
+  }
+
+  /**
+   * Three facts after a page opens: the caption that was requested, whether the title matches it,
+   * and one line for the step in progress when that step adds a line or named a different form.
+   */
+  private openedPageNote(
+    label: string,
+    mi: string,
+    company: string,
+    requested: string,
+    snapshot: string,
+    ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+  ): string {
+    const title = pageInfo(snapshot)?.title;
+    const caption = formCaption(title)?.replace(/:\s*$/, '');
+    const matched = captionsMatch(requested, title) || captionsMatch(label, title);
+    const titleNote = caption
+      ? matched
+        ? `Page title: ${caption}.`
+        : `Page title: ${caption}. It does not match the caption that was requested.`
+      : 'The page title is not available yet.';
+    const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
+    const opened = normalizeCaption(label);
+    const other = Boolean(active && namesForm(active.action) && opened && !normalizeCaption(active.action).includes(opened));
+    const guide = active && (isLineStep(active.action) || other) ? stepActionLine(active.action, { recordOpen: true }) : '';
+    return `Opened ${label} (${mi}) in ${company}. ${titleNote}${guide ? ` ${guide}` : ''}`;
   }
 
   /**
@@ -1298,7 +1326,8 @@ export class AgentOrchestrator {
     const key = ctx.page.key;
     if (!key || !this.pageMap || ctx.page.hinted.has(key)) return undefined;
     ctx.page.hinted.add(key);
-    return this.pageMap.hint(key);
+    const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
+    return this.pageMap.hint(key, active && isLineStep(active.action) ? { omitHeaderCreate: true } : undefined);
   }
 
   /**

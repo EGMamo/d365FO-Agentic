@@ -33,13 +33,13 @@ Azure DevOps supports Microsoft-account sign-in through the Azure CLI, or a PAT 
 - A small local map of learned forms and controls, including UK vendor/supplier aliases.
 - Values recorded within a case, bounded execution, cancellation, screenshots, and failure traces.
 - Preflight placeholder classification with `block`, `partial`, and `off` modes; batch step verdicts and dependency-aware blocked-versus-failed results.
-- Azure DevOps nested shared steps, all local/shared parameter rows (first row by default, optional all iterations), and values carried from earlier passed cases by normalized parameter name.
+- Azure DevOps nested shared steps and all local/shared parameter rows (first row by default, optional all iterations). A value recorded in one case is not copied into another.
 - Optional read-only F&O OData lookups, including browser/PKCE, password, and Azure CLI sign-in, to fill suitable unresolved existing-data parameters.
 - Explicit, confirmed save-back of agent-chosen values to empty Azure DevOps parameters only, with readback verification and rollback; best-effort discard of unsaved F&O changes after unsuccessful cases.
 - Optional standalone Playwright recording from successful allowlisted MCP calls, safe dynamic D365 value capture, and AI-free CLI replay with fresh-result upload protection.
 - Production, host, tool, legal-entity, and destructive-action restrictions; secret masking.
 
-Cases run in the selected order without sharing browser state. Values recorded by a **passed** case are carried only within that run into later unresolved parameters with matching normalized names; the case's own values win, and nothing is carried between runs or produced by one parameter row for another. Prepare other shared prerequisites explicitly. Rerun a selected case manually when appropriate; there are no automatic case reloops. Standalone replay is an explicit CLI operation documented in [docs/replay.md](docs/replay.md).
+Cases run in the selected order without sharing browser state. Each case keeps only the values it created. Nothing is copied into a later case, between runs, or from one parameter row into another. Prepare other shared prerequisites explicitly. Rerun a selected case manually when appropriate; there are no automatic case reloops. Standalone replay is an explicit CLI operation documented in [docs/replay.md](docs/replay.md).
 
 The Advanced diagnostic skips mutating browser actions. It does not demonstrate that sign-in or a business workflow succeeds.
 
