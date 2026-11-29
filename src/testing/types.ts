@@ -40,7 +40,7 @@ export interface TestCase {
     rows: number;
     filled: string[];
     unresolved: string[];
-    /** Values filled in from earlier cases of the same run (by parameter name), and the case each came from. */
+    /** Not filled from another case. A value belongs to the case that created it. */
     carried?: Array<{ name: string; from: string }>;
   };
 }

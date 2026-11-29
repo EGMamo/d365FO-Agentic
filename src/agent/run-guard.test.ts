@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
-import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, nextDataLookups, normalizeTarget } from './run-guard.js';
+import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, nextBrowserFinds, nextDataLookups, normalizeTarget, type DataLookupState } from './run-guard.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -45,22 +45,58 @@ describe('AttemptGuard', () => {
     assert.equal(g.checkBudgets()?.reason, 'timeout');
   });
 
-  it('refuses repeated row queries, not metadata, and a browser action starts the count again', () => {
-    let n = 0;
+  it('holds the same row query in a step, and a different question or a new step still runs', () => {
+    let state: DataLookupState = { step: undefined, seen: [] };
+    const same = { entity: 'VendorsV2', company: 'USMF', filter: "Name eq 'A' and Group eq '10'", select: 'B,A', top: 5, orderby: 'Name' };
+    const reordered = { entity: 'VendorsV2', company: 'usmf', filter: "Group eq '10' AND Name eq 'A'", select: 'A,B', top: 25 };
     for (const name of ['d365__data_find_entity_type', 'd365__data_get_entity_metadata']) {
-      const step = nextDataLookups(n, name);
-      assert.equal(step.count, 0);
+      const step = nextDataLookups(state, name, {}, 1);
+      state = step.state;
       assert.equal(step.hold, false);
     }
-    for (const name of ['d365_odata_query', 'd365__data_find_entities_sql', 'd365_odata_query']) {
-      const step = nextDataLookups(n, name);
-      n = step.count;
+    const first = nextDataLookups(state, 'd365_odata_query', same, 1);
+    state = first.state;
+    assert.equal(first.hold, false);
+    const again = nextDataLookups(state, 'd365_odata_query', reordered, 1);
+    assert.equal(again.hold, 'same');
+    const snapshot = nextDataLookups(state, 'playwright__browser_snapshot', {}, 1);
+    assert.equal(snapshot.hold, false);
+    assert.equal(snapshot.state.seen.length, 1, 'a snapshot does not clear the query');
+    const other = nextDataLookups(state, 'd365_odata_query', { entity: 'VendorsV2', company: 'USMF', filter: "Name eq 'B'" }, 1);
+    state = other.state;
+    assert.equal(other.hold, false);
+    const sql = nextDataLookups(state, 'd365__data_find_entities_sql', { sqlExpression: 'SELECT b, a FROM T', companyId: 'USMF' }, 1);
+    state = sql.state;
+    assert.equal(sql.hold, false);
+    const sqlAgain = nextDataLookups(state, 'd365__data_find_entities_sql', { sqlExpression: 'select a, b from T', companyId: 'USMF' }, 1);
+    assert.equal(sqlAgain.hold, 'same');
+    const nextStep = nextDataLookups(state, 'd365_odata_query', same, 2);
+    assert.equal(nextStep.hold, false);
+    assert.deepEqual(nextStep.state.seen.length, 1);
+    let capped: DataLookupState = { step: 3, seen: [] };
+    for (const filter of ['A', 'B', 'C']) {
+      const step = nextDataLookups(capped, 'd365_odata_query', { entity: 'E', filter, company: 'C' }, 3);
+      capped = step.state;
       assert.equal(step.hold, false);
     }
-    const held = nextDataLookups(n, 'd365_odata_query');
-    assert.equal(held.hold, true);
-    assert.equal(nextDataLookups(held.count, 'playwright__browser_snapshot').count, 0);
-    assert.equal(nextDataLookups(2, 'd365_open_menu_item').count, 0);
+    assert.equal(nextDataLookups(capped, 'd365_odata_query', { entity: 'E', filter: 'D', company: 'C' }, 3).hold, 'limit');
+  });
+
+  it('holds the same browser find in a step, and a different find or a new step still runs', () => {
+    let state: DataLookupState = { step: undefined, seen: [] };
+    const first = nextBrowserFinds(state, 'playwright__browser_find', { text: 'Open record' }, 1);
+    state = first.state;
+    assert.equal(first.hold, false);
+    const again = nextBrowserFinds(state, 'browser_find', { text: '  open   record ' }, 1);
+    assert.equal(again.hold, 'same');
+    const other = nextBrowserFinds(state, 'playwright__browser_find', { regex: '/record/i' }, 1);
+    state = other.state;
+    assert.equal(other.hold, false);
+    const snapshot = nextBrowserFinds(state, 'playwright__browser_snapshot', {}, 1);
+    assert.equal(snapshot.hold, false);
+    assert.equal(snapshot.state.seen.length, 2);
+    const nextStep = nextBrowserFinds(state, 'playwright__browser_find', { text: 'Open record' }, 2);
+    assert.equal(nextStep.hold, false);
   });
 
   it('stops on the token budget, and a limit of 0 disables it', () => {

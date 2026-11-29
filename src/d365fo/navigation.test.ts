@@ -3,48 +3,71 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { BUILTIN_MENU_ITEMS, loadMenuItems, menuItemUrl, resolveMenuItem } from './navigation.js';
+import { BUILTIN_MENU_ITEMS, captionsMatch, loadMenuItems, menuItemUrl, openMenuItemTool, resolveMenuItem, type MenuItem } from './navigation.js';
+
+const fixture: MenuItem[] = [
+  { mi: 'PageOne', label: 'Open orders', path: 'Module > Orders', aliases: ['orders'] },
+  { mi: 'PageTwo', label: 'Closed orders', path: 'Module > Orders' },
+  { mi: 'VendTableListPage', label: 'All vendors', path: 'Accounts payable > Vendors', aliases: ['vendors'] },
+];
 
 describe('menu item navigation', () => {
-  it('resolves captions, module paths, aliases and names to one menu item', () => {
-    for (const q of ['All vendors', 'Modules > Accounts payable > Vendors > All vendors', 'vendors', 'vendtablelistpage']) {
-      const m = resolveMenuItem(BUILTIN_MENU_ITEMS, q);
+  it('opens the caption, path, alias or menu-item name the caller passed, exactly', () => {
+    for (const [q, mi] of [
+      ['Open orders', 'PageOne'],
+      ['Module > Orders > Open orders', 'PageOne'],
+      ['orders', 'PageOne'],
+      ['pageone', 'PageOne'],
+      ['All vendors', 'VendTableListPage'],
+      ['Accounts payable > Vendors > All vendors', 'VendTableListPage'],
+      ['vendors', 'VendTableListPage'],
+    ] as const) {
+      const m = resolveMenuItem(fixture, q);
       assert.ok('item' in m, q);
-      assert.equal(m.item.mi, 'VendTableListPage');
+      assert.equal(m.item.mi, mi);
+      assert.equal(m.item.label, q.toLowerCase().includes('vendor') ? 'All vendors' : 'Open orders');
     }
   });
 
-  it('opens the purchase-requisition list and the vendor payment journal by their module path', () => {
-    const req = resolveMenuItem(BUILTIN_MENU_ITEMS, 'Procurement and sourcing > Purchase requisitions > All purchase requisitions');
-    assert.ok('item' in req);
-    assert.equal(req.item.mi, 'PurchReqTableAll');
-    const pay = resolveMenuItem(BUILTIN_MENU_ITEMS, 'Accounts payable > Payments > Vendor payment journal');
-    assert.ok('item' in pay);
-    assert.equal(pay.item.mi, 'LedgerJournalTable5');
-    const release = resolveMenuItem(BUILTIN_MENU_ITEMS, 'Release approved purchase requisitions');
-    assert.ok('item' in release);
-    assert.equal(release.item.mi, 'PurchReqCreatePurchListPage');
-    const requests = resolveMenuItem(BUILTIN_MENU_ITEMS, 'Procurement and sourcing > Vendors > Vendor requests');
-    assert.ok('item' in requests);
-    assert.equal(requests.item.mi, 'VendRequestListPage');
-    const gl = resolveMenuItem(BUILTIN_MENU_ITEMS, 'General journals');
-    assert.ok('item' in gl);
-    assert.equal(gl.item.mi, 'LedgerJournalTable');
+  it('does not let a unique partial overlap choose a page', () => {
+    const partial = resolveMenuItem(fixture, 'order');
+    assert.deepEqual(partial, { candidates: [] });
+    const prefix = resolveMenuItem(fixture, 'Modules > Accounts payable > Vendors > All vendors');
+    assert.deepEqual(prefix, { candidates: [] });
+    const unknown = resolveMenuItem(fixture, 'Warehouse wave templates');
+    assert.deepEqual(unknown, { candidates: [] });
   });
 
-  it('matches the UK English captions of a page (suppliers, purchase ledger)', () => {
-    for (const q of ['All suppliers', 'Purchase ledger > Suppliers > All suppliers', 'Procurement and sourcing > Suppliers > All suppliers']) {
-      const m = resolveMenuItem(BUILTIN_MENU_ITEMS, q);
+  it('returns candidates when more than one caption matches exactly', () => {
+    const shared: MenuItem[] = [
+      { mi: 'Left', label: 'Shared caption' },
+      { mi: 'Right', label: 'Shared caption' },
+    ];
+    const amb = resolveMenuItem(shared, 'Shared caption');
+    assert.ok('candidates' in amb && amb.candidates.length === 2);
+  });
+
+  it('matches the UK English words of a caption before the exact comparison', () => {
+    for (const q of ['All suppliers', 'Purchase ledger > Suppliers > All suppliers']) {
+      const m = resolveMenuItem(fixture, q);
       assert.ok('item' in m, q);
-      assert.equal(m.item.mi, 'VendTableListPage');
+      assert.equal(m.item.label, 'All vendors');
     }
+    assert.equal(captionsMatch('All suppliers', 'All vendors -- Finance and Operations'), true);
+    assert.equal(captionsMatch('Open orders', 'Closed orders -- Finance and Operations'), false);
+    assert.equal(captionsMatch('Module > Orders > Open orders', 'Open orders -- Finance and Operations'), true);
   });
 
-  it('returns candidates instead of guessing when a name is ambiguous or unknown', () => {
-    const amb = resolveMenuItem(BUILTIN_MENU_ITEMS, 'all');
-    assert.ok('candidates' in amb && amb.candidates.length > 1);
-    const none = resolveMenuItem(BUILTIN_MENU_ITEMS, 'Warehouse wave templates');
-    assert.deepEqual(none, { candidates: [] });
+  it('resolves each built-in caption to that same caption', () => {
+    for (const item of BUILTIN_MENU_ITEMS) {
+      const m = resolveMenuItem(BUILTIN_MENU_ITEMS, item.label);
+      assert.ok('item' in m, item.label);
+      assert.equal(m.item.label, item.label);
+      assert.equal(m.item.mi, item.mi);
+    }
+    const tool = openMenuItemTool();
+    assert.match(tool.description, /caption or path the step wrote/);
+    assert.doesNotMatch(tool.description, /Known pages/);
   });
 
   it('builds a deep link with the company and menu item, keeping the base path', () => {
@@ -65,5 +88,6 @@ describe('menu item navigation', () => {
     assert.equal(items.find((m) => m.mi === 'VendTableListPage')?.label, 'Lieferanten');
     const m = resolveMenuItem(items, 'wave templates');
     assert.ok('item' in m && m.item.mi === 'WHSWaveTemplateTable');
+    assert.deepEqual(resolveMenuItem(items, 'wave'), { candidates: [] });
   });
 });

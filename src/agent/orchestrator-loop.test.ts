@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator, turnBudget } from './orchestrator.js';
 import type { AppConfig } from '../config/index.js';
-import type { LlmCompleteResponse } from '../llm/types.js';
+import type { LlmCompleteResponse, LlmMessage } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
 
 const tc: TestCase = { id: 'T1', source: 'local', title: 'login', steps: [{ index: 1, action: 'Open' }] };
@@ -111,6 +111,103 @@ describe('bare playwright tool names', () => {
     const res = await build(dir, {}, () => turns.shift()!, called).runTestCase(tc);
     assert.equal(res.outcome, 'passed');
     assert.deepEqual(called, ['browser_navigate']);
+  });
+});
+
+describe('same data query', () => {
+  const query = (id: string, filter: string, extra: Record<string, unknown> = {}): LlmCompleteResponse => ({
+    text: '', stopReason: 'tool_use',
+    toolCalls: [{ id, name: 'd365_odata_query', arguments: { entity: 'VendorsV2', company: 'USMF', filter, ...extra } }],
+  });
+
+  it('holds the same query after a snapshot and still runs a different one', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const notes: string[] = [];
+    const turns: LlmCompleteResponse[] = [
+      query('1', "Name eq 'A'", { select: 'A,B', top: 5 }),
+      query('2', "Name eq 'A'", { select: 'B,A', top: 25, orderby: 'Name' }),
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 's', name: 'playwright__browser_snapshot', arguments: {} }] },
+      query('3', "Name eq 'A'"),
+      query('4', "Name eq 'B'"),
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const llm = {
+      name: 'fake',
+      async complete(req: { messages: LlmMessage[] }) {
+        const last = req.messages.filter((m) => m.role === 'tool').at(-1);
+        if (last) notes.push(last.content);
+        return turns.shift()!;
+      },
+    };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: 'page', isError: false }; } };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.match(notes[1], /same query was already run/);
+    assert.match(notes[3], /same query was already run/);
+    assert.doesNotMatch(notes[4], /same query was already run/);
+  });
+
+  it('does not end the case when the same data query is repeated, and points at the open form', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const notes: string[] = [];
+    let n = 0;
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      AGENT_MAX_REPEATED_CALLS: 3, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const llm = {
+      name: 'fake',
+      async complete(req: { messages: LlmMessage[] }) {
+        const last = req.messages.filter((m) => m.role === 'tool').at(-1);
+        if (last) notes.push(last.content);
+        n += 1;
+        if (n > 4) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] };
+        return query(String(n), "Name eq 'A'");
+      },
+    };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: 'page', isError: false }; } };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.doesNotMatch(res.errorMessage ?? '', /identical arguments/);
+    assert.match(notes[3], /form already open/);
+  });
+
+  it('does not end the case when the same browser find is repeated, and points at the open form', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const notes: string[] = [];
+    const called: string[] = [];
+    let n = 0;
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      AGENT_MAX_REPEATED_CALLS: 3, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const find = (id: string): LlmCompleteResponse => ({
+      text: '', stopReason: 'tool_use',
+      toolCalls: [{ id, name: 'playwright__browser_find', arguments: { text: 'Open record' } }],
+    });
+    const llm = {
+      name: 'fake',
+      async complete(req: { messages: LlmMessage[] }) {
+        const last = req.messages.filter((m) => m.role === 'tool').at(-1);
+        if (last) notes.push(last.content);
+        n += 1;
+        if (n > 4) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] };
+        return find(String(n));
+      },
+    };
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string) { called.push(tool); return { content: 'page', isError: false }; },
+    };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.doesNotMatch(res.errorMessage ?? '', /identical arguments/);
+    assert.match(notes[3], /form already open/);
+    assert.equal(called.filter((tool) => tool === 'browser_find').length, 1);
   });
 });
 

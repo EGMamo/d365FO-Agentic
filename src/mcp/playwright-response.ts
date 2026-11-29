@@ -91,6 +91,29 @@ export function ranLocators(text: string): string[] {
   return found;
 }
 
+/**
+ * The navigation-search textbox in a snapshot: the textbox nested under the search landmark.
+ * A different search field on the page, such as a people search, is not that landmark.
+ */
+export function navigationSearchRef(snapshot: string): string | undefined {
+  const lines = snapshot.split('\n');
+  let searchIndent = -1;
+  for (const line of lines) {
+    if (line.trim() === '') continue;
+    const indent = line.match(/^ */)?.[0].length ?? 0;
+    if (searchIndent >= 0 && indent <= searchIndent) searchIndent = -1;
+    if (searchIndent < 0 && /^\s*- search(?:\s|\[)/i.test(line) && !/textbox|searchbox|combobox/i.test(line)) {
+      searchIndent = indent;
+      continue;
+    }
+    if (searchIndent >= 0) {
+      const ref = /(?:textbox|searchbox)\b[^\n]*\[ref=([^\]]+)\]/i.exec(line);
+      if (ref) return ref[1];
+    }
+  }
+  return undefined;
+}
+
 /** A snapshot ref such as `e12` or `f1e3` (as opposed to a selector or locator). */
 export function isSnapshotRef(target: string): boolean {
   return /^(f\d+)?e\d+$/.test(target.trim());

@@ -8,62 +8,39 @@ const result = (id: string, outcome: TestResult['outcome'], data: Record<string,
   testCaseId: id, title: `Case ${id}`, outcome, runState: 'completed', startedAt: '', finishedAt: '', durationMs: 0, steps: [], artifacts: [], data, ...over,
 });
 
-const later = (unresolved: string[], extra: Partial<TestCase> = {}): TestCase => ({
-  id: '39', source: 'devops', title: 'Approved demand becomes an order',
-  steps: [
-    { index: 1, action: 'Open requisition @PurchaseRequisitionNumber for vendor @VendorAccount', expected: '@PurchaseRequisitionNumber is approved' },
-    { index: 2, action: 'Approver @Approver signs' },
-  ],
+const later = (unresolved: string[]): TestCase => ({
+  id: 'B', source: 'local', title: 'Use the document',
+  steps: [{ index: 1, action: 'Open the document @CreatedNumber for account @AccountCode', expected: '@CreatedNumber is complete' }],
   parameters: { row: 1, rows: 1, filled: ['Currency'], unresolved },
-  ...extra,
 });
 
-describe('values carried over from earlier cases of a run', () => {
+describe('a value stays with the case that created it', () => {
   it('treats case, spaces, underscores and a leading @ as the same name', () => {
-    assert.equal(carryKey('@Purchase_Requisition Number'), carryKey('purchaserequisitionnumber'));
-    assert.notEqual(carryKey('VendorAccount'), carryKey('VendorAccountName'));
+    assert.equal(carryKey('@Field_Name'), carryKey('fieldname'));
+    assert.notEqual(carryKey('AccountCode'), carryKey('AccountCodeName'));
   });
 
   it('remembers values only from a case that passed, and not from an interrupted one', () => {
     const c: CarriedValues = new Map();
-    rememberValues(c, result('1', 'failed', { PurchaseRequisitionNumber: 'PR-1' }));
-    rememberValues(c, result('2', 'blocked', { PurchaseRequisitionNumber: 'PR-2' }));
-    rememberValues(c, result('3', 'passed', { PurchaseRequisitionNumber: 'PR-3' }, { interrupted: true }));
+    rememberValues(c, result('1', 'failed', { CreatedNumber: 'DOC-1' }));
+    rememberValues(c, result('2', 'blocked', { CreatedNumber: 'DOC-2' }));
+    rememberValues(c, result('3', 'passed', { CreatedNumber: 'DOC-3' }, { interrupted: true }));
     assert.equal(c.size, 0);
-    rememberValues(c, result('4', 'passed', { '@VendorAccount': 'US-101', 'purchase requisition number': 'PR-4', empty: '' }));
-    assert.deepEqual([...c.values()].map((v) => [v.name, v.value, v.from]), [['VendorAccount', 'US-101', '4'], ['purchase requisition number', 'PR-4', '4']]);
-    rememberValues(c, result('5', 'passed', { PurchaseRequisitionNumber: 'PR-5' }));
-    assert.equal(c.get(carryKey('PurchaseRequisitionNumber'))?.value, 'PR-5', 'the latest passing case wins');
+    rememberValues(c, result('4', 'passed', { '@AccountCode': 'AC-1', 'created number': 'DOC-4', empty: '' }));
+    assert.deepEqual([...c.values()].map((v) => [v.name, v.value, v.from]), [['AccountCode', 'AC-1', '4'], ['created number', 'DOC-4', '4']]);
+    rememberValues(c, result('5', 'passed', { CreatedNumber: 'DOC-5' }));
+    assert.equal(c.get(carryKey('CreatedNumber'))?.value, 'DOC-5', 'the latest passing case wins inside the store');
   });
 
-  it('fills only the parameters the case still has no value for, in the steps and their expected results', () => {
+  it('does not fill a later case from another case', () => {
     const c: CarriedValues = new Map();
-    rememberValues(c, result('38', 'passed', { PurchaseRequisitionNumber: 'PR-7', Currency: 'EUR', Unrelated: 'x' }));
-    const { tc, used } = applyCarriedValues(later(['PurchaseRequisitionNumber', 'VendorAccount', 'Approver']), c);
-    assert.deepEqual(used, [{ name: 'PurchaseRequisitionNumber', from: '38' }]);
-    assert.equal(tc.steps[0].action, 'Open requisition PR-7 for vendor @VendorAccount');
-    assert.equal(tc.steps[0].expected, 'PR-7 is approved');
-    assert.deepEqual(tc.parameters, {
-      row: 1, rows: 1, filled: ['Currency', 'PurchaseRequisitionNumber'], unresolved: ['VendorAccount', 'Approver'],
-      carried: [{ name: 'PurchaseRequisitionNumber', from: '38' }],
-    });
-  });
-
-  it('never replaces a value the test case has: Currency is filled, so an earlier Currency is not used', () => {
-    const c: CarriedValues = new Map();
-    rememberValues(c, result('38', 'passed', { Currency: 'EUR' }));
-    const tcase = later(['VendorAccount']);
-    const out = applyCarriedValues({ ...tcase, steps: [{ index: 1, action: 'Pay in USD with @VendorAccount' }] }, c);
-    assert.deepEqual(out.used, []);
-    assert.equal(out.tc.steps[0].action, 'Pay in USD with @VendorAccount', 'the case keeps its own text; an earlier Currency does not replace it');
-    assert.deepEqual(out.tc.parameters?.filled, ['Currency']);
-  });
-
-  it('returns the very same case when nothing applies', () => {
-    const tcase = later(['VendorAccount']);
-    assert.equal(applyCarriedValues(tcase, new Map()).tc, tcase);
-    const noParams: TestCase = { id: 'x', source: 'local', title: 't', steps: [{ index: 1, action: 'Open' }] };
-    assert.equal(applyCarriedValues(noParams, new Map([['a', { name: 'a', value: '1', from: '1' }]])).tc, noParams);
+    rememberValues(c, result('A', 'passed', { CreatedNumber: 'DOC-7', Currency: 'EUR' }));
+    const next = later(['CreatedNumber', 'AccountCode']);
+    const { tc, used } = applyCarriedValues(next, c);
+    assert.deepEqual(used, []);
+    assert.equal(tc, next);
+    assert.match(tc.steps[0].action, /@CreatedNumber/);
+    assert.match(tc.steps[0].expected ?? '', /@CreatedNumber/);
   });
 });
 
@@ -79,37 +56,23 @@ describe('a run of several cases', () => {
       },
     };
   };
-  const first: TestCase = { id: '38', source: 'devops', title: 'Create requisition', steps: [{ index: 1, action: 'Create it' }] };
+  const first: TestCase = { id: 'A', source: 'local', title: 'Create the document', steps: [{ index: 1, action: 'Create it' }] };
 
-  it('hands a passed case\'s values to the next case by parameter name, and says so', async () => {
-    const o = orchestrator({ '38': { outcome: 'passed', data: { PurchaseRequisitionNumber: 'PR-7' } } });
+  it('leaves the next case\'s step text unchanged after a passed case', async () => {
+    const o = orchestrator({ A: { outcome: 'passed', data: { CreatedNumber: 'DOC-7' } } });
     const lines: string[] = [];
-    await runCases(o, [first, later(['PurchaseRequisitionNumber', 'VendorAccount'])], (l) => lines.push(l));
-    assert.equal(o.seen[1].steps[0].action, 'Open requisition PR-7 for vendor @VendorAccount');
-    assert.deepEqual(o.seen[1].parameters?.unresolved, ['VendorAccount']);
-    assert.ok(lines.some((l) => l === '  ↳ values from earlier cases of this run: @PurchaseRequisitionNumber (case 38)'));
+    await runCases(o, [first, later(['CreatedNumber'])], (l) => lines.push(l));
+    assert.equal(o.seen[1].steps[0].action, 'Open the document @CreatedNumber for account @AccountCode');
+    assert.deepEqual(o.seen[1].parameters?.unresolved, ['CreatedNumber']);
+    assert.ok(!lines.some((l) => /earlier cases/.test(l)));
   });
 
-  it('hands nothing on from a case that did not pass, so the later case keeps its parameter unset', async () => {
-    const o = orchestrator({ '38': { outcome: 'failed', data: { PurchaseRequisitionNumber: 'PR-7' } } });
-    await runCases(o, [first, later(['PurchaseRequisitionNumber'])], () => undefined);
-    assert.match(o.seen[1].steps[0].action, /@PurchaseRequisitionNumber/);
-    assert.deepEqual(o.seen[1].parameters?.carried, undefined);
-  });
-
-  it('hands nothing on to a case run alone, or to a case that comes before the one that creates the value', async () => {
+  it('leaves the step text unchanged when the earlier case failed or the later case runs alone', async () => {
+    const failed = orchestrator({ A: { outcome: 'failed', data: { CreatedNumber: 'DOC-7' } } });
+    await runCases(failed, [first, later(['CreatedNumber'])], () => undefined);
+    assert.match(failed.seen[1].steps[0].action, /@CreatedNumber/);
     const alone = orchestrator({});
-    await runCases(alone, [later(['PurchaseRequisitionNumber'])], () => undefined);
-    assert.match(alone.seen[0].steps[0].action, /@PurchaseRequisitionNumber/);
-    const wrongOrder = orchestrator({ '38': { outcome: 'passed', data: { PurchaseRequisitionNumber: 'PR-7' } } });
-    await runCases(wrongOrder, [later(['PurchaseRequisitionNumber']), first], () => undefined);
-    assert.match(wrongOrder.seen[0].steps[0].action, /@PurchaseRequisitionNumber/);
-  });
-
-  it('keeps nothing between two runs', async () => {
-    const o = orchestrator({ '38': { outcome: 'passed', data: { PurchaseRequisitionNumber: 'PR-7' } } });
-    await runCases(o, [first], () => undefined);
-    await runCases(o, [later(['PurchaseRequisitionNumber'])], () => undefined);
-    assert.match(o.seen[1].steps[0].action, /@PurchaseRequisitionNumber/);
+    await runCases(alone, [later(['CreatedNumber'])], () => undefined);
+    assert.match(alone.seen[0].steps[0].action, /@CreatedNumber/);
   });
 });

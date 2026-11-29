@@ -175,9 +175,49 @@ describe('filling unset data from F&O', () => {
     assert.doesNotMatch(none.prompts[0], /Parameters with no value in the test case/);
   });
 
-  it('does not take a page the menu tool does not know for a page F&O lacks', async () => {
-    const { toolResults } = await run([call('d365_open_menu_item', { page: 'Some page nobody mapped' }, 'm'), finish()], { ...fill, AGENT_PREFLIGHT: 'off' }, odata, { testCase: withParams });
-    assert.match(toolResults[0], /is not in the list of pages this tool knows\. That does not mean F&O lacks it[\s\S]*navigation search box[\s\S]*only if F&O's own search cannot find it/);
+  it('searches the words the current step wrote when no caption matches exactly', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-odata-'));
+    const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+    const snap = [
+      '### Page',
+      '- Page URL: https://x.sandbox.operations.dynamics.com/?cmp=USMF',
+      '- Page Title: Dashboard -- Finance and Operations',
+      '### Snapshot',
+      '```yaml',
+      '- combobox "Search people" [ref=e9]',
+      '- search [ref=e1]:',
+      '  - textbox "Find" [ref=e2]',
+      '```',
+    ].join('\n');
+    const step = 'Navigate to: One module > Another area > Words the step wrote.';
+    const turns = [call('d365_open_menu_item', { page: 'Unlisted caption' }, 'm'), finish()];
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 6, REPORT_DIR: dir,
+      D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_COMPANY: 'USMF', AGENT_FNO_AUTO_WAIT: false,
+      AGENT_LEARN_PAGES: false, AGENT_PREFLIGHT: 'off', AGENT_DISCARD_UNSAVED: false,
+    } as AppConfig;
+    const llm = {
+      name: 'fake',
+      async complete(req: LlmCompleteRequest) {
+        if (req.tools?.some((t) => t.name === 'classify_placeholders')) return call('classify_placeholders', { placeholders: [] });
+        const last = req.messages.at(-1);
+        if (last?.role === 'tool') assert.doesNotMatch(last.content, /not_found/);
+        return turns.shift() ?? finish();
+      },
+    };
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string, args: Record<string, unknown>) {
+        calls.push({ tool, args });
+        return { content: snap, isError: false };
+      },
+    };
+    const testCase: TestCase = { id: 'S', source: 'local', title: 'Search', legalEntity: 'USMF', steps: [{ index: 1, action: step }] };
+    await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(testCase);
+    const typed = calls.find((c) => c.tool === 'browser_type');
+    assert.equal(typed?.args.text, 'Words the step wrote');
+    assert.equal(typed?.args.target, 'e2');
+    assert.equal(calls.some((c) => c.tool === 'browser_navigate'), false);
   });
 
   it('runs a role step as the signed-in user instead of blocking, but only when the setting is on', async () => {

@@ -37,7 +37,7 @@ describe('multi-row iterations', () => {
     assert.deepEqual(all.results.map((r) => [r.testCaseId, r.iteration]), [['10', { row: 1, count: 2 }], ['10', { row: 2, count: 2 }]]);
   });
 
-  it('does not carry values between rows or remember values from a failed row', async () => {
+  it('does not copy a value into the next row or the next case', async () => {
     const creator = parameterized('20');
     const consumer = parameterized('21');
     const seen: Array<[string, string]> = [];
@@ -50,10 +50,10 @@ describe('multi-row iterations', () => {
     }, [creator, consumer], () => {}, undefined, { allIterations: true });
     assert.deepEqual(seen, [
       ['20', 'Use one and @Order'], ['20', 'Use two and @Order'],
-      ['21', 'Use one and SO-1'], ['21', 'Use two and SO-1'],
+      ['21', 'Use one and @Order'], ['21', 'Use two and @Order'],
     ]);
     assert.equal(out.results.length, 4);
     assert.equal(out.results[1].outcome, 'failed');
-    assert.ok(!seen.some(([, action]) => action.includes('SO-2')), 'failed row 2 must not supply a carry value');
+    assert.ok(!seen.some(([, action]) => /SO-/.test(action)), 'a value from one row or case is not copied into another');
   });
 });
