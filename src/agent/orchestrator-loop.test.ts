@@ -243,6 +243,41 @@ describe('same data query', () => {
     assert.match(notes[3], /form already open/);
     assert.equal(called.filter((tool) => tool === 'browser_snapshot').length, 1);
   });
+
+  it('records a query row that contains the words of the step and does not search for that prerequisite again', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const called: string[] = [];
+    const notes: string[] = [];
+    const row = JSON.stringify({ Result: { Value: [{ Name: 'Open record alpha', RecId: 7 }] } });
+    const step: TestCase = { id: 'T1', source: 'local', title: 'login', steps: [{ index: 1, action: 'Confirm the open record is ready' }] };
+    let n = 0;
+    const llm = {
+      name: 'fake',
+      async complete(req: { messages: LlmMessage[] }) {
+        const last = req.messages.at(-1);
+        if (last?.role === 'tool') notes.push(last.content);
+        n += 1;
+        if (n === 1) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: '1', name: 'd365__data_find_entities_sql', arguments: { sqlExpression: "Name like '%open record%'" } }] };
+        if (n === 2) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: '2', name: 'd365__data_find_entities_sql', arguments: { sqlExpression: "Name like '%open record ready%'" } }] };
+        if (n === 3) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: '3', name: 'd365__data_find_entities_sql', arguments: { sqlExpression: "Name like '%other value%'" } }] };
+        return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] };
+      },
+    };
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string) { called.push(tool); return { content: row, isError: false }; },
+    };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['d365'] } as never).runTestCase(step);
+    assert.equal(res.outcome, 'passed');
+    assert.match(notes[0], /Recorded Open record alpha/);
+    assert.match(notes[0], /Do not search again for this prerequisite/);
+    assert.match(notes[1], /Do not search again for this prerequisite/);
+    assert.deepEqual(called, ['data_find_entities_sql', 'data_find_entities_sql']);
+  });
 });
 
 describe('turn budget', () => {

@@ -14,6 +14,7 @@ import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntry
 import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, resolveMenuItem, type MenuItem } from '../d365fo/navigation.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
+import { matchingRow, recordedRowNote, searchesRecordedPrerequisite, type RecordedRow } from './query-match.js';
 import { baseSystemPrompt, isLineStep, namesForm, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
@@ -237,6 +238,8 @@ interface DispatchResult {
   errored?: boolean;
   /** A run limit was hit: the attempt ends here. */
   stop?: RunStop;
+  /** A query row contained the words of the current step and was saved for this case. */
+  recorded?: RecordedRow;
 }
 
 export class AgentOrchestrator {
@@ -444,6 +447,7 @@ export class AgentOrchestrator {
     let dataLookups: DataLookupState = { step: undefined, seen: [] };
     let browserFinds: DataLookupState = { step: undefined, seen: [] };
     let browserSnapshots: DataLookupState = { step: undefined, seen: [] };
+    const recordedRows: Array<RecordedRow & { step: number | undefined }> = [];
     /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
     let emptyResponseNudge = false;
     const guard = new AttemptGuard(this.cfg);
@@ -520,6 +524,17 @@ export class AgentOrchestrator {
           }
           const callArgs = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments) ? call.arguments : {};
           const stepIndex = recordingStep(recording, tc, steps);
+          const recorded = recordedRows.find((row) => row.step === stepIndex && searchesRecordedPrerequisite(call.name, callArgs, row.phrase));
+          if (recorded) {
+            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (recorded)`);
+            messages.push({
+              role: 'tool',
+              content: recordedRowNote(recorded),
+              toolCallId: call.id,
+              toolName: call.name,
+            });
+            continue;
+          }
           const lookup = nextDataLookups(dataLookups, call.name, callArgs, stepIndex);
           dataLookups = lookup.state;
           const find = lookup.hold ? { state: browserFinds, hold: false as const } : nextBrowserFinds(browserFinds, call.name, callArgs, stepIndex);
@@ -556,6 +571,7 @@ export class AgentOrchestrator {
             signal,
           });
           signal?.throwIfAborted();
+          if (dispatched.recorded) recordedRows.push({ step: stepIndex, ...dispatched.recorded });
           if (this.cfg.AGENT_VERBOSE) this.log(`← ${dispatched.content}`);
           messages.push({
             role: 'tool',
@@ -943,6 +959,10 @@ export class AgentOrchestrator {
         if (hint) content += `\n\n${redactSecrets(this.cfg, hint)}`;
       }
       // F&O's MCP data tools are a convenience: their errors never count toward the run's consecutive-error limit.
+      if (!res.isError && isDataQuery(call.name)) {
+        const noted = this.attachMatchingRow(content, ctx);
+        return { content: noted.content, ...(noted.recorded ? { recorded: noted.recorded } : {}) };
+      }
       return { content, ...(res.isError && server !== 'd365' ? { errored: true } : {}) };
     } catch (e) {
       ctx.signal?.throwIfAborted();
@@ -1027,7 +1047,8 @@ export class AgentOrchestrator {
       // Remembered so a value the agent later records can be told apart: found in F&O, or chosen another way.
       ctx.fill.seen.push(answer);
       if (ctx.fill.seen.length > 40) ctx.fill.seen.shift();
-      return { content: answer };
+      const noted = this.attachMatchingRow(answer, ctx);
+      return { content: noted.content, ...(noted.recorded ? { recorded: noted.recorded } : {}) };
     } catch (e) {
       ctx.signal?.throwIfAborted();
       const usable = e instanceof ODataSignInError;
@@ -1336,6 +1357,20 @@ export class AgentOrchestrator {
       ctx.signal?.throwIfAborted();
       return note(`The navigation search did not run: ${this.clean((e as Error).message, 200)}.`);
     }
+  }
+
+  /** Saves a query row whose fields contain the words of the current step, and tells the step to continue. */
+  private attachMatchingRow(
+    content: string,
+    ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+  ): { content: string; recorded?: RecordedRow } {
+    const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
+    const found = matchingRow(active?.action ?? '', content);
+    if (!found) return { content };
+    const key = this.clean(found.key, LIMITS.dataKey);
+    const value = this.clean(found.value, LIMITS.dataValue);
+    if (key && value && !(key in ctx.data) && Object.keys(ctx.data).length < MAX_DATA_KEYS) ctx.data[key] = value;
+    return { content: `${content}\n\n${recordedRowNote({ ...found, key, value })}`, recorded: { ...found, key, value } };
   }
 
   /** The current page snapshot, and what the page map can learn from it. */
