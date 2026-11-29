@@ -148,7 +148,7 @@ describe('same data query', () => {
     assert.equal(res.outcome, 'passed');
     assert.match(notes[1], /Do not repeat this lookup/);
     assert.doesNotMatch(notes[1], /Use a value this case already has/);
-    assert.match(notes[3], /Do not repeat this lookup/);
+    assert.equal(notes[3], 'Refused.');
     assert.doesNotMatch(notes[4], /Do not repeat this lookup/);
   });
 
@@ -199,7 +199,8 @@ describe('same data query', () => {
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.equal(res.outcome, 'passed');
     assert.doesNotMatch(res.errorMessage ?? '', /identical arguments/);
-    assert.match(notes[3], /form already open/);
+    assert.match(notes[1], /form already open/);
+    assert.equal(notes[3], 'Refused.');
   });
 
   it('does not end the case when the same browser find is repeated, and points at the open form', async () => {
@@ -232,7 +233,8 @@ describe('same data query', () => {
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.equal(res.outcome, 'passed');
     assert.doesNotMatch(res.errorMessage ?? '', /identical arguments/);
-    assert.match(notes[3], /form already open/);
+    assert.match(notes[1], /form already open/);
+    assert.equal(notes[3], 'Refused.');
     assert.equal(called.filter((tool) => tool === 'browser_find').length, 1);
   });
 
@@ -266,7 +268,8 @@ describe('same data query', () => {
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.equal(res.outcome, 'passed');
     assert.doesNotMatch(res.errorMessage ?? '', /identical arguments/);
-    assert.match(notes[3], /form already open/);
+    assert.match(notes[1], /form already open/);
+    assert.equal(notes[3], 'Refused.');
     assert.equal(called.filter((tool) => tool === 'browser_snapshot').length, 1);
   });
 
@@ -388,10 +391,9 @@ describe('held lookup', () => {
     assert.deepEqual(res.steps.map((s) => [s.index, s.status]), [[1, 'passed']]);
   });
 
-  it('still records missing data when no lookup was held', async () => {
+  it('still records missing data when the form is not open', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'orch-'));
     const turns: LlmCompleteResponse[] = [
-      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 's', name: 'playwright__browser_snapshot', arguments: {} }] },
       { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'report_step', arguments: { index: 1, status: 'blocked', cause: 'missing_data', observed: 'The value is not in the case' } }] },
       { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'blocked' } }] },
     ];
@@ -451,6 +453,64 @@ describe('recorded lookup on an open form', () => {
     assert.match(notes[3], /Continue the step on that form/);
     assert.match(notes[4], /already recorded/);
     assert.ok(notes.slice(2, 5).every((note) => note.length < 200));
+  });
+});
+
+describe('observations after the form is open', () => {
+  it('allows a few snapshots, then the next call must act or report', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const called: string[] = [];
+    const notes: string[] = [];
+    const form = '### Page\n- Page URL: https://x/?cmp=USMF&mi=Records\n- Page Title: Open records -- Finance and Operations\n';
+    const shot = (id: string): LlmCompleteResponse => ({
+      text: '', stopReason: 'tool_use', toolCalls: [{ id, name: 'playwright__browser_snapshot', arguments: { n: id } }],
+    });
+    const turns: LlmCompleteResponse[] = [
+      shot('open'), shot('1'), shot('2'), shot('3'), shot('4'),
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'c', name: 'playwright__browser_click', arguments: { element: 'Save', ref: 'e1' } }] },
+      shot('after'),
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'report_step', arguments: { index: 1, status: 'passed' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const llm = {
+      name: 'fake',
+      async complete(req: { messages: LlmMessage[] }) {
+        const last = req.messages.filter((m) => m.role === 'tool').at(-1);
+        if (last) notes.push(last.content);
+        return turns.shift()!;
+      },
+    };
+    const mcp = { async listTools() { return []; }, async callTool(_s: string, tool: string) { called.push(tool); return { content: form, isError: false }; } };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.deepEqual(called.filter((tool) => tool === 'browser_snapshot'), ['browser_snapshot', 'browser_snapshot', 'browser_snapshot', 'browser_snapshot', 'browser_snapshot']);
+    assert.match(notes.find((note) => /next call must be an action/.test(note)) ?? '', /report_step/);
+  });
+
+  it('does not count a refused call toward the step budget', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    let n = 0;
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 4,
+      REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const llm = {
+      name: 'fake',
+      async complete() {
+        n += 1;
+        if (n === 1) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: 'q', name: 'd365_odata_query', arguments: { entity: 'Records', company: 'USMF', filter: "Name eq 'A'" } }] };
+        if (n < 9) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: `q${n}`, name: 'd365_odata_query', arguments: { entity: 'Records', company: 'USMF', filter: "Name eq 'A'" } }] };
+        return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] };
+      },
+    };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: 'page', isError: false }; } };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.equal(n, 9);
   });
 });
 

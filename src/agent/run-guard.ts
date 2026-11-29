@@ -56,6 +56,43 @@ export const HELD_LOOKUP_CONTINUES =
 export const RECORDED_FORM_MESSAGE =
   'This lookup is already recorded and the form is open. Continue the step on that form.';
 
+/** After the form is open, only a few snapshots, finds, or queries run. Then the next call has to act or report. */
+export const OBSERVATION_LIMIT = 3;
+
+export const OBSERVATION_LIMIT_MESSAGE =
+  'The form for this step is open. The next call must be an action on that form, or report_step.';
+
+/** A missing-data verdict is rejected while the form for the step is open. The step stays in progress. */
+export const FORM_OPEN_MESSAGE =
+  'The form for this step is open. Continue on that form. The step stays in progress. Nothing was recorded.';
+
+/** A signature that was already refused. No second copy of the refusal is sent. */
+export const REPEAT_REFUSAL = 'Refused.';
+
+const UI_ACTION = /(?:^|__)(?:browser_(?:click|dblclick|type|fill|fill_form|press|select_option|hover|drag|check|uncheck|navigate)|d365_open_menu_item)$/;
+
+/** A click, entry, navigation, or menu open. Snapshots, finds, and queries are not actions. */
+export function isUiAction(toolName: string): boolean {
+  return UI_ACTION.test(toolName);
+}
+
+/** A snapshot, find, or query. These observe the form; they do not change it. */
+export function isObservation(toolName: string): boolean {
+  return isBrowserSnapshot(toolName) || isBrowserFind(toolName) || isDataQuery(toolName);
+}
+
+/** One key for a tool call, so a repeated refusal of the same call is one refusal. */
+export function refusalSignature(toolName: string, args: Record<string, unknown>): string {
+  const query = dataQuerySignature(toolName, args);
+  if (query) return query;
+  const body = Object.keys(args).sort().map((key) => {
+    const value = args[key];
+    const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().toLowerCase() : JSON.stringify(value);
+    return `${key}=${text}`;
+  }).join('&');
+  return `${toolName}|${body}`;
+}
+
 /** The same browser find or snapshot was already run in this step. */
 export const DATA_LOOKUP_HOLD_MESSAGE =
   `This same query was already run. Do the step on the form already open. Do not ask it again. ${HELD_LOOKUP_CONTINUES}`;

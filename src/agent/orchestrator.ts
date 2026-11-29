@@ -19,7 +19,7 @@ import { baseSystemPrompt, isLineStep, namesForm, stepActionLine, stepSearchWord
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, HELD_LOOKUP_CONTINUES, RECORDED_FORM_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -240,6 +240,8 @@ interface DispatchResult {
   stop?: RunStop;
   /** A query row matched the lookup as a whole and was saved for this case. */
   recorded?: RecordedRow;
+  /** The call was refused. It does not count as a step and a repeat adds no payload. */
+  refused?: boolean;
 }
 
 export class AgentOrchestrator {
@@ -450,8 +452,10 @@ export class AgentOrchestrator {
     const recordedRows: Array<RecordedRow & { step: number | undefined }> = [];
     /** A step was just reported succeeded. Snapshots and queries wait until the next step starts. */
     let stepSucceeded = false;
-    /** A held lookup on this step, and whether a form is already open, so that hold is not recorded as missing data. */
-    const progress = { step: undefined as number | undefined, lookupHeld: false, formOpen: false };
+    /** Whether a form is already open, and how many snapshots, finds, or queries have run since then. */
+    const progress = { step: undefined as number | undefined, formOpen: false, observations: 0 };
+    /** Signatures already refused. A second refusal of the same signature adds no payload. */
+    const refused = new Set<string>();
     /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
     let emptyResponseNudge = false;
     const guard = new AttemptGuard(this.cfg);
@@ -514,6 +518,19 @@ export class AgentOrchestrator {
         messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls });
         if (this.cfg.AGENT_VERBOSE && response.text) this.log(`model: ${response.text}`);
 
+        let acted = false;
+        const refuse = (call: LlmToolCall, signature: string, content: string): void => {
+          const first = !refused.has(signature);
+          refused.add(signature);
+          if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${signature})`);
+          messages.push({
+            role: 'tool',
+            content: first ? content : REPEAT_REFUSAL,
+            toolCallId: call.id,
+            toolName: call.name,
+          });
+        };
+
         for (const call of response.toolCalls) {
           signal?.throwIfAborted();
           const callKey = `${call.name}:${JSON.stringify(call.arguments)}`;
@@ -530,43 +547,25 @@ export class AgentOrchestrator {
           const stepIndex = recordingStep(recording, tc, steps);
           if (progress.step !== stepIndex) {
             progress.step = stepIndex;
-            progress.lookupHeld = false;
             progress.formOpen = false;
+            progress.observations = 0;
           }
           if (call.name === 'begin_step') {
             const index = typeof callArgs.index === 'string' && /^\d+$/.test(callArgs.index) ? Number(callArgs.index) : callArgs.index;
             if (typeof index === 'number' && !steps.some((s) => s.index === index && s.status === 'passed')) stepSucceeded = false;
           }
           if (stepSucceeded && (isBrowserSnapshot(call.name) || isDataQuery(call.name) || isBrowserFind(call.name))) {
-            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (step succeeded)`);
-            messages.push({
-              role: 'tool',
-              content: 'This step already succeeded. Start the next step. Do not snapshot or query the finished step.',
-              toolCallId: call.id,
-              toolName: call.name,
-            });
+            refuse(call, `succeeded:${refusalSignature(call.name, callArgs)}`, 'This step already succeeded. Start the next step. Do not snapshot or query the finished step.');
             continue;
           }
           const recorded = recordedRows.find((row) => row.step === stepIndex && repeatsAcceptedLookup(call.name, callArgs, row.signature));
           if (recorded) {
-            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (recorded)`);
-            messages.push({
-              role: 'tool',
-              content: recordedRowNote(recorded),
-              toolCallId: call.id,
-              toolName: call.name,
-            });
+            refuse(call, `recorded:${recorded.signature}`, recordedRowNote(recorded));
             continue;
           }
           const stepRecorded = recordedRows.some((row) => row.step === stepIndex);
-          if (stepRecorded && progress.formOpen && (isBrowserSnapshot(call.name) || isBrowserFind(call.name) || isDataQuery(call.name))) {
-            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (recorded form)`);
-            messages.push({
-              role: 'tool',
-              content: RECORDED_FORM_MESSAGE,
-              toolCallId: call.id,
-              toolName: call.name,
-            });
+          if (stepRecorded && progress.formOpen && isObservation(call.name)) {
+            refuse(call, `recorded-form:${refusalSignature(call.name, callArgs)}`, RECORDED_FORM_MESSAGE);
             continue;
           }
           const lookup = nextDataLookups(dataLookups, call.name, callArgs, stepIndex);
@@ -576,17 +575,18 @@ export class AgentOrchestrator {
           const shot = lookup.hold || find.hold ? { state: browserSnapshots, hold: false as const } : nextBrowserSnapshots(browserSnapshots, call.name, callArgs, stepIndex);
           browserSnapshots = shot.state;
           if (lookup.hold || find.hold || shot.hold) {
-            progress.lookupHeld = true;
-            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${lookup.hold || find.hold || shot.hold})`);
             const accepted = lookup.hold === 'same'
               ? recordedRows.find((row) => row.step === stepIndex && repeatsAcceptedLookup(call.name, callArgs, row.signature))
               : undefined;
-            messages.push({
-              role: 'tool',
-              content: accepted ? recordedRowNote(accepted) : lookup.hold ? DATA_LOOKUP_LIMIT_MESSAGE : DATA_LOOKUP_HOLD_MESSAGE,
-              toolCallId: call.id,
-              toolName: call.name,
-            });
+            refuse(
+              call,
+              refusalSignature(call.name, callArgs),
+              accepted ? recordedRowNote(accepted) : lookup.hold ? DATA_LOOKUP_LIMIT_MESSAGE : DATA_LOOKUP_HOLD_MESSAGE,
+            );
+            continue;
+          }
+          if (progress.formOpen && isObservation(call.name) && progress.observations >= OBSERVATION_LIMIT) {
+            refuse(call, `observation:${stepIndex ?? ''}`, OBSERVATION_LIMIT_MESSAGE);
             continue;
           }
           if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} ${JSON.stringify(call.arguments)}`);
@@ -611,6 +611,13 @@ export class AgentOrchestrator {
             signal,
           });
           signal?.throwIfAborted();
+          if (dispatched.refused) {
+            refuse(call, `missing_data:${stepIndex ?? ''}`, dispatched.content);
+            continue;
+          }
+          acted = true;
+          if (isUiAction(call.name)) progress.observations = 0;
+          else if (progress.formOpen && isObservation(call.name)) progress.observations += 1;
           if (openFormCaption(dispatched.content)) progress.formOpen = true;
           if (dispatched.recorded) recordedRows.push({ step: stepIndex, ...dispatched.recorded });
           if (steps.some((s) => s.status === 'passed' && !passedBefore.has(s.index))) stepSucceeded = true;
@@ -640,6 +647,8 @@ export class AgentOrchestrator {
             break;
           }
         }
+
+        if (!acted && response.toolCalls.length > 0 && !stopped) iter -= 1;
 
         if (response.stopReason === 'end_turn' && !stopped) {
           finished = true;
@@ -774,8 +783,8 @@ export class AgentOrchestrator {
       guard: AttemptGuard;
       /** The F&O form the browser is on, and the forms whose learned hints were already shown this attempt. */
       page: { key?: string; hinted: Set<string> };
-      /** Whether this step already held a lookup, and whether a form is already open. */
-      progress: { step: number | undefined; lookupHeld: boolean; formOpen: boolean };
+      /** Whether a form is already open, and how many observations have run since it opened. */
+      progress: { step: number | undefined; formOpen: boolean; observations: number };
       /** The placeholders of each step (0 = preconditions), to block the other steps that use one found missing. */
       placeholders: Map<number, Placeholder[]>;
       /** Set once a browser action that can change data was sent to the page. */
@@ -799,7 +808,7 @@ export class AgentOrchestrator {
     if (call.name === 'capture_value') return this.captureValue(args, ctx);
     if (call.name === 'report_step') {
       const r = this.recordStep(args, ctx, 'report_step');
-      if ('error' in r) return fail(r.error);
+      if ('error' in r) return { content: JSON.stringify({ error: r.error }), errored: true, ...(r.refused ? { refused: true } : {}) };
       return { content: JSON.stringify(r.reply), ...(r.stop ? { stop: r.stop } : {}) };
     }
     if (call.name === 'report_steps') {
@@ -808,11 +817,13 @@ export class AgentOrchestrator {
       if (list.length > ctx.tc.steps.length) return fail(`The case has ${ctx.tc.steps.length} steps; got ${list.length} verdicts. Nothing was recorded.`);
       const replies: unknown[] = [];
       let errors = 0;
+      let refused = false;
       for (const item of list) {
         const entry = item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
         const r = this.recordStep(entry, ctx, 'report_steps');
         if ('error' in r) {
           errors++;
+          if (r.refused) refused = true;
           replies.push({ index: entry.index ?? null, error: r.error });
           continue;
         }
@@ -820,7 +831,7 @@ export class AgentOrchestrator {
         // A sign-in problem ends the attempt: the remaining entries are not recorded.
         if (r.stop) return { content: JSON.stringify({ results: replies }), stop: r.stop };
       }
-      return { content: JSON.stringify({ results: replies }), ...(errors === list.length ? { errored: true } : {}) };
+      return { content: JSON.stringify({ results: replies }), ...(errors === list.length ? { errored: true, ...(refused ? { refused: true } : {}) } : {}) };
     }
     if (call.name === 'record_value') {
       const key = typeof args.key === 'string' ? args.key.trim() : '';
@@ -1140,7 +1151,7 @@ export class AgentOrchestrator {
     args: Record<string, unknown>,
     ctx: Parameters<AgentOrchestrator['dispatch']>[1],
     tool: 'report_step' | 'report_steps',
-  ): { error: string } | { reply: Record<string, unknown>; stop?: RunStop } {
+  ): { error: string; refused?: boolean } | { reply: Record<string, unknown>; stop?: RunStop } {
     const validIndexes = ctx.tc.steps.map((s) => s.index);
     const index = typeof args.index === 'string' && /^\d+$/.test(args.index) ? Number(args.index) : args.index;
     if (typeof index !== 'number' || !validIndexes.includes(index)) {
@@ -1150,8 +1161,8 @@ export class AgentOrchestrator {
     if (!status) {
       return { error: `Invalid status ${JSON.stringify(args.status)} for step ${index}. Use one of: ${STEP_STATUSES.join(', ')}. Nothing was recorded.` };
     }
-    if (ctx.progress.lookupHeld && ctx.progress.formOpen && args.cause === 'missing_data' && (status === 'blocked' || status === 'skipped' || status === 'failed')) {
-      return { error: `${HELD_LOOKUP_CONTINUES} Nothing was recorded.` };
+    if (ctx.progress.formOpen && args.cause === 'missing_data' && (status === 'blocked' || status === 'skipped' || status === 'failed')) {
+      return { error: FORM_OPEN_MESSAGE, refused: true };
     }
     const expected = ctx.tc.steps.find((s) => s.index === index)?.expected;
     if (expected && status === 'passed' && typeof args.verified !== 'boolean') {

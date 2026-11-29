@@ -223,7 +223,6 @@ describe('tool argument validation', () => {
 describe('context compaction in the run loop', () => {
   const page = [
     '### Page',
-    '- Page Title: Open records -- Finance and Operations',
     '### Snapshot',
     '```yaml',
     ...Array.from({ length: 3 }, (_, row) => [`- row [ref=r${row}]`, ...Array.from({ length: 6 }, (_, cell) => `  - gridcell "Column ${cell}" [ref=g${row}${cell}]: ${'value '.repeat(6)}`)].join('\n')),
