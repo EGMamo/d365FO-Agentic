@@ -175,6 +175,40 @@ describe('same data query', () => {
     assert.doesNotMatch(res.errorMessage ?? '', /identical arguments/);
     assert.match(notes[3], /form already open/);
   });
+
+  it('does not end the case when the same browser find is repeated, and points at the open form', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const notes: string[] = [];
+    const called: string[] = [];
+    let n = 0;
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      AGENT_MAX_REPEATED_CALLS: 3, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const find = (id: string): LlmCompleteResponse => ({
+      text: '', stopReason: 'tool_use',
+      toolCalls: [{ id, name: 'playwright__browser_find', arguments: { text: 'Open record' } }],
+    });
+    const llm = {
+      name: 'fake',
+      async complete(req: { messages: LlmMessage[] }) {
+        const last = req.messages.filter((m) => m.role === 'tool').at(-1);
+        if (last) notes.push(last.content);
+        n += 1;
+        if (n > 4) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] };
+        return find(String(n));
+      },
+    };
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string) { called.push(tool); return { content: 'page', isError: false }; },
+    };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.doesNotMatch(res.errorMessage ?? '', /identical arguments/);
+    assert.match(notes[3], /form already open/);
+    assert.equal(called.filter((tool) => tool === 'browser_find').length, 1);
+  });
 });
 
 describe('turn budget', () => {

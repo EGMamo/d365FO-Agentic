@@ -25,6 +25,13 @@ export function isDataQuery(toolName: string): boolean {
   return DATA_QUERY.test(toolName);
 }
 
+/** A browser text search, with or without the server prefix. */
+const BROWSER_FIND = /(?:^|__)browser_find$/;
+
+export function isBrowserFind(toolName: string): boolean {
+  return BROWSER_FIND.test(toolName);
+}
+
 export interface DataLookupState {
   /** The step these signatures belong to. A new step starts the memory again. */
   step: number | undefined;
@@ -99,6 +106,26 @@ export function nextDataLookups(
   if (!signature) return { state: current, hold: false };
   if (current.seen.includes(signature)) return { state: current, hold: 'same' };
   if (limit > 0 && current.seen.length >= limit) return { state: current, hold: 'limit' };
+  return { state: { step, seen: [...current.seen, signature] }, hold: false };
+}
+
+/**
+ * Holds a browser find whose text was already run in this step, on the second attempt.
+ * A different text still runs. The memory resets only when the step index changes.
+ * There is no cap on how many different finds a step may ask.
+ */
+export function nextBrowserFinds(
+  state: DataLookupState,
+  toolName: string,
+  args: Record<string, unknown> = {},
+  step?: number,
+): { state: DataLookupState; hold: false | 'same' } {
+  const current = step === state.step ? state : { step, seen: [] as string[] };
+  if (!isBrowserFind(toolName)) return { state: current, hold: false };
+  const text = argText(args, ['text']).replace(/\s+/g, ' ').trim().toLowerCase();
+  const pattern = argText(args, ['regex']).replace(/\s+/g, ' ').trim().toLowerCase();
+  const signature = `${text}|${pattern}`;
+  if (current.seen.includes(signature)) return { state: current, hold: 'same' };
   return { state: { step, seen: [...current.seen, signature] }, hold: false };
 }
 export const DEFAULT_MAX_UNREACHABLE_TARGETS = 3;

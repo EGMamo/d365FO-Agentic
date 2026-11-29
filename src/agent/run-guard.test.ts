@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
-import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, nextDataLookups, normalizeTarget, type DataLookupState } from './run-guard.js';
+import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, nextBrowserFinds, nextDataLookups, normalizeTarget, type DataLookupState } from './run-guard.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -80,6 +80,23 @@ describe('AttemptGuard', () => {
       assert.equal(step.hold, false);
     }
     assert.equal(nextDataLookups(capped, 'd365_odata_query', { entity: 'E', filter: 'D', company: 'C' }, 3).hold, 'limit');
+  });
+
+  it('holds the same browser find in a step, and a different find or a new step still runs', () => {
+    let state: DataLookupState = { step: undefined, seen: [] };
+    const first = nextBrowserFinds(state, 'playwright__browser_find', { text: 'Open record' }, 1);
+    state = first.state;
+    assert.equal(first.hold, false);
+    const again = nextBrowserFinds(state, 'browser_find', { text: '  open   record ' }, 1);
+    assert.equal(again.hold, 'same');
+    const other = nextBrowserFinds(state, 'playwright__browser_find', { regex: '/record/i' }, 1);
+    state = other.state;
+    assert.equal(other.hold, false);
+    const snapshot = nextBrowserFinds(state, 'playwright__browser_snapshot', {}, 1);
+    assert.equal(snapshot.hold, false);
+    assert.equal(snapshot.state.seen.length, 2);
+    const nextStep = nextBrowserFinds(state, 'playwright__browser_find', { text: 'Open record' }, 2);
+    assert.equal(nextStep.hold, false);
   });
 
   it('stops on the token budget, and a limit of 0 disables it', () => {
