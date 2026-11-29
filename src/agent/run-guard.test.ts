@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
-import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, nextBrowserFinds, nextDataLookups, normalizeTarget, type DataLookupState } from './run-guard.js';
+import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, normalizeTarget, type DataLookupState } from './run-guard.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -96,6 +96,23 @@ describe('AttemptGuard', () => {
     assert.equal(snapshot.hold, false);
     assert.equal(snapshot.state.seen.length, 2);
     const nextStep = nextBrowserFinds(state, 'playwright__browser_find', { text: 'Open record' }, 2);
+    assert.equal(nextStep.hold, false);
+  });
+
+  it('holds the same browser snapshot in a step, and a different snapshot or a new step still runs', () => {
+    let state: DataLookupState = { step: undefined, seen: [] };
+    const first = nextBrowserSnapshots(state, 'playwright__browser_snapshot', {}, 1);
+    state = first.state;
+    assert.equal(first.hold, false);
+    const click = nextBrowserSnapshots(state, 'playwright__browser_click', { target: 'e1' }, 1);
+    state = click.state;
+    assert.equal(click.hold, false);
+    const again = nextBrowserSnapshots(state, 'browser_snapshot', {}, 1);
+    assert.equal(again.hold, 'same');
+    const other = nextBrowserSnapshots(state, 'playwright__browser_snapshot', { depth: 2 }, 1);
+    state = other.state;
+    assert.equal(other.hold, false);
+    const nextStep = nextBrowserSnapshots(state, 'playwright__browser_snapshot', {}, 2);
     assert.equal(nextStep.hold, false);
   });
 
