@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, navigationSearchRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
+import { blankPageTitle, capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, MODEL_TOOL_RESULT_LIMIT, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
 
 // Shapes copied from @playwright/mcp 0.0.83 responses (run against a page with data-dyn-controlname attributes).
 const CLICK = [
@@ -21,6 +21,16 @@ describe('Playwright MCP response parsing', () => {
     assert.deepEqual(info, { url: 'https://fo.sandbox.operations.dynamics.com/?cmp=USMF&mi=VendTableListPage', title: 'All vendors -- Finance and Operations' });
     assert.equal(menuItemOf(info?.url), 'VendTableListPage');
     assert.equal(formCaption(info?.title), 'All vendors');
+    assert.equal(openFormCaption(CLICK), 'All vendors');
+    assert.equal(openFormCaption('### Page\n- Page Title: Dashboard -- Finance and Operations'), undefined);
+    assert.equal(openFormCaption('Page title: -- Finance and Operations.'), undefined);
+    assert.equal(openFormCaption('Page title: Open records.'), 'Open records');
+    assert.equal(blankPageTitle(undefined), false);
+    assert.equal(blankPageTitle(''), true);
+    assert.equal(blankPageTitle('-- Finance and Operations'), true);
+    assert.equal(blankPageTitle(' -- Finance and Operations'), true);
+    assert.equal(blankPageTitle('Finance and Operations'), true);
+    assert.equal(blankPageTitle('All vendors -- Finance and Operations'), false);
     assert.equal(menuItemOf('https://x/?mi=bad%26cmp'), undefined);
     assert.equal(pageInfo('no page section'), undefined);
   });
@@ -81,6 +91,53 @@ describe('Playwright MCP response parsing', () => {
     assert.match(slim, /button "New" \[ref=e6\]/);
   });
 
+  it('keeps the open form title, grid, and actions inside the model cap', () => {
+    const cells = Array.from({ length: 30 }, (_, i) => `                      - gridcell "Value ${i}" [ref=c${i}]: ${i}`).join('\n');
+    const tree = [
+      'Opened the list. Page title: Open records.',
+      '### Page',
+      '- Page URL: https://x/?cmp=USMF&mi=Records',
+      '- Page Title: Open records -- Finance and Operations',
+      '### Snapshot',
+      '```yaml',
+      '- banner "Navigation bar" [ref=b1]:',
+      '  - button "Copilot" [ref=b2]',
+      '- navigation "Navigation menu" [ref=n1]:',
+      '  - button "Home" [ref=n2]',
+      '- main [ref=m1]:',
+      '  - button "New" [ref=a1]',
+      '  - button "Delete" [ref=a2]',
+      '  - grid "Records" [ref=g1]:',
+      '    - row "header" [ref=r0]:',
+      '      - columnheader "Name" [ref=h1]',
+      '    - row [ref=r1]:',
+      '      - gridcell "Name" [ref=c0]: Open record',
+      cells,
+      '    - row [ref=r2]:',
+      '      - gridcell "Name" [ref=c2]: Second',
+      '    - row [ref=r3]:',
+      '      - gridcell "Name" [ref=c3]: Third',
+      '    - row [ref=r9]:',
+      '      - gridcell "Name" [ref=c9]: Later row',
+      '```',
+    ].join('\n');
+    const slim = slimToolResult(tree);
+    assert.ok(slim.length <= MODEL_TOOL_RESULT_LIMIT + 40);
+    assert.match(slim, /Page Title: Open records/);
+    assert.match(slim, /grid "Records"/);
+    assert.match(slim, /Open record/);
+    assert.match(slim, /button "New"/);
+    assert.doesNotMatch(slim, /Navigation bar|Copilot|Later row/);
+  });
+
+  it('truncates a query payload to the model cap', () => {
+    const payload = JSON.stringify({ Value: [{ Name: 'Open record' }, { Name: 'x'.repeat(2000) }] });
+    const slim = slimToolResult(payload);
+    assert.ok(slim.length < payload.length);
+    assert.match(slim, /Open record/);
+    assert.match(slim, /truncated/);
+  });
+
   it('finds the navigation search textbox and skips a different search field', () => {
     const snap = [
       '- combobox "Search people" [ref=e9]',
@@ -91,5 +148,23 @@ describe('Playwright MCP response parsing', () => {
     ].join('\n');
     assert.equal(navigationSearchRef(snap), 'e2');
     assert.equal(navigationSearchRef('- main:\n  - textbox "Name" [ref=e4]'), undefined);
+  });
+
+  it('reads the open dialog title and the Close button inside it', () => {
+    const named = [
+      '- main [ref=e1]:',
+      '  - button "Close" [ref=e2]',
+      '- dialog "Other title" [ref=e3]:',
+      '  - button "Close" [ref=e4]',
+    ].join('\n');
+    assert.deepEqual(openDialog(named), { title: 'Other title', closeRef: 'e4' });
+    const heading = [
+      '```yaml',
+      '- dialog [ref=e1]:',
+      '  - heading "Words on the dialog" [level=1] [ref=e2]',
+      '```',
+    ].join('\n');
+    assert.deepEqual(openDialog(heading), { title: 'Words on the dialog' });
+    assert.equal(openDialog('- main [ref=e1]'), undefined);
   });
 });

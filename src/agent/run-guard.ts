@@ -10,11 +10,6 @@ export const DEFAULT_TEST_TIMEOUT_MS = 4 * 60_000;
 /** New tokens only: input minus cache reads, plus output. A resent prompt is not counted again. */
 export const DEFAULT_MAX_TOKENS_PER_TEST = 200_000;
 export const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
-/**
- * How many different row queries one step may ask. A safety limit only.
- * The same query is refused on the second attempt, whatever this number is.
- */
-export const DATA_LOOKUP_LIMIT = 3;
 
 /** Queries that return rows. Metadata lookups are how a query is formed, so they are not counted. */
 const DATA_QUERY = /^(?:d365_odata_query|d365__data_find_entities(?:_sql)?)$/;
@@ -46,13 +41,63 @@ export interface DataLookupState {
   seen: string[];
 }
 
-/** The same query was already run in this step. */
-export const DATA_LOOKUP_HOLD_MESSAGE =
-  'This same query was already run. Do the step on the form already open. Do not ask it again.';
+/**
+ * A refused lookup is not a missing value. The step stays in progress and the next action is on the open form.
+ */
+export const HELD_LOOKUP_CONTINUES =
+  'A refused lookup is not missing data. When the form for this step is already open, do the next action on that form. The step stays in progress. Do not end the step because another lookup of the same signature was refused.';
 
-/** A step has asked as many different row queries as the safety limit allows. The text does not describe that limit. */
+/** A lookup is already recorded and the form is open, so another snapshot, find, or query adds no payload. */
+export const RECORDED_FORM_MESSAGE =
+  'This lookup is already recorded and the form is open. Continue the step on that form.';
+
+/** After the form is open, only a few snapshots, finds, or queries run. Then the next call has to act or report. */
+export const OBSERVATION_LIMIT = 3;
+
+export const OBSERVATION_LIMIT_MESSAGE =
+  'The form for this step is open. The next call must be an action on that form, or report_step.';
+
+/** A missing-data verdict is rejected while the form for the step is open. The step stays in progress. */
+export const FORM_OPEN_MESSAGE =
+  'The form for this step is open. Continue on that form. The step stays in progress. Nothing was recorded.';
+
+/** A signature that was already refused. No second copy of the refusal is sent. */
+export const REPEAT_REFUSAL = 'Refused.';
+
+const UI_ACTION = /(?:^|__)(?:browser_(?:click|dblclick|type|fill|fill_form|press|select_option|hover|drag|check|uncheck|navigate)|d365_open_menu_item)$/;
+
+/** A click, entry, navigation, or menu open. Snapshots, finds, and queries are not actions. */
+export function isUiAction(toolName: string): boolean {
+  return UI_ACTION.test(toolName);
+}
+
+/** A snapshot, find, or query. These observe the form; they do not change it. */
+export function isObservation(toolName: string): boolean {
+  return isBrowserSnapshot(toolName) || isBrowserFind(toolName) || isDataQuery(toolName);
+}
+
+/** One key for a tool call, so a repeated refusal of the same call is one refusal. */
+export function refusalSignature(toolName: string, args: Record<string, unknown>): string {
+  const query = dataQuerySignature(toolName, args);
+  if (query) return query;
+  const body = Object.keys(args).sort().map((key) => {
+    const value = args[key];
+    const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().toLowerCase() : JSON.stringify(value);
+    return `${key}=${text}`;
+  }).join('&');
+  return `${toolName}|${body}`;
+}
+
+/** The same browser find or snapshot was already run in this step. */
+export const DATA_LOOKUP_HOLD_MESSAGE =
+  `This same query was already run. Do the step on the form already open. Do not ask it again. ${HELD_LOOKUP_CONTINUES}`;
+
+/**
+ * A repeated lookup accepted no row for this signature.
+ * The text does not cite a stored value, and it does not describe how many queries a step may ask.
+ */
 export const DATA_LOOKUP_LIMIT_MESSAGE =
-  'Use a value this case already has, or the form already open.';
+  `Continue the current step on the form already open. Do not repeat this lookup. ${HELD_LOOKUP_CONTINUES}`;
 
 function argText(args: Record<string, unknown>, keys: string[]): string {
   for (const key of keys) {
@@ -99,20 +144,18 @@ export function dataQuerySignature(toolName: string, args: Record<string, unknow
 
 /**
  * Holds a row query whose signature was already run in this step, on the second attempt.
- * A different signature is a new question. The memory resets only when the step index changes.
+ * A different signature, including a different entity, still runs. The memory resets only when the step index changes.
  */
 export function nextDataLookups(
   state: DataLookupState,
   toolName: string,
   args: Record<string, unknown> = {},
   step?: number,
-  limit = DATA_LOOKUP_LIMIT,
-): { state: DataLookupState; hold: false | 'same' | 'limit' } {
+): { state: DataLookupState; hold: false | 'same' } {
   const current = step === state.step ? state : { step, seen: [] as string[] };
   const signature = dataQuerySignature(toolName, args);
   if (!signature) return { state: current, hold: false };
   if (current.seen.includes(signature)) return { state: current, hold: 'same' };
-  if (limit > 0 && current.seen.length >= limit) return { state: current, hold: 'limit' };
   return { state: { step, seen: [...current.seen, signature] }, hold: false };
 }
 

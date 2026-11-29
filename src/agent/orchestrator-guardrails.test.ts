@@ -221,19 +221,26 @@ describe('tool argument validation', () => {
 });
 
 describe('context compaction in the run loop', () => {
-  const page = `### Page state\n${'- button "Save" [ref=e5]\n'.repeat(80)}`;
+  const page = [
+    '### Page',
+    '### Snapshot',
+    '```yaml',
+    ...Array.from({ length: 3 }, (_, row) => [`- row [ref=r${row}]`, ...Array.from({ length: 6 }, (_, cell) => `  - gridcell "Column ${cell}" [ref=g${row}${cell}]: ${'value '.repeat(6)}`)].join('\n')),
+    '- button "Save" [ref=e5]',
+    '```',
+  ].join('\n');
   const stubbed = (m: LlmMessage) => m.content.startsWith('[Omitted older tool result');
   const snapshots = (n: number) => [...Array.from({ length: n }, (_, i) => call('playwright__browser_snapshot', { n: i }, `s${i}`)), ...reportAll(), finish()];
 
-  it('collapses old snapshots but keeps the latest ones and the pairing intact', async () => {
+  it('keeps only the latest snapshot and the pairing intact', async () => {
     const h = harness(snapshots(12), { AGENT_MAX_REPEATED_CALLS: 0, AGENT_CONTEXT_KEEP_RECENT: 3 }, [], page);
     const res = await h.run();
     assert.equal(res.outcome, 'passed');
     const last = h.requests.at(-1)!.messages.filter((m) => m.role === 'tool');
     assert.equal(last.length, 14, '12 snapshots and 2 step reports');
-    assert.ok(stubbed(last[0]) && stubbed(last[7]), 'oldest results are collapsed');
-    assert.deepEqual(last.slice(-3).map(stubbed), [false, false, false], 'latest three are verbatim');
-    assert.ok(last.filter((m) => !stubbed(m)).length <= 6);
+    assert.ok(stubbed(last[0]) && stubbed(last[10]), 'earlier snapshots are dropped');
+    assert.equal(last.slice(0, 12).filter((m) => !stubbed(m)).length, 1, 'only the latest snapshot is resent');
+    assert.ok(!stubbed(last[11]));
     assert.deepEqual(last.map((m) => m.toolCallId), [...Array.from({ length: 12 }, (_, i) => `s${i}`), 'r1', 'r2']);
   });
 
@@ -247,8 +254,8 @@ describe('context compaction in the run loop', () => {
     assert.ok(!off.requests.at(-1)!.messages.some(stubbed), 'AGENT_CONTEXT_KEEP_RECENT=0 disables it');
   });
 
-  it('does not change short conversations', async () => {
-    const h = harness(snapshots(4), { AGENT_MAX_REPEATED_CALLS: 0 }, [], page);
+  it('does not change a conversation that has one snapshot', async () => {
+    const h = harness(snapshots(1), { AGENT_MAX_REPEATED_CALLS: 0 }, [], page);
     await h.run();
     assert.ok(!h.requests.at(-1)!.messages.some(stubbed));
   });

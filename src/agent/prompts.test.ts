@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AppConfig } from '../config/index.js';
 import type { TestCase } from '../testing/types.js';
-import { baseSystemPrompt, caseActionRules, isLineStep, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, caseActionRules, dialogTitleHasStepWords, isLineStep, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 
 const cfg = {
   D365_BASE_URL: 'https://x.example', D365_COMPANY: 'USMF', AGENT_JUDGE_UNSET: true, AGENT_IGNORE_USER_ROLE: true,
@@ -19,6 +19,8 @@ describe('case action rules', () => {
     assert.match(rules, /same case created/);
     assert.match(rules, /same data query/);
     assert.match(rules, /form already open/);
+    assert.match(rules, /not missing data/);
+    assert.match(rules, /step stays in progress/);
     assert.doesNotMatch(rules, /asked again, stops/);
     const prompt = baseSystemPrompt(cfg);
     assert.equal(prompt.split('On every case:').length, 2);
@@ -29,6 +31,13 @@ describe('case action rules', () => {
     assert.equal(stepSearchWords('Navigate to: One module > Another area > Words the step wrote. Then stop.', 'Other caption'), 'Words the step wrote');
     assert.equal(stepSearchWords('Open the page named here', 'page named here'), 'page named here');
     assert.equal(stepSearchWords('Check the total', 'Asked caption'), 'Asked caption');
+  });
+
+  it('keeps a dialog whose title contains the step words, and rejects one that does not', () => {
+    assert.equal(dialogTitleHasStepWords('Open record', 'Open record'), true);
+    assert.equal(dialogTitleHasStepWords('Open records', 'Open record'), true);
+    assert.equal(dialogTitleHasStepWords('Other title', 'Open record'), false);
+    assert.equal(dialogTitleHasStepWords('', 'Open record'), false);
   });
 
   it('quotes the step when it names a form, and says nothing extra otherwise', () => {

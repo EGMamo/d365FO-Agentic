@@ -69,6 +69,40 @@ export function formCaption(title: string | undefined): string | undefined {
   return caption && caption.length <= 120 ? caption : undefined;
 }
 
+/** A caption that is only the product shell or the home page, not a form a step can act on. */
+function shellCaption(caption: string): boolean {
+  const folded = caption.toLowerCase().replace(/:\s*$/, '').trim();
+  if (!folded || folded.startsWith('--') || /^-+$/.test(folded)) return true;
+  return folded === 'finance and operations' || folded === 'dynamics 365' || folded === 'dashboard';
+}
+
+/**
+ * The form caption in a tool result, when the result shows a form rather than the product shell.
+ * Reads both the snapshot line and the short "Page title:" note.
+ */
+export function openFormCaption(text: string): string | undefined {
+  const fromSnapshot = formCaption(pageInfo(text)?.title);
+  const noted = /Page title:\s*([^.\n]+)/i.exec(text)?.[1]?.trim();
+  const caption = fromSnapshot ?? (noted ? formCaption(noted) ?? noted : undefined);
+  if (!caption || shellCaption(caption)) return undefined;
+  return caption;
+}
+
+/** The product shell, with no form name in front of it. */
+const SHELL_TITLE = /^(?:finance and operations|dynamics 365(?: finance(?: and operations)?)?)$/i;
+
+/**
+ * A reported page title with no form name: empty, only a separator, or only the product shell.
+ * A result that does not report a title is left alone. A titled form is not blank.
+ */
+export function blankPageTitle(title: string | undefined): boolean {
+  if (title === undefined) return false;
+  if (!title.trim()) return true;
+  const withoutLead = title.replace(/^\s*(?:--+|–+|—+|\|)\s*/, '').trim();
+  const caption = formCaption(withoutLead || title)?.replace(SHELL_TITLE, '').trim();
+  return !caption || !/[a-z0-9]/i.test(caption);
+}
+
 const ACTIONS = 'click|dblclick|fill|selectOption|hover|check|uncheck|press|pressSequentially|setChecked';
 const RAN_LINE = new RegExp(`^await page\\.(.+)\\.(?:${ACTIONS})\\(.*\\);?\\s*$`);
 
@@ -114,6 +148,43 @@ export function navigationSearchRef(snapshot: string): string | undefined {
   return undefined;
 }
 
+export interface OpenDialog {
+  /** The dialog's accessible name, or the heading inside it when the dialog itself is unnamed. */
+  title: string;
+  /** The Close button inside the dialog, when the snapshot shows one. */
+  closeRef?: string;
+}
+
+/**
+ * The first open dialog in a snapshot. A dialog with no name takes its heading.
+ * The Close button is the one nested in that dialog, not a Close button on the page behind it.
+ */
+export function openDialog(snapshot: string): OpenDialog | undefined {
+  const yaml = /```yaml\n([\s\S]*?)```/.exec(snapshot)?.[1] ?? snapshot;
+  const lines = yaml.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const start = /^(\s*)- (?:alert)?dialog(?: "([^"]*)")?(?: \[ref=([^\]]+)\])?/i.exec(lines[i]);
+    if (!start) continue;
+    const indent = start[1].length;
+    let title = start[2]?.trim() ?? '';
+    let closeRef: string | undefined;
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = lines[j];
+      if (line.trim() === '') continue;
+      const pad = line.match(/^ */)?.[0].length ?? 0;
+      if (pad <= indent) break;
+      if (!title) {
+        const heading = /^\s*- heading "([^"]+)"/i.exec(line);
+        if (heading) title = heading[1].trim();
+      }
+      const button = /^\s*- button "([^"]+)"[^\n]*\[ref=([^\]]+)\]/i.exec(line);
+      if (button && /^close$/i.test(button[1].trim())) closeRef = button[2];
+    }
+    return { title, ...(closeRef ? { closeRef } : {}) };
+  }
+  return undefined;
+}
+
 /** A snapshot ref such as `e12` or `f1e3` (as opposed to a selector or locator). */
 export function isSnapshotRef(target: string): boolean {
   return /^(f\d+)?e\d+$/.test(target.trim());
@@ -129,8 +200,14 @@ export function isMissingTarget(text: string): boolean {
  * snapshot. F&O nests every control in several of them, so this shrinks snapshots a lot without
  * losing anything a step can act on: named nodes, text and refs of interactive elements stay.
  */
-/** How much of one tool result is sent back to the model. The rest of a snapshot is chrome the next action does not need. */
-const TOOL_RESULT_LIMIT = 5000;
+/**
+ * How much of one tool result is sent back to the model.
+ * A page result at the previous 5,000 character cap cost about 2,100 new tokens.
+ * Thirty calls stay under 200,000 new tokens when each snapshot, find, and query is at most this long
+ * (about 400 tokens): even resent on every call, 400 * 30 * 31 / 2 is 186,000.
+ * The kept page text is the open form's title, its grid, and its actions.
+ */
+export const MODEL_TOOL_RESULT_LIMIT = 1000;
 
 const EMPTY_WRAPPER = /^\s*- (?:generic|group|none|presentation)(?: \[ref=[\w]+\])?:\s*$/;
 const CHROME_LINE = /^\s*- (?:banner|navigation)\b|^\s*- (?:button "Copilot"|link "Office 365"|img "Image )/;
@@ -160,14 +237,82 @@ export function slimTree(text: string): string {
 }
 
 /** Keeps the start of a tool result and says how much was cut, so a large snapshot is not resent in full on later turns. */
-export function capToolContent(text: string, limit = TOOL_RESULT_LIMIT): string {
+export function capToolContent(text: string, limit = MODEL_TOOL_RESULT_LIMIT): string {
   if (text.length <= limit) return text;
   return `${text.slice(0, limit)}\n…[truncated ${text.length - limit} characters]`;
 }
 
-/** Shrinks a tool result, then caps it, so a later turn does not resend the navigation bar. */
-export function slimToolResult(text: string, limit = TOOL_RESULT_LIMIT): string {
-  return capToolContent(slimTree(text), limit);
+const KEPT_ROLES = new Set(['button', 'tab', 'menuitem', 'link', 'grid', 'row', 'gridcell', 'columnheader', 'cell', 'textbox', 'checkbox', 'heading']);
+
+/** A line the model needs: prose and notes stay, and so do the form's title, grid, and actions. */
+function isKeptLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (/^[-*]\s*Page (?:URL|Title)\b/i.test(trimmed)) return true;
+  if (/^-\s*"/.test(trimmed)) return true;
+  const role = /^-\s*([a-z][\w-]*)/i.exec(trimmed)?.[1]?.toLowerCase();
+  if (!role) return true;
+  return KEPT_ROLES.has(role);
+}
+
+const ACTION_ROLE = /^- (?:button|tab|menuitem|link)\b/;
+const GRID_ROLE = /^- (?:grid|row|gridcell|columnheader|cell|textbox|checkbox)\b/;
+
+/**
+ * Notes and the page title stay. The grid is kept ahead of extra actions so the cap does not cut it off.
+ * Only the first few rows and cells are kept.
+ */
+function keepFormSurface(text: string, limit: number): string {
+  if (!/```yaml|###\s+(?:Page|Snapshot|Result)\b|^- /m.test(text)) return text;
+  const prose: string[] = [];
+  const grid: string[] = [];
+  const actions: string[] = [];
+  let rows = 0;
+  let cells = 0;
+  let rowIndent = Infinity;
+  let skipRow = false;
+  for (const line of text.split('\n')) {
+    const indent = line.match(/^ */)?.[0].length ?? 0;
+    const trimmed = line.trim();
+    if (skipRow) {
+      if (indent > rowIndent) continue;
+      skipRow = false;
+    }
+    if (/^- row\b/.test(trimmed)) {
+      rows += 1;
+      cells = 0;
+      rowIndent = indent;
+      if (rows > 3) {
+        skipRow = true;
+        continue;
+      }
+    }
+    if (!isKeptLine(line)) continue;
+    if (ACTION_ROLE.test(trimmed)) {
+      if (actions.length < 8) actions.push(line);
+      continue;
+    }
+    if (GRID_ROLE.test(trimmed)) {
+      if (GRID_ROLE.test(trimmed) && /^- (?:gridcell|textbox|checkbox|cell)\b/.test(trimmed)) {
+        cells += 1;
+        if (cells > 6) continue;
+      }
+      grid.push(line);
+      continue;
+    }
+    prose.push(line);
+  }
+  let formed = [...prose, ...grid].join('\n');
+  for (const action of actions) {
+    if (formed.length + action.length + 1 > limit) break;
+    formed += `${formed ? '\n' : ''}${action}`;
+  }
+  return formed;
+}
+
+/** Shrinks a tool result to the open form, then caps it, so a later turn does not resend the whole page. */
+export function slimToolResult(text: string, limit = MODEL_TOOL_RESULT_LIMIT): string {
+  return capToolContent(keepFormSurface(slimTree(text), limit), limit);
 }
 
 export function slimSnapshot(text: string): string {

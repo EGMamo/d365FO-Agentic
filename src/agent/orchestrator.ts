@@ -7,18 +7,19 @@ import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets, trustedRunCodeTool } from '../d365fo/login.js';
 import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, resolveMenuItem, type MenuItem } from '../d365fo/navigation.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
-import { baseSystemPrompt, isLineStep, namesForm, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { matchingRow, recordedRowNote, repeatsAcceptedLookup, type RecordedRow } from './query-match.js';
+import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -237,6 +238,10 @@ interface DispatchResult {
   errored?: boolean;
   /** A run limit was hit: the attempt ends here. */
   stop?: RunStop;
+  /** A query row matched the lookup as a whole and was saved for this case. */
+  recorded?: RecordedRow;
+  /** The call was refused. It does not count as a step and a repeat adds no payload. */
+  refused?: boolean;
 }
 
 export class AgentOrchestrator {
@@ -444,6 +449,13 @@ export class AgentOrchestrator {
     let dataLookups: DataLookupState = { step: undefined, seen: [] };
     let browserFinds: DataLookupState = { step: undefined, seen: [] };
     let browserSnapshots: DataLookupState = { step: undefined, seen: [] };
+    const recordedRows: Array<RecordedRow & { step: number | undefined }> = [];
+    /** A step was just reported succeeded. Snapshots and queries wait until the next step starts. */
+    let stepSucceeded = false;
+    /** Whether a form is already open, and how many snapshots, finds, or queries have run since then. */
+    const progress = { step: undefined as number | undefined, formOpen: false, observations: 0 };
+    /** Signatures already refused. A second refusal of the same signature adds no payload. */
+    const refused = new Set<string>();
     /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
     let emptyResponseNudge = false;
     const guard = new AttemptGuard(this.cfg);
@@ -506,6 +518,19 @@ export class AgentOrchestrator {
         messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls });
         if (this.cfg.AGENT_VERBOSE && response.text) this.log(`model: ${response.text}`);
 
+        let acted = false;
+        const refuse = (call: LlmToolCall, signature: string, content: string): void => {
+          const first = !refused.has(signature);
+          refused.add(signature);
+          if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${signature})`);
+          messages.push({
+            role: 'tool',
+            content: first ? content : REPEAT_REFUSAL,
+            toolCallId: call.id,
+            toolName: call.name,
+          });
+        };
+
         for (const call of response.toolCalls) {
           signal?.throwIfAborted();
           const callKey = `${call.name}:${JSON.stringify(call.arguments)}`;
@@ -520,6 +545,29 @@ export class AgentOrchestrator {
           }
           const callArgs = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments) ? call.arguments : {};
           const stepIndex = recordingStep(recording, tc, steps);
+          if (progress.step !== stepIndex) {
+            progress.step = stepIndex;
+            progress.formOpen = false;
+            progress.observations = 0;
+          }
+          if (call.name === 'begin_step') {
+            const index = typeof callArgs.index === 'string' && /^\d+$/.test(callArgs.index) ? Number(callArgs.index) : callArgs.index;
+            if (typeof index === 'number' && !steps.some((s) => s.index === index && s.status === 'passed')) stepSucceeded = false;
+          }
+          if (stepSucceeded && (isBrowserSnapshot(call.name) || isDataQuery(call.name) || isBrowserFind(call.name))) {
+            refuse(call, `succeeded:${refusalSignature(call.name, callArgs)}`, 'This step already succeeded. Start the next step. Do not snapshot or query the finished step.');
+            continue;
+          }
+          const recorded = recordedRows.find((row) => row.step === stepIndex && repeatsAcceptedLookup(call.name, callArgs, row.signature));
+          if (recorded) {
+            refuse(call, `recorded:${recorded.signature}`, recordedRowNote(recorded));
+            continue;
+          }
+          const stepRecorded = recordedRows.some((row) => row.step === stepIndex);
+          if (stepRecorded && progress.formOpen && isObservation(call.name)) {
+            refuse(call, `recorded-form:${refusalSignature(call.name, callArgs)}`, RECORDED_FORM_MESSAGE);
+            continue;
+          }
           const lookup = nextDataLookups(dataLookups, call.name, callArgs, stepIndex);
           dataLookups = lookup.state;
           const find = lookup.hold ? { state: browserFinds, hold: false as const } : nextBrowserFinds(browserFinds, call.name, callArgs, stepIndex);
@@ -527,16 +575,22 @@ export class AgentOrchestrator {
           const shot = lookup.hold || find.hold ? { state: browserSnapshots, hold: false as const } : nextBrowserSnapshots(browserSnapshots, call.name, callArgs, stepIndex);
           browserSnapshots = shot.state;
           if (lookup.hold || find.hold || shot.hold) {
-            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${lookup.hold || find.hold || shot.hold})`);
-            messages.push({
-              role: 'tool',
-              content: lookup.hold === 'limit' ? DATA_LOOKUP_LIMIT_MESSAGE : DATA_LOOKUP_HOLD_MESSAGE,
-              toolCallId: call.id,
-              toolName: call.name,
-            });
+            const accepted = lookup.hold === 'same'
+              ? recordedRows.find((row) => row.step === stepIndex && repeatsAcceptedLookup(call.name, callArgs, row.signature))
+              : undefined;
+            refuse(
+              call,
+              refusalSignature(call.name, callArgs),
+              accepted ? recordedRowNote(accepted) : lookup.hold ? DATA_LOOKUP_LIMIT_MESSAGE : DATA_LOOKUP_HOLD_MESSAGE,
+            );
+            continue;
+          }
+          if (progress.formOpen && isObservation(call.name) && progress.observations >= OBSERVATION_LIMIT) {
+            refuse(call, `observation:${stepIndex ?? ''}`, OBSERVATION_LIMIT_MESSAGE);
             continue;
           }
           if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} ${JSON.stringify(call.arguments)}`);
+          const passedBefore = new Set(steps.filter((s) => s.status === 'passed').map((s) => s.index));
           const dispatched = await this.dispatch(call, {
             tc,
             steps,
@@ -549,6 +603,7 @@ export class AgentOrchestrator {
             recording,
             guard,
             page,
+            progress,
             placeholders,
             browser,
             verdicts,
@@ -556,6 +611,16 @@ export class AgentOrchestrator {
             signal,
           });
           signal?.throwIfAborted();
+          if (dispatched.refused) {
+            refuse(call, `missing_data:${stepIndex ?? ''}`, dispatched.content);
+            continue;
+          }
+          acted = true;
+          if (isUiAction(call.name)) progress.observations = 0;
+          else if (progress.formOpen && isObservation(call.name)) progress.observations += 1;
+          if (openFormCaption(dispatched.content)) progress.formOpen = true;
+          if (dispatched.recorded) recordedRows.push({ step: stepIndex, ...dispatched.recorded });
+          if (steps.some((s) => s.status === 'passed' && !passedBefore.has(s.index))) stepSucceeded = true;
           if (this.cfg.AGENT_VERBOSE) this.log(`← ${dispatched.content}`);
           messages.push({
             role: 'tool',
@@ -582,6 +647,8 @@ export class AgentOrchestrator {
             break;
           }
         }
+
+        if (!acted && response.toolCalls.length > 0 && !stopped) iter -= 1;
 
         if (response.stopReason === 'end_turn' && !stopped) {
           finished = true;
@@ -716,6 +783,8 @@ export class AgentOrchestrator {
       guard: AttemptGuard;
       /** The F&O form the browser is on, and the forms whose learned hints were already shown this attempt. */
       page: { key?: string; hinted: Set<string> };
+      /** Whether a form is already open, and how many observations have run since it opened. */
+      progress: { step: number | undefined; formOpen: boolean; observations: number };
       /** The placeholders of each step (0 = preconditions), to block the other steps that use one found missing. */
       placeholders: Map<number, Placeholder[]>;
       /** Set once a browser action that can change data was sent to the page. */
@@ -724,7 +793,7 @@ export class AgentOrchestrator {
       fill: FillState;
       signal?: AbortSignal;
     },
-    opts: { noHint?: boolean } = {},
+    opts: { noHint?: boolean; noDismiss?: boolean } = {},
   ): Promise<DispatchResult> {
     ctx.signal?.throwIfAborted();
     const args: Record<string, unknown> =
@@ -739,7 +808,7 @@ export class AgentOrchestrator {
     if (call.name === 'capture_value') return this.captureValue(args, ctx);
     if (call.name === 'report_step') {
       const r = this.recordStep(args, ctx, 'report_step');
-      if ('error' in r) return fail(r.error);
+      if ('error' in r) return { content: JSON.stringify({ error: r.error }), errored: true, ...(r.refused ? { refused: true } : {}) };
       return { content: JSON.stringify(r.reply), ...(r.stop ? { stop: r.stop } : {}) };
     }
     if (call.name === 'report_steps') {
@@ -748,11 +817,13 @@ export class AgentOrchestrator {
       if (list.length > ctx.tc.steps.length) return fail(`The case has ${ctx.tc.steps.length} steps; got ${list.length} verdicts. Nothing was recorded.`);
       const replies: unknown[] = [];
       let errors = 0;
+      let refused = false;
       for (const item of list) {
         const entry = item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
         const r = this.recordStep(entry, ctx, 'report_steps');
         if ('error' in r) {
           errors++;
+          if (r.refused) refused = true;
           replies.push({ index: entry.index ?? null, error: r.error });
           continue;
         }
@@ -760,7 +831,7 @@ export class AgentOrchestrator {
         // A sign-in problem ends the attempt: the remaining entries are not recorded.
         if (r.stop) return { content: JSON.stringify({ results: replies }), stop: r.stop };
       }
-      return { content: JSON.stringify({ results: replies }), ...(errors === list.length ? { errored: true } : {}) };
+      return { content: JSON.stringify({ results: replies }), ...(errors === list.length ? { errored: true, ...(refused ? { refused: true } : {}) } : {}) };
     }
     if (call.name === 'record_value') {
       const key = typeof args.key === 'string' ? args.key.trim() : '';
@@ -939,10 +1010,19 @@ export class AgentOrchestrator {
       if (fno && !res.isError) {
         this.learnFromResult(toolName, args, text, ctx);
         if (loaded) this.learnFromResult('browser_snapshot', {}, loaded, ctx);
+        const closed = opts.noDismiss ? undefined : await this.dismissMismatchedDialog(loaded || text, ctx);
+        if (closed) {
+          const after = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(closed.snapshot) : closed.snapshot;
+          content += `\n\n${redactSecrets(this.cfg, `${closed.note}\n${after}`)}`;
+        }
         const hint = opts.noHint ? undefined : this.takeHint(ctx);
         if (hint) content += `\n\n${redactSecrets(this.cfg, hint)}`;
       }
       // F&O's MCP data tools are a convenience: their errors never count toward the run's consecutive-error limit.
+      if (!res.isError && isDataQuery(call.name)) {
+        const noted = this.attachMatchingRow(content, ctx, call.name, args);
+        return { content: noted.content, ...(noted.recorded ? { recorded: noted.recorded } : {}) };
+      }
       return { content, ...(res.isError && server !== 'd365' ? { errored: true } : {}) };
     } catch (e) {
       ctx.signal?.throwIfAborted();
@@ -1027,7 +1107,8 @@ export class AgentOrchestrator {
       // Remembered so a value the agent later records can be told apart: found in F&O, or chosen another way.
       ctx.fill.seen.push(answer);
       if (ctx.fill.seen.length > 40) ctx.fill.seen.shift();
-      return { content: answer };
+      const noted = this.attachMatchingRow(answer, ctx, ODATA_TOOL_NAME, args);
+      return { content: noted.content, ...(noted.recorded ? { recorded: noted.recorded } : {}) };
     } catch (e) {
       ctx.signal?.throwIfAborted();
       const usable = e instanceof ODataSignInError;
@@ -1075,7 +1156,7 @@ export class AgentOrchestrator {
     args: Record<string, unknown>,
     ctx: Parameters<AgentOrchestrator['dispatch']>[1],
     tool: 'report_step' | 'report_steps',
-  ): { error: string } | { reply: Record<string, unknown>; stop?: RunStop } {
+  ): { error: string; refused?: boolean } | { reply: Record<string, unknown>; stop?: RunStop } {
     const validIndexes = ctx.tc.steps.map((s) => s.index);
     const index = typeof args.index === 'string' && /^\d+$/.test(args.index) ? Number(args.index) : args.index;
     if (typeof index !== 'number' || !validIndexes.includes(index)) {
@@ -1084,6 +1165,9 @@ export class AgentOrchestrator {
     const status = normalizeStepStatus(args.status);
     if (!status) {
       return { error: `Invalid status ${JSON.stringify(args.status)} for step ${index}. Use one of: ${STEP_STATUSES.join(', ')}. Nothing was recorded.` };
+    }
+    if (ctx.progress.formOpen && args.cause === 'missing_data' && (status === 'blocked' || status === 'skipped' || status === 'failed')) {
+      return { error: FORM_OPEN_MESSAGE, refused: true };
     }
     const expected = ctx.tc.steps.find((s) => s.index === index)?.expected;
     if (expected && status === 'passed' && typeof args.verified !== 'boolean') {
@@ -1269,14 +1353,19 @@ export class AgentOrchestrator {
       if (!snap.isError) {
         const raw = responseText(snap.content);
         this.learnFromResult('browser_snapshot', {}, raw, ctx);
-        const text = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(raw) : raw;
+        if (blankPageTitle(pageInfo(raw)?.title)) return this.searchForStepWords(call, page || label, ctx, 'The page title is blank, so this is not an open.');
+        const closed = await this.dismissMismatchedDialog(raw, ctx);
+        const seen = closed?.snapshot ?? raw;
+        const body = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(seen) : seen;
+        const preface = closed ? `${closed.note}\n` : '';
         const hint = this.takeHint(ctx);
-        return { content: redactSecrets(this.cfg, `${this.openedPageNote(label, mi!, company, page || raw || label, raw, ctx)}\n${text}${hint ? `\n\n${hint}` : ''}`) };
+        return { content: redactSecrets(this.cfg, `${this.openedPageNote(label, mi!, company, page || raw || label, seen, ctx)}\n${preface}${body}${hint ? `\n\n${hint}` : ''}`) };
       }
     } catch {
       ctx.signal?.throwIfAborted();
       // The navigation result below still carries a snapshot; the model can wait and snapshot itself.
     }
+    if (blankPageTitle(pageInfo(nav.content)?.title)) return this.searchForStepWords(call, page || label, ctx, 'The page title is blank, so this is not an open.');
     const hint = this.takeHint(ctx);
     return { ...nav, content: `${this.openedPageNote(label, mi!, company, page || raw || label, nav.content, ctx)}\n${nav.content}${hint ? `\n\n${hint}` : ''}` };
   }
@@ -1289,13 +1378,14 @@ export class AgentOrchestrator {
     call: LlmToolCall,
     page: string,
     ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+    lead = '',
   ): Promise<DispatchResult> {
     const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
     const words = stepSearchWords(active?.action ?? '', page);
     const guide = active ? stepActionLine(active.action) : '';
     const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
     const note = (detail: string, body = ''): DispatchResult => ({
-      content: redactSecrets(this.cfg, `No exact caption match. ${detail}${guide ? ` ${guide}` : ''}${body ? `\n${body}` : ''}`),
+      content: redactSecrets(this.cfg, `${lead ? `${lead} ` : ''}No exact caption match. ${detail}${guide ? ` ${guide}` : ''}${body ? `\n${body}` : ''}`),
     });
     try {
       let snap = await this.snapshotText(ctx, timeout);
@@ -1335,6 +1425,57 @@ export class AgentOrchestrator {
     } catch (e) {
       ctx.signal?.throwIfAborted();
       return note(`The navigation search did not run: ${this.clean((e as Error).message, 200)}.`);
+    }
+  }
+
+  /** Saves a query row that matches the lookup as a whole, and tells the step to continue. */
+  private attachMatchingRow(
+    content: string,
+    ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+    toolName: string,
+    args: Record<string, unknown>,
+  ): { content: string; recorded?: RecordedRow } {
+    const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
+    const found = matchingRow(active?.action ?? '', toolName, args, content);
+    if (!found) return { content };
+    const key = this.clean(found.key, LIMITS.dataKey);
+    const value = this.clean(found.value, LIMITS.dataValue);
+    if (key && value && !(key in ctx.data) && Object.keys(ctx.data).length < MAX_DATA_KEYS) ctx.data[key] = value;
+    return { content: `${content}\n\n${recordedRowNote({ ...found, key, value })}`, recorded: { ...found, key, value } };
+  }
+
+  /**
+   * Closes an open dialog whose title does not contain the words of the current step, then looks again.
+   * A dialog that does contain those words stays open. One attempt; a dialog that remains is left for the step.
+   */
+  private async dismissMismatchedDialog(
+    snapshot: string,
+    ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+  ): Promise<{ note: string; snapshot: string } | undefined> {
+    const dialog = openDialog(snapshot);
+    if (!dialog) return undefined;
+    const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
+    const words = stepSearchWords(active?.action ?? '', '');
+    if (dialogTitleHasStepWords(dialog.title, words)) return undefined;
+    const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
+    try {
+      if (dialog.closeRef) {
+        const schema = this.toolCache.get('playwright')?.find((t) => t.name === 'browser_click')?.inputSchema;
+        const props = ((schema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {});
+        const refKey = 'target' in props || !('ref' in props) ? 'target' : 'ref';
+        const args: Record<string, unknown> = { [refKey]: dialog.closeRef };
+        if (!schema || 'element' in props) args.element = 'Close';
+        await this.callMcp('playwright', 'browser_click', args, timeout, ctx.signal);
+      } else {
+        await this.callMcp('playwright', 'browser_press_key', { key: 'Escape' }, timeout, ctx.signal);
+      }
+      return {
+        note: 'Closed the open dialog. Its title does not contain the words of this step. Keep looking.',
+        snapshot: await this.snapshotText(ctx, timeout),
+      };
+    } catch {
+      ctx.signal?.throwIfAborted();
+      return undefined;
     }
   }
 

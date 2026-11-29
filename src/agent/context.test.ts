@@ -3,15 +3,26 @@ import { describe, it } from 'node:test';
 import { compactHistory } from './context.js';
 import type { LlmMessage } from '../llm/types.js';
 
-const big = (label: string) => `### Page state\n- ${label}\n${'- button "Item" [ref=e1]\n'.repeat(60)}`;
+const big = (label: string) => `{"rows":"${label}","pad":"${'x'.repeat(900)}"}`;
+const page = (label: string) => `### Page\n- ${label}\n${'- button "Item" [ref=e1]\n'.repeat(40)}`;
 const tool = (name: string, content: string, id: string): LlmMessage => ({ role: 'tool', toolName: name, toolCallId: id, content });
 
-/** n assistant/tool pairs of bulky Playwright results. */
+/** n assistant/tool pairs of bulky data-query results. These are not page snapshots. */
 function history(n: number): LlmMessage[] {
   const out: LlmMessage[] = [{ role: 'user', content: 'Run the test' }];
   for (let i = 1; i <= n; i++) {
+    out.push({ role: 'assistant', content: '', toolCalls: [{ id: `c${i}`, name: 'd365__data_find_entities_sql', arguments: {} }] });
+    out.push(tool('d365__data_find_entities_sql', big(`row ${i}`), `c${i}`));
+  }
+  return out;
+}
+
+/** n assistant/tool pairs of page snapshots. */
+function snapshots(n: number): LlmMessage[] {
+  const out: LlmMessage[] = [{ role: 'user', content: 'Run the test' }];
+  for (let i = 1; i <= n; i++) {
     out.push({ role: 'assistant', content: '', toolCalls: [{ id: `c${i}`, name: 'playwright__browser_snapshot', arguments: {} }] });
-    out.push(tool('playwright__browser_snapshot', big(`snapshot ${i}`), `c${i}`));
+    out.push(tool('playwright__browser_snapshot', page(`snapshot ${i}`), `c${i}`));
   }
   return out;
 }
@@ -30,7 +41,7 @@ describe('compactHistory', () => {
     assert.equal(compactHistory(msgs, 3), 4);
     const tools = msgs.filter((m) => m.role === 'tool');
     assert.deepEqual(tools.map(isStub), [true, true, true, true, false, false, false]);
-    assert.match(tools[6].content, /snapshot 7/);
+    assert.match(tools[6].content, /row 7/);
   });
 
   it('keeps the message structure and tool-call pairing intact', () => {
@@ -44,8 +55,8 @@ describe('compactHistory', () => {
     const msgs = history(7);
     const original = msgs[2].content.length;
     compactHistory(msgs, 3);
-    assert.match(msgs[2].content, new RegExp(`playwright__browser_snapshot, ${original} chars`));
-    assert.match(msgs[2].content, /Starts with: "### Page state - snapshot 1/);
+    assert.match(msgs[2].content, new RegExp(`d365__data_find_entities_sql, ${original} chars`));
+    assert.match(msgs[2].content, /Starts with: "\{"rows":"row 1/);
     assert.ok(msgs[2].content.length < 500);
   });
 
@@ -66,6 +77,24 @@ describe('compactHistory', () => {
     assert.equal(msgs.find((m) => m.toolCallId === 'r1')?.content, 'x'.repeat(2000));
     assert.equal(msgs.find((m) => m.toolCallId === 'k1')?.content, 'ok');
     assert.equal(msgs[0].content, 'Run the test');
+  });
+
+  it('keeps only the latest page snapshot when the model is called again', () => {
+    const msgs = snapshots(2);
+    assert.equal(compactHistory(msgs, 3), 1);
+    const tools = msgs.filter((m) => m.role === 'tool');
+    assert.ok(isStub(tools[0]));
+    assert.match(tools[1].content, /snapshot 2/);
+  });
+
+  it('does not resend a full tool payload that is already later in the turn', () => {
+    const msgs = history(1);
+    const again = tool('d365__data_find_entities_sql', msgs[2].content, 'c2');
+    msgs.push({ role: 'assistant', content: '', toolCalls: [{ id: 'c2', name: 'd365__data_find_entities_sql', arguments: {} }] }, again);
+    assert.equal(compactHistory(msgs, 3), 1);
+    const tools = msgs.filter((m) => m.role === 'tool');
+    assert.ok(isStub(tools[0]));
+    assert.equal(tools[1].content, again.content);
   });
 
   it('is disabled by keepRecent 0', () => {
