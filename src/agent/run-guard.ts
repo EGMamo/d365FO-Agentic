@@ -15,6 +15,11 @@ export const DATA_LOOKUP_LIMIT = 3;
 
 /** Queries that return rows. Metadata lookups are how a query is formed, so they are not counted. */
 const DATA_QUERY = /^(?:d365_odata_query|d365__data_find_entities(?:_sql)?)$/;
+
+/** A query for rows. Repeating one should move the case onto the form, not end it. */
+export function isDataQuery(toolName: string): boolean {
+  return DATA_QUERY.test(toolName);
+}
 const RESET_LOOKUP = /^(?:playwright__|browser_|d365_open_menu_item$|report_step$|report_steps$|finish_test$)/;
 
 /**
@@ -23,7 +28,7 @@ const RESET_LOOKUP = /^(?:playwright__|browser_|d365_open_menu_item$|report_step
  */
 export function nextDataLookups(count: number, toolName: string, limit = DATA_LOOKUP_LIMIT): { count: number; hold: boolean } {
   if (RESET_LOOKUP.test(toolName)) return { count: 0, hold: false };
-  if (DATA_QUERY.test(toolName)) {
+  if (isDataQuery(toolName)) {
     const next = count + 1;
     return { count: next, hold: next > limit };
   }
@@ -31,7 +36,7 @@ export function nextDataLookups(count: number, toolName: string, limit = DATA_LO
 }
 
 export const DATA_LOOKUP_HOLD_MESSAGE =
-  'Not run. Use a value you already retrieved, or continue this step on the open form. Do not report the step blocked only because this query was not run.';
+  'Not run. Stop querying. Open the page with d365_open_menu_item and do the step in the browser. A value you already have is enough. Do not report the step blocked only because this query was not run.';
 export const DEFAULT_MAX_UNREACHABLE_TARGETS = 3;
 
 export type StopReason = 'unreachable' | 'auth' | 'timeout' | 'budget' | 'errors';
