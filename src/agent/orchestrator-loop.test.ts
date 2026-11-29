@@ -244,11 +244,12 @@ describe('same data query', () => {
     assert.equal(called.filter((tool) => tool === 'browser_snapshot').length, 1);
   });
 
-  it('records a query row that contains the words of the step and does not search for that prerequisite again', async () => {
+  it('records a lookup matched as a whole and still runs a query with a different signature', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'orch-'));
     const called: string[] = [];
     const notes: string[] = [];
-    const row = JSON.stringify({ Result: { Value: [{ Name: 'Open record alpha', RecId: 7 }] } });
+    const row = JSON.stringify({ Result: { Value: [{ Name: 'Open record', RecId: 7 }] } });
+    const matched = "SELECT Name FROM Records WHERE Name LIKE '%Open record%'";
     const step: TestCase = { id: 'T1', source: 'local', title: 'login', steps: [{ index: 1, action: 'Confirm the open record is ready' }] };
     let n = 0;
     const llm = {
@@ -257,9 +258,10 @@ describe('same data query', () => {
         const last = req.messages.at(-1);
         if (last?.role === 'tool') notes.push(last.content);
         n += 1;
-        if (n === 1) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: '1', name: 'd365__data_find_entities_sql', arguments: { sqlExpression: "Name like '%open record%'" } }] };
-        if (n === 2) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: '2', name: 'd365__data_find_entities_sql', arguments: { sqlExpression: "Name like '%open record ready%'" } }] };
-        if (n === 3) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: '3', name: 'd365__data_find_entities_sql', arguments: { sqlExpression: "Name like '%other value%'" } }] };
+        if (n === 1) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: '1', name: 'd365__data_find_entities_sql', arguments: { sqlExpression: matched } }] };
+        if (n === 2) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: '2', name: 'd365__data_find_entities_sql', arguments: { sqlExpression: matched } }] };
+        if (n === 3) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: '3', name: 'd365__data_find_entities_sql', arguments: { sqlExpression: "SELECT Name FROM Records WHERE Name LIKE '%Other value%'" } }] };
+        if (n === 4) return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: '4', name: 'playwright__browser_find', arguments: { text: 'Open record' } }] };
         return { text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] };
       },
     };
@@ -271,12 +273,12 @@ describe('same data query', () => {
       async listTools() { return []; },
       async callTool(_s: string, tool: string) { called.push(tool); return { content: row, isError: false }; },
     };
-    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['d365'] } as never).runTestCase(step);
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['d365', 'playwright'] } as never).runTestCase(step);
     assert.equal(res.outcome, 'passed');
-    assert.match(notes[0], /Recorded Open record alpha/);
-    assert.match(notes[0], /Do not search again for this prerequisite/);
-    assert.match(notes[1], /Do not search again for this prerequisite/);
-    assert.deepEqual(called, ['data_find_entities_sql', 'data_find_entities_sql']);
+    assert.match(notes[0], /Recorded Open record/);
+    assert.match(notes[1], /Do not search again for this lookup/);
+    assert.doesNotMatch(notes[2], /Recorded Open record/);
+    assert.deepEqual(called, ['data_find_entities_sql', 'data_find_entities_sql', 'browser_find']);
   });
 });
 

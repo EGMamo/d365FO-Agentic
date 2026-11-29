@@ -14,7 +14,7 @@ import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntry
 import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, resolveMenuItem, type MenuItem } from '../d365fo/navigation.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
-import { matchingRow, recordedRowNote, searchesRecordedPrerequisite, type RecordedRow } from './query-match.js';
+import { matchingRow, recordedRowNote, repeatsAcceptedLookup, type RecordedRow } from './query-match.js';
 import { baseSystemPrompt, isLineStep, namesForm, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
@@ -238,7 +238,7 @@ interface DispatchResult {
   errored?: boolean;
   /** A run limit was hit: the attempt ends here. */
   stop?: RunStop;
-  /** A query row contained the words of the current step and was saved for this case. */
+  /** A query row matched the lookup as a whole and was saved for this case. */
   recorded?: RecordedRow;
 }
 
@@ -524,7 +524,7 @@ export class AgentOrchestrator {
           }
           const callArgs = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments) ? call.arguments : {};
           const stepIndex = recordingStep(recording, tc, steps);
-          const recorded = recordedRows.find((row) => row.step === stepIndex && searchesRecordedPrerequisite(call.name, callArgs, row.phrase));
+          const recorded = recordedRows.find((row) => row.step === stepIndex && repeatsAcceptedLookup(call.name, callArgs, row.signature));
           if (recorded) {
             if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (recorded)`);
             messages.push({
@@ -960,7 +960,7 @@ export class AgentOrchestrator {
       }
       // F&O's MCP data tools are a convenience: their errors never count toward the run's consecutive-error limit.
       if (!res.isError && isDataQuery(call.name)) {
-        const noted = this.attachMatchingRow(content, ctx);
+        const noted = this.attachMatchingRow(content, ctx, call.name, args);
         return { content: noted.content, ...(noted.recorded ? { recorded: noted.recorded } : {}) };
       }
       return { content, ...(res.isError && server !== 'd365' ? { errored: true } : {}) };
@@ -1047,7 +1047,7 @@ export class AgentOrchestrator {
       // Remembered so a value the agent later records can be told apart: found in F&O, or chosen another way.
       ctx.fill.seen.push(answer);
       if (ctx.fill.seen.length > 40) ctx.fill.seen.shift();
-      const noted = this.attachMatchingRow(answer, ctx);
+      const noted = this.attachMatchingRow(answer, ctx, ODATA_TOOL_NAME, args);
       return { content: noted.content, ...(noted.recorded ? { recorded: noted.recorded } : {}) };
     } catch (e) {
       ctx.signal?.throwIfAborted();
@@ -1359,13 +1359,15 @@ export class AgentOrchestrator {
     }
   }
 
-  /** Saves a query row whose fields contain the words of the current step, and tells the step to continue. */
+  /** Saves a query row that matches the lookup as a whole, and tells the step to continue. */
   private attachMatchingRow(
     content: string,
     ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+    toolName: string,
+    args: Record<string, unknown>,
   ): { content: string; recorded?: RecordedRow } {
     const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
-    const found = matchingRow(active?.action ?? '', content);
+    const found = matchingRow(active?.action ?? '', toolName, args, content);
     if (!found) return { content };
     const key = this.clean(found.key, LIMITS.dataKey);
     const value = this.clean(found.value, LIMITS.dataValue);

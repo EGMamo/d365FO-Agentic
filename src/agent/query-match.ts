@@ -1,6 +1,7 @@
 import { normalizeCaption } from '../d365fo/navigation.js';
+import { dataQuerySignature } from './run-guard.js';
 
-/** Words that do not identify a prerequisite. */
+/** Words that do not identify a record. */
 const SKIP_WORDS = new Set([
   'that', 'this', 'with', 'from', 'have', 'been', 'will', 'into', 'only', 'than', 'then', 'them',
   'they', 'your', 'when', 'where', 'which', 'while', 'after', 'before', 'about', 'their', 'there',
@@ -8,13 +9,18 @@ const SKIP_WORDS = new Set([
   'form', 'page', 'already', 'value',
 ]);
 
+/** Suffixes that do not say what kind of record an entity is. */
+const GENERIC_KIND = new Set(['table', 'tables', 'entity', 'entities', 'data', 'header', 'headers', 'line', 'lines', 'set', 'sets']);
+
 const SECRET_FIELD = /password|secret|token|credential/i;
 
 export interface RecordedRow {
   key: string;
   value: string;
-  /** The step words the row contained, in order. */
+  /** The lookup text the row's identifying field matched, as a whole. */
   phrase: string;
+  /** The query this row answers. A different signature is a different lookup. */
+  signature: string;
 }
 
 function sameWord(a: string, b: string): boolean {
@@ -23,40 +29,16 @@ function sameWord(a: string, b: string): boolean {
   return shorter.length >= 4 && longer.startsWith(shorter);
 }
 
-function contentWords(text: string): string[] {
-  return normalizeCaption(text).split(' ').filter((word) => word.length >= 4 && !SKIP_WORDS.has(word));
+function tokens(text: string): string[] {
+  return normalizeCaption(text).split(' ').filter(Boolean);
 }
 
-function containsInOrder(tokens: string[], words: string[]): boolean {
-  let at = 0;
-  for (const word of words) {
-    let found = -1;
-    for (let i = at; i < tokens.length; i++) {
-      if (sameWord(tokens[i], word)) {
-        found = i;
-        break;
-      }
-    }
-    if (found < 0) return false;
-    at = found + 1;
-  }
-  return true;
-}
-
-/** The longest run of consecutive step words that a field value contains, in order. */
-function matchingPhrase(value: string, words: string[]): string[] | undefined {
-  const tokens = normalizeCaption(value).split(' ').filter(Boolean);
-  const least = words.length === 1 ? 1 : 2;
-  let best: string[] | undefined;
-  for (let start = 0; start < words.length; start++) {
-    for (let end = words.length; end > start; end--) {
-      const phrase = words.slice(start, end);
-      if (phrase.length < least) continue;
-      if (best && phrase.length <= best.length) continue;
-      if (containsInOrder(tokens, phrase)) best = phrase;
-    }
-  }
-  return best;
+/** The two texts are the same phrase. A shared word, or a phrase with extra words, is not. */
+function samePhrase(a: string, b: string): boolean {
+  const left = tokens(a);
+  const right = tokens(b);
+  if (!left.length || left.length !== right.length) return false;
+  return left.every((word, i) => sameWord(word, right[i]));
 }
 
 function queryRows(text: string): Record<string, unknown>[] {
@@ -86,52 +68,105 @@ function queryRows(text: string): Record<string, unknown>[] {
   return rows;
 }
 
-function parameterKey(step: string, phrase: string[]): string | undefined {
-  const phraseWords = phrase;
-  let best: { name: string; score: number } | undefined;
-  for (const match of step.matchAll(/@([A-Za-z][A-Za-z0-9]*)/g)) {
-    const at = match.index ?? 0;
-    const window = `${step.slice(Math.max(0, at - 80), at)} ${match[1].replace(/([a-z])([A-Z])/g, '$1 $2')}`;
-    const near = contentWords(window);
-    const score = phraseWords.filter((word) => near.some((token) => sameWord(word, token))).length;
-    if (score > 0 && (!best || score > best.score)) best = { name: match[1], score };
+function argText(args: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const value = args[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
   }
-  return best?.name;
+  return '';
+}
+
+/** The entity or table the query reads. */
+function lookupEntity(toolName: string, args: Record<string, unknown>): string {
+  if (/_sql$/.test(toolName)) {
+    const sql = argText(args, ['sqlExpression', 'sql', 'query']);
+    return sql.match(/\bfrom\s+([A-Za-z_][\w]*)/i)?.[1] ?? '';
+  }
+  return argText(args, ['entity', 'entityName', 'entityType']);
+}
+
+function kindWords(entity: string): string[] {
+  const split = entity.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_\d]+/g, ' ');
+  return tokens(split).filter((word) => word.length >= 4 && !GENERIC_KIND.has(word) && !SKIP_WORDS.has(word));
+}
+
+/** The step is looking up this kind when its words contain the entity name as a whole. */
+function stepLooksUpKind(step: string, entity: string): boolean {
+  const kind = kindWords(entity);
+  if (!kind.length) return false;
+  const words = tokens(step);
+  for (let i = 0; i <= words.length - kind.length; i++) {
+    if (kind.every((word, offset) => sameWord(words[i + offset], word))) return true;
+  }
+  return false;
+}
+
+/** A quoted comparison whose text is one whole phrase, not a fragment with an internal wildcard. */
+function lookupPhrases(toolName: string, args: Record<string, unknown>): Array<{ field: string; phrase: string }> {
+  const text = /_sql$/.test(toolName)
+    ? argText(args, ['sqlExpression', 'sql', 'query'])
+    : argText(args, ['filter', 'filterExpression', 'criteria']);
+  const found: Array<{ field: string; phrase: string }> = [];
+  const pattern = /(?:[\w]+\.)?([A-Za-z_][\w]*)\s*(?:=|like|eq)\s*'([^']*)'|contains\s*\(\s*(?:[\w]+\.)?([A-Za-z_][\w]*)\s*,\s*'([^']*)'\s*\)/gi;
+  for (const match of text.matchAll(pattern)) {
+    const field = match[1] || match[3] || '';
+    const raw = (match[2] || match[4] || '').trim();
+    if (!field || !raw) continue;
+    if (raw.includes('%') && !/^%[^%]+%$/.test(raw)) continue;
+    const phrase = raw.replace(/^%+|%+$/g, '').trim();
+    if (!phrase) continue;
+    found.push({ field, phrase });
+  }
+  return found;
+}
+
+function fieldValue(row: Record<string, unknown>, field: string): string | undefined {
+  const found = Object.entries(row).find(([key]) => key.toLowerCase() === field.toLowerCase());
+  if (!found || typeof found[1] !== 'string') return undefined;
+  const value = found[1].trim();
+  if (!value || SECRET_FIELD.test(field) || SECRET_FIELD.test(value) || /^\d+$/.test(value)) return undefined;
+  return value;
+}
+
+function parameterKey(step: string, phrase: string): string | undefined {
+  for (const match of step.matchAll(/@([A-Za-z][A-Za-z0-9]*)/g)) {
+    const name = match[1];
+    const split = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+    if (samePhrase(split, phrase)) return name;
+  }
+  return undefined;
 }
 
 /**
- * A row whose fields contain the words of the current step.
- * The recorded value is that field. A parameter named beside those words is the key when the step has one.
+ * A row the current step was looking up.
+ * The query's entity is that kind of record, and the row's identifying field equals the lookup text.
+ * A shared word is not a match, and neither is a longer name that only contains the lookup.
  */
-export function matchingRow(step: string, resultText: string): RecordedRow | undefined {
-  const words = contentWords(step);
-  if (!words.length) return undefined;
-  let best: { phrase: string[]; field: string; value: string } | undefined;
+export function matchingRow(step: string, toolName: string, args: Record<string, unknown>, resultText: string): RecordedRow | undefined {
+  const signature = dataQuerySignature(toolName, args);
+  const entity = lookupEntity(toolName, args);
+  if (!signature || !stepLooksUpKind(step, entity)) return undefined;
+  let best: { field: string; phrase: string; value: string } | undefined;
   for (const row of queryRows(resultText)) {
-    for (const [field, raw] of Object.entries(row)) {
-      if (typeof raw !== 'string' || !raw.trim() || SECRET_FIELD.test(field) || SECRET_FIELD.test(raw)) continue;
-      if (/^\d+$/.test(raw.trim())) continue;
-      const phrase = matchingPhrase(raw, words);
-      if (!phrase) continue;
-      if (best && phrase.length <= best.phrase.length) continue;
-      best = { phrase, field, value: raw.trim() };
+    for (const lookup of lookupPhrases(toolName, args)) {
+      const value = fieldValue(row, lookup.field);
+      if (!value || !samePhrase(value, lookup.phrase)) continue;
+      if (best && tokens(lookup.phrase).length <= tokens(best.phrase).length) continue;
+      best = { field: lookup.field, phrase: lookup.phrase, value };
     }
   }
   if (!best) return undefined;
   const key = parameterKey(step, best.phrase) ?? best.field.replace(/[^A-Za-z0-9]+/g, '');
   if (!key) return undefined;
-  return { key, value: best.value, phrase: best.phrase.join(' ') };
+  return { key, value: best.value, phrase: best.phrase, signature };
 }
 
-/** A later lookup whose arguments still contain the words that were recorded. */
-export function searchesRecordedPrerequisite(toolName: string, args: Record<string, unknown>, phrase: string): boolean {
-  if (!/(?:^|__)(?:browser_find|d365_open_menu_item)$/.test(toolName) && !/^(?:d365_odata_query|d365__data_find_entities(?:_sql)?|d365_open_menu_item)$/.test(toolName)) return false;
-  const words = phrase.split(' ').filter(Boolean);
-  if (!words.length) return false;
-  const blob = Object.values(args).filter((value): value is string => typeof value === 'string').join(' ');
-  return containsInOrder(normalizeCaption(blob).split(' ').filter(Boolean), words);
+/** The same lookup that was already accepted. A different signature still runs, and so does any other tool. */
+export function repeatsAcceptedLookup(toolName: string, args: Record<string, unknown>, signature: string): boolean {
+  if (!signature) return false;
+  return dataQuerySignature(toolName, args) === signature;
 }
 
 export function recordedRowNote(row: RecordedRow): string {
-  return `Recorded ${row.value} as ${row.key}. It contains the words of this step. Continue the step on the form already open. Do not search again for this prerequisite.`;
+  return `Recorded ${row.value} as ${row.key}. It matches this lookup. Continue the step on the form already open. Do not search again for this lookup.`;
 }
