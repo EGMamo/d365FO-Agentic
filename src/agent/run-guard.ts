@@ -34,7 +34,7 @@ export interface DataLookupState {
 
 /** The same query was already run in this step. */
 export const DATA_LOOKUP_HOLD_MESSAGE =
-  'This same query was already run. Use a value this case already has, or the form already open. Do not ask it again.';
+  'This same query was already run. Do the step on the form already open. Do not ask it again.';
 
 /** A step has asked as many different row queries as the safety limit allows. The text does not describe that limit. */
 export const DATA_LOOKUP_LIMIT_MESSAGE =

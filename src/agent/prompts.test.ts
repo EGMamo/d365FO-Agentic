@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AppConfig } from '../config/index.js';
 import type { TestCase } from '../testing/types.js';
-import { baseSystemPrompt, caseActionRules, isLineStep, stepActionLine, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, caseActionRules, isLineStep, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 
 const cfg = {
   D365_BASE_URL: 'https://x.example', D365_COMPANY: 'USMF', AGENT_JUDGE_UNSET: true, AGENT_IGNORE_USER_ROLE: true,
@@ -18,9 +18,17 @@ describe('case action rules', () => {
     assert.match(rules, /Add a line on the open record/);
     assert.match(rules, /same case created/);
     assert.match(rules, /same data query/);
+    assert.match(rules, /form already open/);
+    assert.doesNotMatch(rules, /asked again, stops/);
     const prompt = baseSystemPrompt(cfg);
     assert.equal(prompt.split('On every case:').length, 2);
     assert.doesNotMatch(prompt, /Supplier requests|Supplier payment journal|SystemDefinedNewButton|Work items assigned to me/);
+  });
+
+  it('takes the page name the current step wrote', () => {
+    assert.equal(stepSearchWords('Navigate to: One module > Another area > Words the step wrote. Then stop.', 'Other caption'), 'Words the step wrote');
+    assert.equal(stepSearchWords('Open the page named here', 'page named here'), 'page named here');
+    assert.equal(stepSearchWords('Check the total', 'Asked caption'), 'Asked caption');
   });
 
   it('quotes the step when it names a form, and says nothing extra otherwise', () => {

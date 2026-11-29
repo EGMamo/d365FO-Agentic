@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
+import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, navigationSearchRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
 
 // Shapes copied from @playwright/mcp 0.0.83 responses (run against a page with data-dyn-controlname attributes).
 const CLICK = [
@@ -79,5 +79,17 @@ describe('Playwright MCP response parsing', () => {
     const slim = slimToolResult(tree);
     assert.doesNotMatch(slim, /Navigation bar|Office 365|Copilot|generic \[ref=e4\]/);
     assert.match(slim, /button "New" \[ref=e6\]/);
+  });
+
+  it('finds the navigation search textbox and skips a different search field', () => {
+    const snap = [
+      '- combobox "Search people" [ref=e9]',
+      '- search [ref=e1]:',
+      '  - textbox "Find" [ref=e2]',
+      '- main [ref=e3]:',
+      '  - textbox "Name" [ref=e4]',
+    ].join('\n');
+    assert.equal(navigationSearchRef(snap), 'e2');
+    assert.equal(navigationSearchRef('- main:\n  - textbox "Name" [ref=e4]'), undefined);
   });
 });

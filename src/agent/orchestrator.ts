@@ -7,18 +7,18 @@ import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
-import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets, trustedRunCodeTool } from '../d365fo/login.js';
+import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets, trustedRunCodeTool } from '../d365fo/login.js';
 import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, resolveMenuItem, type MenuItem } from '../d365fo/navigation.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
-import { baseSystemPrompt, isLineStep, namesForm, stepActionLine, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, isLineStep, namesForm, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, isDataQuery, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -45,6 +45,14 @@ const DEPENDENCY_CAUSES: ReadonlySet<StepCause> = new Set(['missing_data', 'not_
 const MAX_DATA_KEYS = 20;
 /** Text F&O shows on its blocking overlay while a form loads or a request is processed. */
 const FNO_BUSY_TEXT = 'Please wait';
+
+/** The F&O shell for a company, with no menu item, so the navigation search is on the page. */
+function companyHomeUrl(baseUrl: string, company: string): string {
+  const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(baseUrl.trim()) ? baseUrl.trim() : `https://${baseUrl.trim()}`);
+  if (company) url.searchParams.set('cmp', company);
+  url.searchParams.delete('mi');
+  return url.toString();
+}
 /** Model turns a long case gets per test step when that is more than AGENT_MAX_STEPS: a step takes a few calls (act, snapshot, check, report). */
 const TURNS_PER_STEP = 4;
 /** How often a page still on the F&O splash is checked, and the longest wait before it is reloaded once. */
@@ -501,7 +509,8 @@ export class AgentOrchestrator {
           const callKey = `${call.name}:${JSON.stringify(call.arguments)}`;
           repeats = callKey === lastCallKey ? repeats + 1 : 1;
           lastCallKey = callKey;
-          if (maxRepeats > 0 && repeats > maxRepeats) {
+          // A repeated data query is held and pointed at the open form. It does not end the case.
+          if (maxRepeats > 0 && repeats > maxRepeats && !isDataQuery(call.name)) {
             outcome = 'blocked';
             overallError = `Agent stopped: ${call.name} was called ${repeats} times in a row with identical arguments (limit ${maxRepeats}, AGENT_MAX_REPEATED_CALLS). The run is not making progress.`;
             stopped = true;
@@ -1236,11 +1245,8 @@ export class AgentOrchestrator {
       if ('item' in match) ({ mi, label } = match.item);
       else {
         const options = match.candidates.map((m) => `${m.label} (${m.mi})`).join('; ');
-        return fail(
-          options
-            ? `'${this.clean(page, 80)}' matches several pages: ${options}. Call again with the right menuItem.`
-            : `'${this.clean(page, 80)}' is not in the list of pages this tool knows. That does not mean F&O lacks it. Pass its menu item name as menuItem if you know it; otherwise open it in the browser with the navigation search box ("Search for a page"), and report the step blocked with cause "not_found" only if F&O's own search cannot find it either.`,
-        );
+        if (options) return fail(`'${this.clean(page, 80)}' matches several pages: ${options}. Call again with the right menuItem.`);
+        return this.searchForStepWords(call, page, ctx);
       }
     } else {
       return fail('Pass `page` (caption or module path) or `menuItem` (menu item name).');
@@ -1266,6 +1272,84 @@ export class AgentOrchestrator {
     }
     const hint = this.takeHint(ctx);
     return { ...nav, content: `${this.openedPageNote(label, mi!, company, page || raw || label, nav.content, ctx)}\n${nav.content}${hint ? `\n\n${hint}` : ''}` };
+  }
+
+  /**
+   * No exact caption matched the known list. Type the current step's words into the navigation search
+   * and return that search. This does not decide the page is missing.
+   */
+  private async searchForStepWords(
+    call: LlmToolCall,
+    page: string,
+    ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+  ): Promise<DispatchResult> {
+    const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
+    const words = stepSearchWords(active?.action ?? '', page);
+    const guide = active ? stepActionLine(active.action) : '';
+    const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
+    const note = (detail: string, body = ''): DispatchResult => ({
+      content: redactSecrets(this.cfg, `No exact caption match. ${detail}${guide ? ` ${guide}` : ''}${body ? `\n${body}` : ''}`),
+    });
+    try {
+      let snap = await this.snapshotText(ctx, timeout);
+      if (!this.onFnoHost(snap) && this.cfg.D365_BASE_URL) {
+        const company = ctx.tc.legalEntity ?? this.cfg.D365_COMPANY ?? '';
+        const home = companyHomeUrl(this.cfg.D365_BASE_URL, company);
+        const nav = await this.dispatch({ id: `${call.id}-home`, name: 'playwright__browser_navigate', arguments: { url: home } }, ctx, { noHint: true });
+        if (nav.errored || nav.policyBlocked || nav.stop) return nav;
+        await this.waitForFno(ctx.signal, timeout);
+        snap = await this.snapshotText(ctx, timeout);
+        const loaded = await this.waitPastSplash(snap, ctx.signal);
+        if (typeof loaded === 'string') snap = loaded;
+      } else if (isFnoLoading(snap, this.cfg.D365_BASE_URL)) {
+        const loaded = await this.waitPastSplash(snap, ctx.signal);
+        if (typeof loaded === 'string') snap = loaded;
+      }
+      let ref = navigationSearchRef(snap);
+      if (!ref) {
+        await this.callMcp('playwright', 'browser_press_key', { key: 'Alt+G' }, timeout, ctx.signal);
+        await this.waitForFno(ctx.signal, timeout);
+        snap = await this.snapshotText(ctx, timeout);
+        ref = navigationSearchRef(snap);
+      }
+      if (!ref || !words) return note(`The navigation search is not on the page, so these words from the step were not typed: ${words}.`, snap);
+      const schema = this.toolCache.get('playwright')?.find((t) => t.name === 'browser_type')?.inputSchema;
+      const typed = await this.callMcp(
+        'playwright',
+        'browser_type',
+        browserTypeArgs(schema, { ref, element: 'Navigation search', text: words, submit: false }),
+        timeout,
+        ctx.signal,
+      );
+      if (typed.isError) return note('The navigation search did not take the words this step wrote.', responseText(typed.content));
+      await this.waitForFno(ctx.signal, timeout);
+      snap = await this.snapshotText(ctx, timeout);
+      return note(`Searched for the words this step wrote: ${words}.`, this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(snap) : snap);
+    } catch (e) {
+      ctx.signal?.throwIfAborted();
+      return note(`The navigation search did not run: ${this.clean((e as Error).message, 200)}.`);
+    }
+  }
+
+  /** The current page snapshot, and what the page map can learn from it. */
+  private async snapshotText(ctx: Parameters<AgentOrchestrator['dispatch']>[1], timeout: number): Promise<string> {
+    const snap = await this.callMcp('playwright', 'browser_snapshot', {}, timeout, ctx.signal);
+    const raw = responseText(snap.content);
+    if (!snap.isError) this.learnFromResult('browser_snapshot', {}, raw, ctx);
+    return raw;
+  }
+
+  /** Whether the snapshot is already on the configured F&O host. */
+  private onFnoHost(text: string): boolean {
+    const base = this.cfg.D365_BASE_URL;
+    const url = pageInfo(text)?.url;
+    if (!base || !url) return false;
+    try {
+      const host = new URL(/^[a-z][a-z0-9+.-]*:/i.test(base.trim()) ? base.trim() : `https://${base.trim()}`).host;
+      return new URL(url).host === host;
+    } catch {
+      return false;
+    }
   }
 
   /**
