@@ -243,6 +243,62 @@ describe('same data query', () => {
     assert.match(notes[3], /form already open/);
     assert.equal(called.filter((tool) => tool === 'browser_snapshot').length, 1);
   });
+
+  it('closes a dialog whose title does not contain the words of the current step and keeps looking', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const notes: string[] = [];
+    const called: Array<{ tool: string; args: Record<string, unknown> }> = [];
+    const dialog = [
+      '### Page',
+      '- Page URL: https://x/?cmp=USMF&mi=Form',
+      '- Page Title: Open record -- App',
+      '### Snapshot',
+      '```yaml',
+      '- dialog "Other title" [ref=e1]:',
+      '  - button "Close" [ref=e2]',
+      '```',
+    ].join('\n');
+    const closed = [
+      '### Page',
+      '- Page URL: https://x/?cmp=USMF&mi=Form',
+      '- Page Title: Open record -- App',
+      '### Snapshot',
+      '```yaml',
+      '- main [ref=e3]',
+      '```',
+    ].join('\n');
+    let shots = 0;
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 's', name: 'playwright__browser_snapshot', arguments: {} }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const llm = {
+      name: 'fake',
+      async complete(req: { messages: LlmMessage[] }) {
+        const last = req.messages.filter((m) => m.role === 'tool').at(-1);
+        if (last) notes.push(last.content);
+        return turns.shift()!;
+      },
+    };
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string, args: Record<string, unknown> = {}) {
+        called.push({ tool, args });
+        if (tool === 'browser_snapshot') return { content: ++shots === 1 ? dialog : closed, isError: false };
+        return { content: 'ok', isError: false };
+      },
+    };
+    const caseWithStep: TestCase = { id: 'T1', source: 'local', title: 'A case', steps: [{ index: 1, action: 'Open record' }] };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(caseWithStep);
+    assert.equal(res.outcome, 'passed');
+    assert.deepEqual(called.find((c) => c.tool === 'browser_click')?.args, { target: 'e2', element: 'Close' });
+    assert.match(notes[0], /does not contain the words of this step/);
+    assert.match(notes[0], /Keep looking/);
+  });
 });
 
 describe('turn budget', () => {
