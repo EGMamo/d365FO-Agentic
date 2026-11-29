@@ -186,6 +186,8 @@ describe('filling unset data from F&O', () => {
     const on = await run([], fill, odata, { testCase: roleCase, classify });
     assert.equal(on.prompts.length, 1, 'the case ran');
     assert.match(on.systems[0], /do those steps as the user who is signed in/);
+    assert.match(on.prompts[0], /Sign in as <person>/);
+    assert.match(on.prompts[0], /Do not block the step and do not start another sign-in/);
     const off = await run([], { ...fill, AGENT_IGNORE_USER_ROLE: false }, odata, { testCase: roleCase, classify });
     assert.equal(off.prompts.length, 0, 'with the setting off the role is missing data and the case is blocked');
     assert.match(off.result.errorMessage ?? '', /^Missing test data/);

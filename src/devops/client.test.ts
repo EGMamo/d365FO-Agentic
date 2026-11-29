@@ -52,6 +52,18 @@ describe('Azure DevOps test plans and suites', () => {
     assert.ok(!urls.some((u) => /ids=99/.test(u)));
   });
 
+  it('keeps the suite test point and the work item revision for planned results', async () => {
+    const steps = '<steps><step id="2"><parameterizedString isformatted="false">Open</parameterizedString><parameterizedString isformatted="false"></parameterizedString></step></steps>';
+    globalThis.fetch = (async (url: string) => {
+      if (url.includes('/points?')) return reply([{ id: 501, testCase: { id: '38' } }]);
+      if (url.toLowerCase().includes('/suites/')) return reply([{ testCase: { id: '38' } }]);
+      return reply([{ id: 38, rev: 7, fields: { 'System.Title': 'Req', 'Microsoft.VSTS.TCM.Steps': steps } }]);
+    }) as typeof fetch;
+    const [tc] = await new AzureDevOpsClient(cfg).listTestCases('23', '35');
+    assert.equal(tc.testPointId, 501);
+    assert.equal(tc.rev, 7);
+  });
+
   it('leaves a case without parameters alone and keeps going when a shared set cannot be read', async () => {
     const steps = '<steps><step id="2"><parameterizedString isformatted="false">Use @Vendor</parameterizedString><parameterizedString isformatted="false"></parameterizedString></step></steps>';
     globalThis.fetch = (async (url: string) => {

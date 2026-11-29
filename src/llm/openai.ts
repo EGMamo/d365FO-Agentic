@@ -75,7 +75,9 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       max_tokens: req.maxTokens ?? this.opts.maxTokens,
       temperature: req.temperature ?? this.opts.temperature,
       messages: toWireMessages(req),
-      ...(tools.length ? { tools } : {}),
+      // Required when tools are offered: some local gateways (e.g. gpt-oss) otherwise spend the
+      // budget on reasoning_content and return neither tool_calls nor visible text.
+      ...(tools.length ? { tools, tool_choice: 'required' as const } : {}),
     };
     const res = await fetchWithResilience(
       this.endpoint,
@@ -129,7 +131,11 @@ function fromWireResponse(choice: NonNullable<WireResponse['choices']>[number], 
     : Array.isArray(message.content) ? message.content.map((p) => (p?.type === 'text' || p?.text ? p.text ?? '' : '')).join('') : '';
   const toolCalls: LlmToolCall[] = (message.tool_calls ?? [])
     .filter((c) => c?.function?.name)
-    .map((c, i) => ({ id: c.id || `call_${i}`, name: c.function!.name!, arguments: parseArguments(c.function!.arguments) }));
+    .map((c, i) => ({
+      id: c.id || `call_${i}`,
+      name: sanitizeToolName(c.function!.name!),
+      arguments: parseArguments(c.function!.arguments),
+    }));
   const finish = choice.finish_reason ?? '';
   const stopReason: LlmCompleteResponse['stopReason'] = toolCalls.length || finish === 'tool_calls' || finish === 'function_call'
     ? 'tool_use'
@@ -144,6 +150,15 @@ function fromWireResponse(choice: NonNullable<WireResponse['choices']>[number], 
       cacheReadTokens: usage?.prompt_tokens_details?.cached_tokens,
     },
   };
+}
+
+/**
+ * Some OpenAI-compatible local models (gpt-oss / oMLX) append channel markers such as
+ * `<|channel|>commentary` to the function name. Strip those so dispatch can find the real tool.
+ */
+export function sanitizeToolName(name: string): string {
+  const cut = name.indexOf('<|');
+  return (cut >= 0 ? name.slice(0, cut) : name).trim();
 }
 
 /** Function arguments arrive as a JSON string; a model that sends invalid JSON gets an empty object, as no arguments. */

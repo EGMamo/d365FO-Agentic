@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
-import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, normalizeTarget } from './run-guard.js';
+import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, nextDataLookups, normalizeTarget } from './run-guard.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -45,10 +45,31 @@ describe('AttemptGuard', () => {
     assert.equal(g.checkBudgets()?.reason, 'timeout');
   });
 
+  it('refuses repeated row queries, not metadata, and a browser action starts the count again', () => {
+    let n = 0;
+    for (const name of ['d365__data_find_entity_type', 'd365__data_get_entity_metadata']) {
+      const step = nextDataLookups(n, name);
+      assert.equal(step.count, 0);
+      assert.equal(step.hold, false);
+    }
+    for (const name of ['d365_odata_query', 'd365__data_find_entities_sql', 'd365_odata_query']) {
+      const step = nextDataLookups(n, name);
+      n = step.count;
+      assert.equal(step.hold, false);
+    }
+    const held = nextDataLookups(n, 'd365_odata_query');
+    assert.equal(held.hold, true);
+    assert.equal(nextDataLookups(held.count, 'playwright__browser_snapshot').count, 0);
+    assert.equal(nextDataLookups(2, 'd365_open_menu_item').count, 0);
+  });
+
   it('stops on the token budget, and a limit of 0 disables it', () => {
     const g = new AttemptGuard({ AGENT_MAX_TOKENS_PER_TEST: 100 });
     g.recordUsage({ inputTokens: 80, outputTokens: 30 });
     assert.equal(g.checkBudgets()?.reason, 'budget');
+    const cached = new AttemptGuard({ AGENT_MAX_TOKENS_PER_TEST: 200 });
+    cached.recordUsage({ inputTokens: 5000, outputTokens: 20, cacheReadTokens: 4900 });
+    assert.equal(cached.checkBudgets(), undefined, 'a resent prompt is not counted again');
     const off = new AttemptGuard({ AGENT_MAX_TOKENS_PER_TEST: 0 });
     off.recordUsage({ inputTokens: 1e9 });
     assert.equal(off.checkBudgets(), undefined);

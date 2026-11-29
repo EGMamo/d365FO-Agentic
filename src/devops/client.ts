@@ -149,6 +149,7 @@ export class AzureDevOpsClient {
 
     const ids = list.value.map((v) => v.testCase.id).filter(Boolean);
     if (ids.length === 0) return [];
+    const points = await this.testPoints(planId, suiteId);
 
     interface WorkItem {
       id: number;
@@ -223,10 +224,28 @@ export class AzureDevOpsClient {
         sourceSteps,
         parameterData: sources,
         rev: typeof wi.rev === 'number' ? wi.rev : undefined,
+        ...(points.get(String(wi.id)) !== undefined ? { testPointId: points.get(String(wi.id)) } : {}),
         url: `${this.orgUrl}/${encodeURIComponent(this.project)}/_workitems/edit/${wi.id}`,
         ...(summary ? { parameters: summary } : {}),
         ...(problems.length ? { problems: [...new Set(problems)] } : {}),
       });
+    }
+    return out;
+  }
+
+  /** Suite test points, keyed by test case id. Planned results are rejected without a point id. A failure leaves the map empty. */
+  private async testPoints(planId: string, suiteId: string): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    try {
+      const points = await this.pages<{ id?: number; testCase?: { id?: string } }>(
+        `/_apis/test/Plans/${encodeURIComponent(planId)}/Suites/${encodeURIComponent(suiteId)}/points?api-version=${this.apiVersion}`,
+      );
+      for (const point of points) {
+        const caseId = point.testCase?.id;
+        if (caseId && typeof point.id === 'number' && !out.has(String(caseId))) out.set(String(caseId), point.id);
+      }
+    } catch (e) {
+      console.warn(`warning: could not read suite test points (${(e as Error).message.split('\n')[0].slice(0, 200)}); planned results may be rejected.`);
     }
     return out;
   }
@@ -324,6 +343,8 @@ export class AzureDevOpsClient {
       const first = rows[0];
       return {
         testCaseTitle: first.title,
+        ...(first.rev !== undefined ? { testCaseRevision: first.rev } : {}),
+        ...(first.testPointId !== undefined ? { testPoint: { id: String(first.testPointId) } } : {}),
         automatedTestName: first.title,
         outcome: outcomeMap[worstOutcome(rows)] ?? 'Failed',
         state: 'Completed',

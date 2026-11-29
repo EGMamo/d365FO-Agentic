@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
+import { environmentForChild } from '../config/load-env.js';
 import { startUiServer, type RunningUi, type ToolActionApproval } from './server.js';
 import { MASK, ProfileStore } from '../profiles/store.js';
 import { RunHistory } from './history.js';
@@ -692,7 +693,8 @@ describe('atomic job reservations and native tool approval', () => {
     server = undefined;
     await rm(dir, { recursive: true, force: true });
   });
-  const start = async (approveToolAction?: (action: ToolActionApproval) => Promise<boolean>, childEnv: () => NodeJS.ProcessEnv = () => process.env) => {
+  // Same child env the app uses: drop settings-file values so a local .env cannot override the profile under test.
+  const start = async (approveToolAction?: (action: ToolActionApproval) => Promise<boolean>, childEnv: () => NodeJS.ProcessEnv = environmentForChild) => {
     server = await startUiServer({ home, root: dir, port: 0, cliPath: join(dir, 'cli.mjs'), childEnv, approveToolAction });
   };
   const call = async (path: string, method = 'GET', data?: unknown): Promise<Response> => {

@@ -160,18 +160,20 @@ program
     // Plain messages, no stack trace: the settings app shows this output as it is.
     try {
       const origin = fnoOrigin(cfg.D365_BASE_URL);
-      const source = new BrowserTokenSource(origin, signInFile(cfg), undefined, undefined, dataClientId(cfg));
+      const file = signInFile(cfg);
       if (opts.logout) {
-        await source.logout();
+        await new BrowserTokenSource(origin, file).logout();
         console.log('The data-access sign-in was removed.');
         return;
       }
+      const source = new BrowserTokenSource(origin, file, undefined, undefined, dataClientId(cfg));
       console.log(`Opening the Microsoft sign-in for ${origin} in your browser. Finish it there, then come back here.`);
       const { account } = await source.login();
       console.log(`Signed in${account ? ` as ${account}` : ''}. The sign-in is kept for this profile.`);
       const mode = odataAuthMode(cfg);
-      if (mode !== 'browser') console.log(`Note: this profile reads data with the ${mode} sign-in. Set "Data access sign-in" to browser (D365_ODATA_AUTH=browser) to use this one.`);
-      const check = await new ODataClient(cfg, source).check();
+      // The check has to be the sign-in a run will use. The browser sign-in just saved is that sign-in only in browser mode.
+      const check = mode === 'browser' ? await new ODataClient(cfg, source).check() : await new ODataClient(cfg).check();
+      if (mode !== 'browser') console.log(`Note: this profile reads data with the ${mode} sign-in. Set "Data access sign-in" to browser (D365_ODATA_AUTH=browser) to use the sign-in just saved.`);
       console.log(`F&O data access (OData): ${check.ok ? 'OK' : 'NOT READY'} - ${check.detail}`);
       if (!check.ok) process.exitCode = 1;
     } catch (e) {

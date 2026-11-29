@@ -6,7 +6,7 @@ import type { TestResult } from '../testing/types.js';
 
 const cfg = { AZDO_ORG_URL: 'https://dev.azure.com/contoso', AZDO_PROJECT: 'ERP', AZDO_PAT: 'pat', AZDO_AUTH: 'pat', AZDO_HTTP_TIMEOUT_MS: 5000, AZDO_HTTP_MAX_RETRIES: 0, AZDO_HTTP_RETRY_BASE_MS: 1 } as AppConfig;
 const row = (n: number, outcome: TestResult['outcome']): TestResult => ({
-  testCaseId: '38', title: 'Create order', iteration: { row: n, count: 2 }, outcome,
+  testCaseId: '38', title: 'Create order', rev: 4, testPointId: 12, iteration: { row: n, count: 2 }, outcome,
   runState: outcome === 'passed' ? 'completed' : 'failed', startedAt: `2026-01-01T00:00:0${n}.000Z`, finishedAt: `2026-01-01T00:00:0${n + 1}.000Z`, durationMs: 1000,
   steps: [{ index: 1, status: outcome === 'passed' ? 'passed' : 'failed', actionPath: '0000000b0000000f', observed: `row ${n}`, durationMs: 1000 }], artifacts: [],
   ...(outcome === 'failed' ? { errorMessage: 'wrong status' } : {}),
@@ -45,6 +45,9 @@ describe('Azure DevOps iteration publishing', () => {
     assert.equal(create.body.length, 1, 'rows must not create duplicate case results');
     assert.equal(create.body[0].outcome, 'Failed');
     assert.equal(create.body[0].testCase.id, '38');
+    assert.equal(create.body[0].testCaseRevision, 4);
+    assert.equal(create.body[0].testPoint.id, '12');
+    assert.equal(create.body[0].testCaseTitle, 'Create order');
     const patch = calls.find((c) => c.method === 'PATCH' && /Runs\/55\/results/.test(c.url))!;
     assert.equal(patch.body[0].iterationDetails.length, 2);
     assert.deepEqual(patch.body[0].iterationDetails.map((i: any) => [i.id, i.outcome]), [[1, 'Passed'], [2, 'Failed']]);

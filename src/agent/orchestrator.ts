@@ -7,10 +7,10 @@ import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { isFnoLoading, isMissingTarget, isSnapshotRef, pageInfo, ranLocators, responseText, slimSnapshot, withoutSnapshot } from '../mcp/playwright-response.js';
+import { isFnoLoading, isMissingTarget, isSnapshotRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
-import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets } from '../d365fo/login.js';
+import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets, trustedRunCodeTool } from '../d365fo/login.js';
 import { isMenuItemName, loadMenuItems, menuItemUrl, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, resolveMenuItem, type MenuItem } from '../d365fo/navigation.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
@@ -18,7 +18,7 @@ import { baseSystemPrompt, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, isDataQuery, nextDataLookups, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -30,7 +30,16 @@ const DEFAULT_CONTEXT_KEEP_RECENT = 3;
 /** An attempt that keeps hitting the guardrails is stopped instead of probing for a way around them. */
 const MAX_POLICY_BLOCKS = 5;
 const STEP_STATUSES: readonly StepStatus[] = ['passed', 'failed', 'skipped', 'blocked'];
+/** Common slips from smaller models ("pass" / "fail") mapped onto the recorded status vocabulary. */
+const STEP_STATUS_ALIASES: Record<string, StepStatus> = { pass: 'passed', fail: 'failed', skip: 'skipped', block: 'blocked' };
 const STEP_CAUSES: readonly StepCause[] = ['not_found', 'no_access', 'sign_in', 'missing_data', 'other'];
+
+function normalizeStepStatus(value: unknown): StepStatus | undefined {
+  if (typeof value !== 'string') return undefined;
+  const key = value.trim().toLowerCase();
+  if ((STEP_STATUSES as readonly string[]).includes(key)) return key as StepStatus;
+  return STEP_STATUS_ALIASES[key];
+}
 /** A blocked step with one of these causes makes a later failure a likely consequence, not a defect of its own. */
 const DEPENDENCY_CAUSES: ReadonlySet<StepCause> = new Set(['missing_data', 'not_found', 'no_access']);
 const MAX_DATA_KEYS = 20;
@@ -274,6 +283,8 @@ export class AgentOrchestrator {
     const category = classifyFailure(result);
     return {
       ...result, testCaseId: tc.id, title: tc.title,
+      ...(tc.rev !== undefined ? { rev: tc.rev } : {}),
+      ...(tc.testPointId !== undefined ? { testPointId: tc.testPointId } : {}),
       ...(category ? { failureCategory: category } : {}),
       ...(result.policyBlocks.length ? {} : { policyBlocks: undefined }),
       ...(result.timeouts.length ? {} : { timeouts: undefined }),
@@ -398,7 +409,7 @@ export class AgentOrchestrator {
     // its expected result is still done (later steps may need what it creates); it just cannot be checked.
     const split = preflight?.missing.length ? splitMissing(preflight.missing) : { cannotRun: [], cannotCheck: [] };
     const preBlocked = split.cannotRun.length ? preflightSteps(tc, split.cannotRun).filter((s) => s.status === 'blocked') : [];
-    const messages: LlmMessage[] = [{ role: 'user', content: testCaseUserPrompt(tc, preBlocked, split.cannotCheck, preflight?.lookup ?? [], (this.fillEnabled() || this.cfg.AGENT_JUDGE_UNSET === true) && (!preflight || preflight.error) ? { company: tc.legalEntity ?? this.cfg.D365_COMPANY, ignoreUserRole: this.cfg.AGENT_IGNORE_USER_ROLE === true, judge: this.cfg.AGENT_JUDGE_UNSET === true } : undefined) }];
+    const messages: LlmMessage[] = [{ role: 'user', content: testCaseUserPrompt(tc, preBlocked, split.cannotCheck, preflight?.lookup ?? [], (this.fillEnabled() || this.cfg.AGENT_JUDGE_UNSET === true) && (!preflight || preflight.error) ? { company: tc.legalEntity ?? this.cfg.D365_COMPANY, ignoreUserRole: this.cfg.AGENT_IGNORE_USER_ROLE === true, judge: this.cfg.AGENT_JUDGE_UNSET === true } : undefined, this.cfg.AGENT_IGNORE_USER_ROLE === true) }];
     const fill: FillState = { values: new Map(), seen: [] };
     const steps: StepResult[] = [...preBlocked];
     // Placeholders a step blocked on can block the other steps that use them; never ones preflight found to be
@@ -422,6 +433,9 @@ export class AgentOrchestrator {
     const maxRepeats = this.cfg.AGENT_MAX_REPEATED_CALLS ?? DEFAULT_MAX_REPEATED_CALLS;
     let lastCallKey: string | undefined;
     let repeats = 0;
+    let dataLookups = 0;
+    /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
+    let emptyResponseNudge = false;
     const guard = new AttemptGuard(this.cfg);
     const maxTurns = turnBudget(this.cfg.AGENT_MAX_STEPS, tc.steps.length);
     let turns = 0;
@@ -461,25 +475,49 @@ export class AgentOrchestrator {
           this.log(`tokens: in=${u.inputTokens ?? '?'} out=${u.outputTokens ?? '?'}${u.cacheReadTokens ? ` cached=${u.cacheReadTokens}` : ''}`);
         }
 
-        messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls });
-        if (this.cfg.AGENT_VERBOSE && response.text) this.log(`model: ${response.text}`);
-
         if (response.toolCalls.length === 0) {
+          if (!emptyResponseNudge) {
+            emptyResponseNudge = true;
+            if (response.text?.trim()) messages.push({ role: 'assistant', content: response.text });
+            if (this.cfg.AGENT_VERBOSE) this.log('model returned no tool call; nudging once to continue with a tool');
+            messages.push({
+              role: 'user',
+              content:
+                'Continue by calling a tool now (for example report_step, a playwright__browser_* tool, or finish_test). Do not answer with prose only.',
+            });
+            continue;
+          }
+          messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls });
           overallError = this.clean(response.text || 'Model produced no tool calls and no final verdict.', LIMITS.error);
           outcome = 'blocked';
           break;
         }
+
+        messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls });
+        if (this.cfg.AGENT_VERBOSE && response.text) this.log(`model: ${response.text}`);
 
         for (const call of response.toolCalls) {
           signal?.throwIfAborted();
           const callKey = `${call.name}:${JSON.stringify(call.arguments)}`;
           repeats = callKey === lastCallKey ? repeats + 1 : 1;
           lastCallKey = callKey;
-          if (maxRepeats > 0 && repeats > maxRepeats) {
+          if (maxRepeats > 0 && repeats > maxRepeats && !isDataQuery(call.name)) {
             outcome = 'blocked';
             overallError = `Agent stopped: ${call.name} was called ${repeats} times in a row with identical arguments (limit ${maxRepeats}, AGENT_MAX_REPEATED_CALLS). The run is not making progress.`;
             stopped = true;
             break;
+          }
+          const lookup = nextDataLookups(dataLookups, call.name);
+          dataLookups = lookup.count;
+          if (lookup.hold) {
+            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held after repeated data lookups`);
+            messages.push({
+              role: 'tool',
+              content: DATA_LOOKUP_HOLD_MESSAGE,
+              toolCallId: call.id,
+              toolName: call.name,
+            });
+            continue;
           }
           if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} ${JSON.stringify(call.arguments)}`);
           const dispatched = await this.dispatch(call, {
@@ -504,7 +542,7 @@ export class AgentOrchestrator {
           if (this.cfg.AGENT_VERBOSE) this.log(`← ${dispatched.content}`);
           messages.push({
             role: 'tool',
-            content: dispatched.content,
+            content: slimToolResult(dispatched.content),
             toolCallId: call.id,
             toolName: call.name,
           });
@@ -729,13 +767,14 @@ export class AgentOrchestrator {
         };
       }
       if (this.cfg.AGENT_DRY_RUN) return { content: JSON.stringify({ dryRun: true, note: 'Skipped credential entry' }) };
-      if (!this.mcpServers.includes('playwright') || !this.toolCache.get('playwright')?.some((t) => t.name === 'browser_run_code')) {
+      const runCode = trustedRunCodeTool(this.toolCache.get('playwright'));
+      if (!this.mcpServers.includes('playwright') || !runCode) {
         return fail('Credential entry refused: this browser does not support trusted authentication checks. Sign in with a saved browser session.');
       }
       try {
         const res = await this.callMcp(
           'playwright',
-          'browser_run_code',
+          runCode,
           { code: credentialEntryCode(field as 'username' | 'password', secret, args.submit === true) },
           this.cfg.AGENT_TOOL_TIMEOUT_MS,
           ctx.signal,
@@ -763,10 +802,10 @@ export class AgentOrchestrator {
       return { content: JSON.stringify({ ok: true, savedFor: ctx.page.key }) };
     }
     if (call.name === 'finish_test') {
-      if (!STEP_STATUSES.includes(args.outcome as StepStatus)) {
+      const outcome = normalizeStepStatus(args.outcome);
+      if (!outcome) {
         return fail(`Invalid outcome ${JSON.stringify(args.outcome)}. Use one of: ${STEP_STATUSES.join(', ')}. The test is still open; call finish_test again.`);
       }
-      const outcome = args.outcome as StepStatus;
       // A failure recorded as blocked in this same response: the model has not seen why, so it could not say that
       // the failure is a defect of its own. Keep the test open once to let it, rather than hide a real defect.
       const unseen = ctx.verdicts.converted.filter((i) => ctx.steps.find((s) => s.index === i)?.status === 'blocked');
@@ -791,10 +830,15 @@ export class AgentOrchestrator {
       };
     }
 
-    const idx = call.name.indexOf('__');
+    // Weak models sometimes omit the `playwright__` prefix; map a bare allowlisted browser tool name.
+    let callName = call.name;
+    if (!callName.includes('__') && this.mcpServers.includes('playwright') && this.guardrails.isToolAllowed('playwright', callName)) {
+      callName = `playwright__${callName}`;
+    }
+    const idx = callName.indexOf('__');
     if (idx < 0) return fail(`Unknown tool: ${call.name}`);
-    const server = call.name.slice(0, idx);
-    const toolName = call.name.slice(idx + 2);
+    const server = callName.slice(0, idx);
+    const toolName = callName.slice(idx + 2);
     if (server === 'playwright' && toolName === 'browser_navigate' && typeof args.url === 'string') {
       const again = ctx.guard.previouslyFailed(args.url);
       if (again) {
@@ -911,7 +955,8 @@ export class AgentOrchestrator {
     if (problem) return fail(problem);
     if (this.cfg.AGENT_DRY_RUN) return { content: JSON.stringify({ dryRun: true, note: 'Skipped dynamic value capture' }) };
     if (!this.cfg.D365_BASE_URL) return fail('Dynamic capture requires the configured D365 URL.');
-    if (!this.mcpServers.includes('playwright') || !this.toolCache.get('playwright')?.some((t) => t.name === 'browser_run_code')) {
+    const runCode = trustedRunCodeTool(this.toolCache.get('playwright'));
+    if (!this.mcpServers.includes('playwright') || !runCode) {
       return fail('Dynamic capture is unavailable: the browser does not expose the trusted internal read operation. Record the visible value with record_value instead, if it is not secret.');
     }
     const name = args.name as string;
@@ -919,7 +964,7 @@ export class AgentOrchestrator {
     const mode = args.mode as 'value' | 'text';
     if (!(name in ctx.data) && Object.keys(ctx.data).length >= MAX_DATA_KEYS) return fail(`At most ${MAX_DATA_KEYS} values can be recorded per run. Nothing was captured.`);
     try {
-      const res = await this.callMcp('playwright', 'browser_run_code', { code: captureToolCode(control, mode, this.cfg.D365_BASE_URL) }, this.cfg.AGENT_TOOL_TIMEOUT_MS, ctx.signal);
+      const res = await this.callMcp('playwright', runCode, { code: captureToolCode(control, mode, this.cfg.D365_BASE_URL) }, this.cfg.AGENT_TOOL_TIMEOUT_MS, ctx.signal);
       if (res.isError) return { content: redactSecrets(this.cfg, JSON.stringify({ error: `The value could not be read: ${mcpErrorText(res.content)}` })), errored: true };
       const text = responseText(res.content);
       const block = /###\s*Result\s*\n([\s\S]*?)(?=\n###|\s*$)/.exec(text)?.[1].trim() ?? '';
@@ -1019,19 +1064,20 @@ export class AgentOrchestrator {
     if (typeof index !== 'number' || !validIndexes.includes(index)) {
       return { error: `Invalid step index ${JSON.stringify(index)}. Use one of: ${validIndexes.join(', ')}. Nothing was recorded.` };
     }
-    if (!STEP_STATUSES.includes(args.status as StepStatus)) {
+    const status = normalizeStepStatus(args.status);
+    if (!status) {
       return { error: `Invalid status ${JSON.stringify(args.status)} for step ${index}. Use one of: ${STEP_STATUSES.join(', ')}. Nothing was recorded.` };
     }
     const expected = ctx.tc.steps.find((s) => s.index === index)?.expected;
-    if (expected && args.status === 'passed' && typeof args.verified !== 'boolean') {
+    if (expected && status === 'passed' && typeof args.verified !== 'boolean') {
       return { error: `Step ${index} has an expected result (${this.clean(expected, 200)}). Check it against a fresh browser_snapshot, then call ${tool} again with verified=true (quote what you saw in \`observed\`), or verified=false if you could not check it. Nothing was recorded.` };
     }
     const step: StepResult = {
       index,
-      status: args.status as StepStatus,
+      status,
       ...((ctx.tc.sourceSteps ?? ctx.tc.steps).find((s) => s.index === index)?.actionPath ? { actionPath: (ctx.tc.sourceSteps ?? ctx.tc.steps).find((s) => s.index === index)!.actionPath } : {}),
       ...(typeof args.verified === 'boolean' ? { verified: args.verified } : {}),
-      ...((args.status === 'failed' || args.status === 'blocked') && STEP_CAUSES.includes(args.cause as StepCause) ? { cause: args.cause as StepCause } : {}),
+      ...((status === 'failed' || status === 'blocked') && STEP_CAUSES.includes(args.cause as StepCause) ? { cause: args.cause as StepCause } : {}),
       observed: typeof args.observed === 'string' ? this.clean(args.observed, LIMITS.observed) : undefined,
       errorMessage: typeof args.errorMessage === 'string' ? this.clean(args.errorMessage, LIMITS.error) : undefined,
       durationMs: 0,
@@ -1211,14 +1257,14 @@ export class AgentOrchestrator {
         this.learnFromResult('browser_snapshot', {}, raw, ctx);
         const text = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(raw) : raw;
         const hint = this.takeHint(ctx);
-        return { content: redactSecrets(this.cfg, `Opened ${label} (${mi}) in ${company}.\n${text}${hint ? `\n\n${hint}` : ''}`) };
+        return { content: redactSecrets(this.cfg, `Opened ${label} (${mi}) in ${company}. The title may say Supplier where the test says Vendor; this is the right page. Create a record with the toolbar New button (SystemDefinedNewButton). Do not search for the page again.\n${text}${hint ? `\n\n${hint}` : ''}`) };
       }
     } catch {
       ctx.signal?.throwIfAborted();
       // The navigation result below still carries a snapshot; the model can wait and snapshot itself.
     }
     const hint = this.takeHint(ctx);
-    return { ...nav, content: `Opened ${label} (${mi}) in ${company}; the page may still be loading.\n${nav.content}${hint ? `\n\n${hint}` : ''}` };
+    return { ...nav, content: `Opened ${label} (${mi}) in ${company}; the page may still be loading. The title may say Supplier where the test says Vendor; this is the right page. Create a record with the toolbar New button (SystemDefinedNewButton). Do not search for the page again.\n${nav.content}${hint ? `\n\n${hint}` : ''}` };
   }
 
   /**

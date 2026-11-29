@@ -34,6 +34,25 @@ describe('findPlaceholders', () => {
     ]);
   });
 
+  it('finds single-brace identifiers used in local example cases, without splitting {{double}} braces', () => {
+    const found = findPlaceholders(tc(
+      [
+        { index: 2, action: "Use the navigation search to look for '{menuItem}'.", expected: "The menu item is not offered." },
+        { index: 3, action: "Filter by Customer account = '{customer}' and reference '{orderRef}'." },
+        { index: 4, action: "Fill Vendor account = 'TESTV-{timestamp}'." },
+      ],
+      "Sign in as a test user whose only role is '{restrictedRole}'.",
+    ));
+    assert.deepEqual(found.map((p) => [p.step, p.where, p.text]), [
+      [0, 'preconditions', '{restrictedRole}'],
+      [2, 'action', '{menuItem}'],
+      [3, 'action', '{customer}'],
+      [3, 'action', '{orderRef}'],
+      [4, 'action', '{timestamp}'],
+    ]);
+    assert.deepEqual(findPlaceholders(tc([{ index: 1, action: 'Enter {{ vendor group }}' }])).map((p) => p.text), ['{{ vendor group }}']);
+  });
+
   it('ignores comparisons, short tags and words that merely contain the letters', () => {
     const found = findPlaceholders(tc([{ index: 1, action: 'Check that amount < 100 and > 5, open <b>, TBCX and ATBD are codes' }]));
     assert.deepEqual(found, []);

@@ -23,11 +23,11 @@ async function harness(turns: LlmCompleteResponse[], testCase = tc) {
   } as AppConfig;
   const mcp = {
     async listTools() {
-      return ['browser_click', 'browser_type', 'browser_verify_value', 'browser_run_code'].map((name) => ({ server: 'playwright', name, description: '', inputSchema: {} }));
+      return ['browser_click', 'browser_type', 'browser_verify_value', 'browser_run_code_unsafe'].map((name) => ({ server: 'playwright', name, description: '', inputSchema: {} }));
     },
     async callTool(_server: string, tool: string, args: Record<string, unknown>) {
       reached.push({ tool, args });
-      if (tool === 'browser_run_code') return { content: '### Result\n"SO-000752"\n', isError: false };
+      if (tool === 'browser_run_code_unsafe') return { content: '### Result\n"SO-000752"\n', isError: false };
       if (tool === 'browser_type') return codeResult("await page.getByLabel('Secret').fill('do-not-record');", true);
       if (tool === 'browser_verify_value') return codeResult("await expect(page.getByTestId('SalesTable_SalesId')).toHaveValue('SO-000752');");
       return codeResult("await page.getByTestId('SystemDefinedNewButton').click();");
@@ -52,8 +52,8 @@ describe('safe standalone recording and capture', () => {
     ]);
     assert.equal(result.outcome, 'passed');
     assert.deepEqual(result.data, { salesOrderId: 'SO-000752' });
-    assert.equal(reached.filter((r) => r.tool === 'browser_run_code').length, 1, 'only trusted capture reaches hidden run_code');
-    const trusted = reached.find((r) => r.tool === 'browser_run_code')!.args.code as string;
+    assert.equal(reached.filter((r) => r.tool === 'browser_run_code_unsafe').length, 1, 'only trusted capture reaches hidden run_code');
+    const trusted = reached.find((r) => r.tool === 'browser_run_code_unsafe')!.args.code as string;
     assert.match(trusted, /page\.getByTestId\("SalesTable_SalesId"\)/);
     assert.doesNotMatch(trusted, /evil|do-not-record/);
     const spec = await readFile(result.specFile!, 'utf8');
@@ -89,7 +89,7 @@ describe('safe standalone recording and capture', () => {
       { name: 'orderId', control: 'SalesTable_SalesId;page.evaluate(1)', mode: 'value' },
     ]) {
       const { result, reached } = await harness([call('capture_value', args, 'bad'), call('finish_test', { outcome: 'blocked' }, 'finish')]);
-      assert.equal(reached.filter((r) => r.tool === 'browser_run_code').length, 0);
+      assert.equal(reached.filter((r) => r.tool === 'browser_run_code_unsafe').length, 0);
       assert.deepEqual(result.data, {});
     }
   });

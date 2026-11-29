@@ -83,6 +83,9 @@ export function captureExpression(control: string, mode: 'value' | 'text'): stri
 export function captureToolCode(control: string, mode: 'value' | 'text', d365BaseUrl?: string): string {
   const expression = captureExpression(control, mode);
   const origin = d365BaseUrl ? new URL(d365BaseUrl).origin : undefined;
-  const guard = origin ? `if (new URL(page.url()).origin !== ${JSON.stringify(origin)}) throw new Error('Capture is allowed only on the configured D365 origin.'); ` : '';
+  // Prefix check only: Playwright MCP runs this in a Node sandbox that may not expose the URL global.
+  const guard = origin
+    ? `const href = page.url(); if (!href.startsWith(${JSON.stringify(origin + '/')}) && href !== ${JSON.stringify(origin)}) throw new Error('Capture is allowed only on the configured D365 origin.'); `
+    : '';
   return `async (page) => { ${guard}const value = await ${expression}; return value === null || value === undefined ? '' : String(value); }`;
 }

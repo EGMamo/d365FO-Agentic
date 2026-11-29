@@ -6,9 +6,37 @@ import type { AppConfig } from '../config/index.js';
  * Pure helpers plus a small stateful tracker, so the orchestrator only has to ask "may I continue?".
  */
 
-export const DEFAULT_TEST_TIMEOUT_MS = 15 * 60_000;
-export const DEFAULT_MAX_TOKENS_PER_TEST = 1_000_000;
+export const DEFAULT_TEST_TIMEOUT_MS = 4 * 60_000;
+/** New tokens only: input minus cache reads, plus output. A resent prompt is not counted again. */
+export const DEFAULT_MAX_TOKENS_PER_TEST = 200_000;
 export const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
+/** Data queries in a row before further queries are refused. Finding an entity type or reading its fields does not count. */
+export const DATA_LOOKUP_LIMIT = 3;
+
+/** Queries that return rows. Metadata lookups are how a query is formed, so they are not counted. */
+const DATA_QUERY = /^(?:d365_odata_query|d365__data_find_entities(?:_sql)?)$/;
+
+/** A query for rows. Repeating one should move the case onto the form, not end it. */
+export function isDataQuery(toolName: string): boolean {
+  return DATA_QUERY.test(toolName);
+}
+const RESET_LOOKUP = /^(?:playwright__|browser_|d365_open_menu_item$|report_step$|report_steps$|finish_test$)/;
+
+/**
+ * Counts row queries in a row. After the limit, the next query is refused.
+ * Opening a page or reporting the step starts the count again, so a later step can look something up.
+ */
+export function nextDataLookups(count: number, toolName: string, limit = DATA_LOOKUP_LIMIT): { count: number; hold: boolean } {
+  if (RESET_LOOKUP.test(toolName)) return { count: 0, hold: false };
+  if (isDataQuery(toolName)) {
+    const next = count + 1;
+    return { count: next, hold: next > limit };
+  }
+  return { count, hold: false };
+}
+
+export const DATA_LOOKUP_HOLD_MESSAGE =
+  'Not run. Stop querying. Open the page with d365_open_menu_item and do the step in the browser. A value you already have is enough. Do not report the step blocked only because this query was not run.';
 export const DEFAULT_MAX_UNREACHABLE_TARGETS = 3;
 
 export type StopReason = 'unreachable' | 'auth' | 'timeout' | 'budget' | 'errors';
@@ -120,8 +148,13 @@ export class AttemptGuard {
     return this.failedTargets.size;
   }
 
-  recordUsage(usage?: { inputTokens?: number; outputTokens?: number }): void {
-    this.tokens += (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0);
+  /**
+   * Adds the tokens this turn actually added. Cache reads are the previous prompt sent again,
+   * so they are not counted: the budget is new input plus output.
+   */
+  recordUsage(usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }): void {
+    const freshInput = Math.max(0, (usage?.inputTokens ?? 0) - (usage?.cacheReadTokens ?? 0));
+    this.tokens += freshInput + (usage?.outputTokens ?? 0);
   }
 
   /** Tracks consecutive failing tool calls; any success resets the count. */
@@ -166,7 +199,7 @@ export class AttemptGuard {
       return {
         reason: 'budget',
         retryable: false,
-        message: `Agent stopped: the test used ${this.tokens} tokens, over its budget of ${budget} (AGENT_MAX_TOKENS_PER_TEST).`,
+        message: `Agent stopped: the test used ${this.tokens} new tokens, over its budget of ${budget} (AGENT_MAX_TOKENS_PER_TEST). Cached prompt reads are not counted.`,
       };
     }
     return undefined;

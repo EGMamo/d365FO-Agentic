@@ -77,7 +77,7 @@ export const FIELD_CATALOG: FieldSpec[] = [
     key: 'D365_MCP_CLIENT_ID',
     label: 'Data access app (client ID)',
     advanced: true,
-    help: 'Optional. The Application (client) ID of your own Entra app registration for the data-access sign-in (OData and the F&O MCP server). Empty uses Microsoft\'s public Azure CLI client, which an F&O admin must allow under Allowed MCP clients. Your app must be a public client with the redirect URI http://localhost (Mobile and desktop), have the F&O API permission, and be listed and allowed in Allowed MCP clients. Sign in for data access again after changing it. Not for the Azure CLI sign-in.',
+    help: 'Optional. The Application (client) ID of your own Entra app for the data-access sign-in (OData and the F&O MCP server). Empty uses Microsoft\'s public Azure CLI client, which an F&O admin must allow under Allowed MCP clients. Your app must be a public client with the redirect URI http://localhost (Mobile and desktop), have the F&O API permission, and be listed and allowed in Allowed MCP clients. A profile with a username and password uses that password for data access too, which needs "Allow public client flows" on the app; set Data access sign-in to browser to use the sign-in from "Sign in for data access". Sign in again after changing the id. The Azure CLI sign-in cannot use this.',
   },
   {
     group: 'Dynamics 365 F&O',

@@ -26,6 +26,8 @@ export interface TestCase {
   steps: TestStep[];
   legalEntity?: string;
   rev?: number;
+  /** Azure DevOps test point for this case in the suite. Planned results are rejected without it. */
+  testPointId?: number;
   url?: string;
   /** The unexpanded/unsubstituted steps and every local/shared parameter source, used to select another data row. */
   sourceSteps?: TestStep[];
@@ -76,6 +78,9 @@ export interface CaseUsage {
 export interface TestResult {
   testCaseId: string;
   title: string;
+  /** Work-item revision and suite test point, copied from the case so a planned result can be published. */
+  rev?: number;
+  testPointId?: number;
   /** 1-based parameter row and total row count. The case id itself stays stable across iterations. */
   iteration?: { row: number; count: number };
   outcome: StepStatus;

@@ -24,15 +24,31 @@ async function fakeCli(dir: string, source: string): Promise<void> {
   await writeFile(path.join(packageDir, 'cli.js'), source);
 }
 
+/**
+ * On Windows, `path.resolve('/work')` is `D:\work` while `path.join('/work', ...)` stays `\work\...`.
+ * The filter looks up the resolved path, so the fixture has to as well. This shim adds that drive on every OS.
+ */
+function windowsPath(): path.PlatformPath {
+  const win = path.win32;
+  const withDrive = (p: string) => /^[A-Za-z]:/.test(p) || !/^[\\/]/.test(p) ? p : `D:${p}`;
+  return { ...win, resolve: (...a: string[]) => withDrive(win.resolve(...a)), join: (...a: string[]) => withDrive(win.join(...a)) } as path.PlatformPath;
+}
+
+function assertReplayFilters(p: path.PlatformPath, cwd: string, testsDir: string): void {
+  const file = p.join(testsDir, 'tests', 'TC-1-one.spec.ts');
+  const kind = (candidate: string) => candidate === file ? 'file' as const : undefined;
+  const [filter] = replayFilters(['tests/TC-1-one.spec.ts'], { cwd, testsDir, kind, path: p });
+  assert.ok(new RegExp(filter, 'i').test(file), filter);
+  assert.deepEqual(replayFilters(['TC-123'], { cwd, testsDir, kind, path: p }), ['TC-123']);
+  const outside = p.resolve('/etc/passwd');
+  assert.throws(() => replayFilters([outside], { cwd, testsDir, kind: (candidate) => candidate === outside ? 'file' : undefined, path: p }), /must stay inside/);
+}
+
 describe('AI-free replay', () => {
   it('converts paths and globs to project-contained Playwright filters', () => {
-    const testsDir = '/work/replay';
-    const file = path.join(testsDir, 'tests', 'TC-1-one.spec.ts');
-    const kind = (p: string) => p === file ? 'file' as const : undefined;
-    const [filter] = replayFilters(['tests/TC-1-one.spec.ts'], { cwd: '/work', testsDir, kind });
-    assert.ok(new RegExp(filter, 'i').test(file));
-    assert.deepEqual(replayFilters(['TC-123'], { cwd: '/work', testsDir, kind }), ['TC-123']);
-    assert.throws(() => replayFilters(['/etc/passwd'], { cwd: '/work', testsDir, kind: (p) => p === '/etc/passwd' ? 'file' : undefined }), /must stay inside/);
+    assertReplayFilters(path, path.resolve('/work'), path.resolve('/work/replay'));
+    const win = windowsPath();
+    assertReplayFilters(win, win.resolve('/work'), win.resolve('/work/replay'));
   });
 
   it('scrubs model, ADO and password secrets from the child environment', () => {
