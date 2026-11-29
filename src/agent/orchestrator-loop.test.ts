@@ -146,9 +146,35 @@ describe('same data query', () => {
     const mcp = { async listTools() { return []; }, async callTool() { return { content: 'page', isError: false }; } };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.equal(res.outcome, 'passed');
-    assert.match(notes[1], /same query was already run/);
-    assert.match(notes[3], /same query was already run/);
-    assert.doesNotMatch(notes[4], /same query was already run/);
+    assert.match(notes[1], /Do not repeat this lookup/);
+    assert.doesNotMatch(notes[1], /Use a value this case already has/);
+    assert.match(notes[3], /Do not repeat this lookup/);
+    assert.doesNotMatch(notes[4], /Do not repeat this lookup/);
+  });
+
+  it('does not cite a stored value when nothing was accepted for the lookup being held', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const notes: string[] = [];
+    const turns = ['A', 'B', 'C', 'D'].map((filter, i) => query(String(i), `Name eq '${filter}'`));
+    turns.push({ text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] });
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const llm = {
+      name: 'fake',
+      async complete(req: { messages: LlmMessage[] }) {
+        const last = req.messages.filter((m) => m.role === 'tool').at(-1);
+        if (last) notes.push(last.content);
+        return turns.shift()!;
+      },
+    };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: 'page', isError: false }; } };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.match(notes[3], /Continue the current step on the form already open/);
+    assert.match(notes[3], /Do not repeat this lookup/);
+    assert.doesNotMatch(notes[3], /Use a value this case already has/);
   });
 
   it('does not end the case when the same data query is repeated, and points at the open form', async () => {

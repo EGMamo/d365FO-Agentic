@@ -543,9 +543,12 @@ export class AgentOrchestrator {
           browserSnapshots = shot.state;
           if (lookup.hold || find.hold || shot.hold) {
             if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${lookup.hold || find.hold || shot.hold})`);
+            const accepted = lookup.hold === 'same'
+              ? recordedRows.find((row) => row.step === stepIndex && repeatsAcceptedLookup(call.name, callArgs, row.signature))
+              : undefined;
             messages.push({
               role: 'tool',
-              content: lookup.hold === 'limit' ? DATA_LOOKUP_LIMIT_MESSAGE : DATA_LOOKUP_HOLD_MESSAGE,
+              content: accepted ? recordedRowNote(accepted) : lookup.hold ? DATA_LOOKUP_LIMIT_MESSAGE : DATA_LOOKUP_HOLD_MESSAGE,
               toolCallId: call.id,
               toolName: call.name,
             });

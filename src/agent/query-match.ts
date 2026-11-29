@@ -33,12 +33,26 @@ function tokens(text: string): string[] {
   return normalizeCaption(text).split(' ').filter(Boolean);
 }
 
-/** The two texts are the same phrase. A shared word, or a phrase with extra words, is not. */
-function samePhrase(a: string, b: string): boolean {
-  const left = tokens(a);
-  const right = tokens(b);
-  if (!left.length || left.length !== right.length) return false;
-  return left.every((word, i) => sameWord(word, right[i]));
+/** Words that name a slot, not the record. */
+const GENERIC_NAME = new Set(['name', 'number', 'account', 'date', 'comment', 'text', 'code']);
+
+/**
+ * `phrase` appears in full inside `text`, as consecutive words.
+ * One word is not a phrase.
+ */
+function containsPhrase(text: string, phrase: string): boolean {
+  const hay = tokens(text);
+  const needle = tokens(phrase);
+  if (needle.length < 2 || hay.length < needle.length) return false;
+  for (let i = 0; i <= hay.length - needle.length; i++) {
+    if (needle.every((word, offset) => sameWord(hay[i + offset], word))) return true;
+  }
+  return false;
+}
+
+/** The name appears in the text, or the text appears in the name. A shared word does not count. */
+function phraseFits(phrase: string, value: string): boolean {
+  return containsPhrase(value, phrase) || containsPhrase(phrase, value);
 }
 
 function queryRows(text: string): Record<string, unknown>[] {
@@ -128,35 +142,71 @@ function fieldValue(row: Record<string, unknown>, field: string): string | undef
   return value;
 }
 
-function parameterKey(step: string, phrase: string): string | undefined {
+function nameWords(text: string): string[] {
+  return tokens(text).filter((word) => word.length >= 4 && !GENERIC_NAME.has(word) && !SKIP_WORDS.has(word));
+}
+
+/** The names this step asks to find: a parameter, and the words written beside it. Not every word in the step. */
+function askedNames(step: string): string[] {
+  const names: string[] = [];
   for (const match of step.matchAll(/@([A-Za-z][A-Za-z0-9]*)/g)) {
-    const name = match[1];
-    const split = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
-    if (samePhrase(split, phrase)) return name;
+    const fromParameter = nameWords(match[1].replace(/([a-z0-9])([A-Z])/g, '$1 $2'));
+    if (fromParameter.length >= 2) names.push(fromParameter.join(' '));
+    const at = match.index ?? 0;
+    const clause = step.slice(0, at).split(/[.;:\n]/).pop() ?? '';
+    const beside = nameWords(clause);
+    if (beside.length >= 2) names.push(beside.join(' '));
+  }
+  return names;
+}
+
+function parameterKey(step: string, value: string): string | undefined {
+  for (const match of step.matchAll(/@([A-Za-z][A-Za-z0-9]*)/g)) {
+    const split = match[1].replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+    if (phraseFits(split, value)) return match[1];
   }
   return undefined;
 }
 
+const NAME_FIELDS = new Set(['name', 'title', 'description', 'label']);
+
 /**
  * A row the current step was looking up.
- * The query's entity is that kind of record, and the row's identifying field equals the lookup text.
- * A shared word is not a match, and neither is a longer name that only contains the lookup.
+ * The name the step asks to find, or the lookup text, appears in full in the row's identifying text,
+ * or that text appears in full in the lookup. One shared word is not a match.
  */
 export function matchingRow(step: string, toolName: string, args: Record<string, unknown>, resultText: string): RecordedRow | undefined {
   const signature = dataQuerySignature(toolName, args);
   const entity = lookupEntity(toolName, args);
   if (!signature || !stepLooksUpKind(step, entity)) return undefined;
-  let best: { field: string; phrase: string; value: string } | undefined;
+  const phrases = [
+    ...askedNames(step),
+    ...lookupPhrases(toolName, args).map((lookup) => lookup.phrase).filter((phrase) => tokens(phrase).length >= 2),
+  ];
+  if (!phrases.length) return undefined;
+  let best: { field: string; phrase: string; value: string; extra: number } | undefined;
   for (const row of queryRows(resultText)) {
+    const values: Array<{ field: string; value: string }> = [];
     for (const lookup of lookupPhrases(toolName, args)) {
       const value = fieldValue(row, lookup.field);
-      if (!value || !samePhrase(value, lookup.phrase)) continue;
-      if (best && tokens(lookup.phrase).length <= tokens(best.phrase).length) continue;
-      best = { field: lookup.field, phrase: lookup.phrase, value };
+      if (value) values.push({ field: lookup.field, value });
+    }
+    for (const field of Object.keys(row)) {
+      if (!NAME_FIELDS.has(field.toLowerCase()) || values.some((item) => item.field.toLowerCase() === field.toLowerCase())) continue;
+      const value = fieldValue(row, field);
+      if (value) values.push({ field, value });
+    }
+    for (const item of values) {
+      for (const phrase of phrases) {
+        if (!phraseFits(phrase, item.value)) continue;
+        const extra = Math.abs(tokens(item.value).length - tokens(phrase).length);
+        if (best && (extra > best.extra || (extra === best.extra && tokens(phrase).length <= tokens(best.phrase).length))) continue;
+        best = { field: item.field, phrase, value: item.value, extra };
+      }
     }
   }
   if (!best) return undefined;
-  const key = parameterKey(step, best.phrase) ?? best.field.replace(/[^A-Za-z0-9]+/g, '');
+  const key = parameterKey(step, best.value) ?? best.field.replace(/[^A-Za-z0-9]+/g, '');
   if (!key) return undefined;
   return { key, value: best.value, phrase: best.phrase, signature };
 }

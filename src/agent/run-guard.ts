@@ -46,13 +46,16 @@ export interface DataLookupState {
   seen: string[];
 }
 
-/** The same query was already run in this step. */
+/** The same browser find or snapshot was already run in this step. */
 export const DATA_LOOKUP_HOLD_MESSAGE =
   'This same query was already run. Do the step on the form already open. Do not ask it again.';
 
-/** A step has asked as many different row queries as the safety limit allows. The text does not describe that limit. */
+/**
+ * A repeated lookup accepted no row for this signature.
+ * The text does not cite a stored value, and it does not describe how many queries a step may ask.
+ */
 export const DATA_LOOKUP_LIMIT_MESSAGE =
-  'Use a value this case already has, or the form already open.';
+  'Continue the current step on the form already open. Do not repeat this lookup.';
 
 function argText(args: Record<string, unknown>, keys: string[]): string {
   for (const key of keys) {

@@ -16,11 +16,23 @@ describe('matching query row', () => {
     assert.match(recordedRowNote(row!), /Do not search again for this lookup/);
   });
 
-  it('does not record a row that only shares a word with the lookup', () => {
+  it('records a row when the name appears in full, without requiring the whole field to be equal', () => {
     const longer = JSON.stringify({ value: [{ Name: 'Open record alpha' }] });
-    const shared = "SELECT Name FROM Records WHERE Name LIKE '%open%' OR Name LIKE '%record%'";
-    assert.equal(matchingRow(step, 'd365__data_find_entities_sql', { sqlExpression: shared }, longer), undefined);
-    assert.equal(matchingRow(step, 'd365__data_find_entities_sql', { sqlExpression: sql }, longer), undefined);
+    const row = matchingRow(step, 'd365__data_find_entities_sql', { sqlExpression: sql }, longer);
+    assert.equal(row?.value, 'Open record alpha');
+    const named = "SELECT Name FROM Records WHERE Name LIKE '%Open record alpha%'";
+    const contained = JSON.stringify({ value: [{ Name: 'Open record' }] });
+    assert.equal(matchingRow(step, 'd365__data_find_entities_sql', { sqlExpression: named }, contained)?.value, 'Open record');
+  });
+
+  it('does not record a row that only shares a word, or a name with a word in between', () => {
+    const shared = JSON.stringify({ value: [{ Name: 'Record keeping' }] });
+    const fragment = "SELECT Name FROM Records WHERE Name LIKE '%record%'";
+    assert.equal(matchingRow(step, 'd365__data_find_entities_sql', { sqlExpression: fragment }, shared), undefined);
+    const asked = 'Confirm the open record alpha for @OpenRecordAlpha before continuing.';
+    const interrupted = JSON.stringify({ value: [{ Name: 'Open record line alpha' }] });
+    const whole = "SELECT Name FROM Records WHERE Name LIKE '%Open record alpha%'";
+    assert.equal(matchingRow(asked, 'd365__data_find_entities_sql', { sqlExpression: whole }, interrupted), undefined);
   });
 
   it('does not record a row from a kind the step is not looking up', () => {
