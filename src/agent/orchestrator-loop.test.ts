@@ -308,6 +308,45 @@ describe('same data query', () => {
   });
 });
 
+describe('finished step', () => {
+  it('does not snapshot or query a step that already succeeded, then continues on the next step', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const called: string[] = [];
+    const notes: string[] = [];
+    const two: TestCase = { id: 'T1', source: 'local', title: 'login', steps: [{ index: 1, action: 'Do the first' }, { index: 2, action: 'Do the next' }] };
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'report_step', arguments: { index: 1, status: 'passed' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 's', name: 'playwright__browser_snapshot', arguments: {} }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'q', name: 'd365__data_find_entities_sql', arguments: { sqlExpression: 'SELECT Name FROM Records' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'b', name: 'begin_step', arguments: { index: 2 } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 's2', name: 'playwright__browser_snapshot', arguments: {} }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'r2', name: 'report_step', arguments: { index: 2, status: 'passed' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const llm = {
+      name: 'fake',
+      async complete(req: { messages: LlmMessage[] }) {
+        const last = req.messages.at(-1);
+        if (last?.role === 'tool') notes.push(last.content);
+        return turns.shift()!;
+      },
+    };
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string) { called.push(tool); return { content: '### Page\n- ready', isError: false }; },
+    };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['d365', 'playwright'] } as never).runTestCase(two);
+    assert.equal(res.outcome, 'passed');
+    assert.match(notes[1], /Start the next step/);
+    assert.match(notes[2], /Do not snapshot or query the finished step/);
+    assert.deepEqual(called, ['browser_snapshot']);
+  });
+});
+
 describe('turn budget', () => {
   it('scales with the number of steps but never goes below AGENT_MAX_STEPS', () => {
     assert.equal(turnBudget(40, 5), 40);

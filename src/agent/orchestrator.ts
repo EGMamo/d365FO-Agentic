@@ -448,6 +448,8 @@ export class AgentOrchestrator {
     let browserFinds: DataLookupState = { step: undefined, seen: [] };
     let browserSnapshots: DataLookupState = { step: undefined, seen: [] };
     const recordedRows: Array<RecordedRow & { step: number | undefined }> = [];
+    /** A step was just reported succeeded. Snapshots and queries wait until the next step starts. */
+    let stepSucceeded = false;
     /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
     let emptyResponseNudge = false;
     const guard = new AttemptGuard(this.cfg);
@@ -524,6 +526,20 @@ export class AgentOrchestrator {
           }
           const callArgs = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments) ? call.arguments : {};
           const stepIndex = recordingStep(recording, tc, steps);
+          if (call.name === 'begin_step') {
+            const index = typeof callArgs.index === 'string' && /^\d+$/.test(callArgs.index) ? Number(callArgs.index) : callArgs.index;
+            if (typeof index === 'number' && !steps.some((s) => s.index === index && s.status === 'passed')) stepSucceeded = false;
+          }
+          if (stepSucceeded && (isBrowserSnapshot(call.name) || isDataQuery(call.name) || isBrowserFind(call.name))) {
+            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (step succeeded)`);
+            messages.push({
+              role: 'tool',
+              content: 'This step already succeeded. Start the next step. Do not snapshot or query the finished step.',
+              toolCallId: call.id,
+              toolName: call.name,
+            });
+            continue;
+          }
           const recorded = recordedRows.find((row) => row.step === stepIndex && repeatsAcceptedLookup(call.name, callArgs, row.signature));
           if (recorded) {
             if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (recorded)`);
@@ -555,6 +571,7 @@ export class AgentOrchestrator {
             continue;
           }
           if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} ${JSON.stringify(call.arguments)}`);
+          const passedBefore = new Set(steps.filter((s) => s.status === 'passed').map((s) => s.index));
           const dispatched = await this.dispatch(call, {
             tc,
             steps,
@@ -575,6 +592,7 @@ export class AgentOrchestrator {
           });
           signal?.throwIfAborted();
           if (dispatched.recorded) recordedRows.push({ step: stepIndex, ...dispatched.recorded });
+          if (steps.some((s) => s.status === 'passed' && !passedBefore.has(s.index))) stepSucceeded = true;
           if (this.cfg.AGENT_VERBOSE) this.log(`← ${dispatched.content}`);
           messages.push({
             role: 'tool',
