@@ -18,7 +18,7 @@ import { baseSystemPrompt, isLineStep, namesForm, stepActionLine, stepSearchWord
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isDataQuery, nextBrowserFinds, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -443,6 +443,7 @@ export class AgentOrchestrator {
     let repeats = 0;
     let dataLookups: DataLookupState = { step: undefined, seen: [] };
     let browserFinds: DataLookupState = { step: undefined, seen: [] };
+    let browserSnapshots: DataLookupState = { step: undefined, seen: [] };
     /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
     let emptyResponseNudge = false;
     const guard = new AttemptGuard(this.cfg);
@@ -510,8 +511,8 @@ export class AgentOrchestrator {
           const callKey = `${call.name}:${JSON.stringify(call.arguments)}`;
           repeats = callKey === lastCallKey ? repeats + 1 : 1;
           lastCallKey = callKey;
-          // A repeated data query or browser find is held and pointed at the open form. It does not end the case.
-          if (maxRepeats > 0 && repeats > maxRepeats && !isDataQuery(call.name) && !isBrowserFind(call.name)) {
+          // A repeated data query, browser find, or browser snapshot is held and pointed at the open form. It does not end the case.
+          if (maxRepeats > 0 && repeats > maxRepeats && !isDataQuery(call.name) && !isBrowserFind(call.name) && !isBrowserSnapshot(call.name)) {
             outcome = 'blocked';
             overallError = `Agent stopped: ${call.name} was called ${repeats} times in a row with identical arguments (limit ${maxRepeats}, AGENT_MAX_REPEATED_CALLS). The run is not making progress.`;
             stopped = true;
@@ -523,8 +524,10 @@ export class AgentOrchestrator {
           dataLookups = lookup.state;
           const find = lookup.hold ? { state: browserFinds, hold: false as const } : nextBrowserFinds(browserFinds, call.name, callArgs, stepIndex);
           browserFinds = find.state;
-          if (lookup.hold || find.hold) {
-            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${lookup.hold || find.hold})`);
+          const shot = lookup.hold || find.hold ? { state: browserSnapshots, hold: false as const } : nextBrowserSnapshots(browserSnapshots, call.name, callArgs, stepIndex);
+          browserSnapshots = shot.state;
+          if (lookup.hold || find.hold || shot.hold) {
+            if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${lookup.hold || find.hold || shot.hold})`);
             messages.push({
               role: 'tool',
               content: lookup.hold === 'limit' ? DATA_LOOKUP_LIMIT_MESSAGE : DATA_LOOKUP_HOLD_MESSAGE,
