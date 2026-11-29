@@ -7,7 +7,7 @@ import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets, trustedRunCodeTool } from '../d365fo/login.js';
@@ -15,7 +15,7 @@ import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, normalizeCap
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, repeatsAcceptedLookup, type RecordedRow } from './query-match.js';
-import { baseSystemPrompt, isLineStep, namesForm, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
@@ -793,7 +793,7 @@ export class AgentOrchestrator {
       fill: FillState;
       signal?: AbortSignal;
     },
-    opts: { noHint?: boolean } = {},
+    opts: { noHint?: boolean; noDismiss?: boolean } = {},
   ): Promise<DispatchResult> {
     ctx.signal?.throwIfAborted();
     const args: Record<string, unknown> =
@@ -1010,6 +1010,11 @@ export class AgentOrchestrator {
       if (fno && !res.isError) {
         this.learnFromResult(toolName, args, text, ctx);
         if (loaded) this.learnFromResult('browser_snapshot', {}, loaded, ctx);
+        const closed = opts.noDismiss ? undefined : await this.dismissMismatchedDialog(loaded || text, ctx);
+        if (closed) {
+          const after = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(closed.snapshot) : closed.snapshot;
+          content += `\n\n${redactSecrets(this.cfg, `${closed.note}\n${after}`)}`;
+        }
         const hint = opts.noHint ? undefined : this.takeHint(ctx);
         if (hint) content += `\n\n${redactSecrets(this.cfg, hint)}`;
       }
@@ -1348,9 +1353,12 @@ export class AgentOrchestrator {
       if (!snap.isError) {
         const raw = responseText(snap.content);
         this.learnFromResult('browser_snapshot', {}, raw, ctx);
-        const text = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(raw) : raw;
+        const closed = await this.dismissMismatchedDialog(raw, ctx);
+        const seen = closed?.snapshot ?? raw;
+        const body = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(seen) : seen;
+        const preface = closed ? `${closed.note}\n` : '';
         const hint = this.takeHint(ctx);
-        return { content: redactSecrets(this.cfg, `${this.openedPageNote(label, mi!, company, page || raw || label, raw, ctx)}\n${text}${hint ? `\n\n${hint}` : ''}`) };
+        return { content: redactSecrets(this.cfg, `${this.openedPageNote(label, mi!, company, page || raw || label, seen, ctx)}\n${preface}${body}${hint ? `\n\n${hint}` : ''}`) };
       }
     } catch {
       ctx.signal?.throwIfAborted();
@@ -1431,6 +1439,41 @@ export class AgentOrchestrator {
     const value = this.clean(found.value, LIMITS.dataValue);
     if (key && value && !(key in ctx.data) && Object.keys(ctx.data).length < MAX_DATA_KEYS) ctx.data[key] = value;
     return { content: `${content}\n\n${recordedRowNote({ ...found, key, value })}`, recorded: { ...found, key, value } };
+  }
+
+  /**
+   * Closes an open dialog whose title does not contain the words of the current step, then looks again.
+   * A dialog that does contain those words stays open. One attempt; a dialog that remains is left for the step.
+   */
+  private async dismissMismatchedDialog(
+    snapshot: string,
+    ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+  ): Promise<{ note: string; snapshot: string } | undefined> {
+    const dialog = openDialog(snapshot);
+    if (!dialog) return undefined;
+    const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
+    const words = stepSearchWords(active?.action ?? '', '');
+    if (dialogTitleHasStepWords(dialog.title, words)) return undefined;
+    const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
+    try {
+      if (dialog.closeRef) {
+        const schema = this.toolCache.get('playwright')?.find((t) => t.name === 'browser_click')?.inputSchema;
+        const props = ((schema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {});
+        const refKey = 'target' in props || !('ref' in props) ? 'target' : 'ref';
+        const args: Record<string, unknown> = { [refKey]: dialog.closeRef };
+        if (!schema || 'element' in props) args.element = 'Close';
+        await this.callMcp('playwright', 'browser_click', args, timeout, ctx.signal);
+      } else {
+        await this.callMcp('playwright', 'browser_press_key', { key: 'Escape' }, timeout, ctx.signal);
+      }
+      return {
+        note: 'Closed the open dialog. Its title does not contain the words of this step. Keep looking.',
+        snapshot: await this.snapshotText(ctx, timeout),
+      };
+    } catch {
+      ctx.signal?.throwIfAborted();
+      return undefined;
+    }
   }
 
   /** The current page snapshot, and what the page map can learn from it. */

@@ -133,6 +133,43 @@ export function navigationSearchRef(snapshot: string): string | undefined {
   return undefined;
 }
 
+export interface OpenDialog {
+  /** The dialog's accessible name, or the heading inside it when the dialog itself is unnamed. */
+  title: string;
+  /** The Close button inside the dialog, when the snapshot shows one. */
+  closeRef?: string;
+}
+
+/**
+ * The first open dialog in a snapshot. A dialog with no name takes its heading.
+ * The Close button is the one nested in that dialog, not a Close button on the page behind it.
+ */
+export function openDialog(snapshot: string): OpenDialog | undefined {
+  const yaml = /```yaml\n([\s\S]*?)```/.exec(snapshot)?.[1] ?? snapshot;
+  const lines = yaml.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const start = /^(\s*)- (?:alert)?dialog(?: "([^"]*)")?(?: \[ref=([^\]]+)\])?/i.exec(lines[i]);
+    if (!start) continue;
+    const indent = start[1].length;
+    let title = start[2]?.trim() ?? '';
+    let closeRef: string | undefined;
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = lines[j];
+      if (line.trim() === '') continue;
+      const pad = line.match(/^ */)?.[0].length ?? 0;
+      if (pad <= indent) break;
+      if (!title) {
+        const heading = /^\s*- heading "([^"]+)"/i.exec(line);
+        if (heading) title = heading[1].trim();
+      }
+      const button = /^\s*- button "([^"]+)"[^\n]*\[ref=([^\]]+)\]/i.exec(line);
+      if (button && /^close$/i.test(button[1].trim())) closeRef = button[2];
+    }
+    return { title, ...(closeRef ? { closeRef } : {}) };
+  }
+  return undefined;
+}
+
 /** A snapshot ref such as `e12` or `f1e3` (as opposed to a selector or locator). */
 export function isSnapshotRef(target: string): boolean {
   return /^(f\d+)?e\d+$/.test(target.trim());

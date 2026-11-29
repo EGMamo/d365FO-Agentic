@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, MODEL_TOOL_RESULT_LIMIT, navigationSearchRef, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
+import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, MODEL_TOOL_RESULT_LIMIT, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
 
 // Shapes copied from @playwright/mcp 0.0.83 responses (run against a page with data-dyn-controlname attributes).
 const CLICK = [
@@ -142,5 +142,23 @@ describe('Playwright MCP response parsing', () => {
     ].join('\n');
     assert.equal(navigationSearchRef(snap), 'e2');
     assert.equal(navigationSearchRef('- main:\n  - textbox "Name" [ref=e4]'), undefined);
+  });
+
+  it('reads the open dialog title and the Close button inside it', () => {
+    const named = [
+      '- main [ref=e1]:',
+      '  - button "Close" [ref=e2]',
+      '- dialog "Other title" [ref=e3]:',
+      '  - button "Close" [ref=e4]',
+    ].join('\n');
+    assert.deepEqual(openDialog(named), { title: 'Other title', closeRef: 'e4' });
+    const heading = [
+      '```yaml',
+      '- dialog [ref=e1]:',
+      '  - heading "Words on the dialog" [level=1] [ref=e2]',
+      '```',
+    ].join('\n');
+    assert.deepEqual(openDialog(heading), { title: 'Words on the dialog' });
+    assert.equal(openDialog('- main [ref=e1]'), undefined);
   });
 });
