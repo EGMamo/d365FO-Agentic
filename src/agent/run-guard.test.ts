@@ -45,17 +45,22 @@ describe('AttemptGuard', () => {
     assert.equal(g.checkBudgets()?.reason, 'timeout');
   });
 
-  it('refuses further data lookups until the step is reported', () => {
+  it('refuses repeated row queries, not metadata, and a browser action starts the count again', () => {
     let n = 0;
-    for (const name of ['d365_odata_query', 'd365__data_find_entities', 'd365_odata_query']) {
+    for (const name of ['d365__data_find_entity_type', 'd365__data_get_entity_metadata']) {
+      const step = nextDataLookups(n, name);
+      assert.equal(step.count, 0);
+      assert.equal(step.hold, false);
+    }
+    for (const name of ['d365_odata_query', 'd365__data_find_entities_sql', 'd365_odata_query']) {
       const step = nextDataLookups(n, name);
       n = step.count;
       assert.equal(step.hold, false);
     }
-    const held = nextDataLookups(n, 'd365__data_find_entity_type');
+    const held = nextDataLookups(n, 'd365_odata_query');
     assert.equal(held.hold, true);
-    assert.equal(nextDataLookups(held.count, 'playwright__browser_snapshot').count, held.count);
-    assert.equal(nextDataLookups(held.count, 'report_step').count, 0);
+    assert.equal(nextDataLookups(held.count, 'playwright__browser_snapshot').count, 0);
+    assert.equal(nextDataLookups(2, 'd365_open_menu_item').count, 0);
   });
 
   it('stops on the token budget, and a limit of 0 disables it', () => {

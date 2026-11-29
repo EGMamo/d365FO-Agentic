@@ -215,6 +215,8 @@ export async function runCases(
         results.push({
           testCaseId: tc.id,
           title: tc.title,
+          ...(tc.rev !== undefined ? { rev: tc.rev } : {}),
+          ...(tc.testPointId !== undefined ? { testPointId: tc.testPointId } : {}),
           iteration,
           outcome: 'blocked',
           runState: 'blocked',

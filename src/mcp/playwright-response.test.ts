@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, pageInfo, ranLocators, responseText, slimSnapshot } from './playwright-response.js';
+import { capToolContent, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, menuItemOf, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult } from './playwright-response.js';
 
 // Shapes copied from @playwright/mcp 0.0.83 responses (run against a page with data-dyn-controlname attributes).
 const CLICK = [
@@ -65,5 +65,19 @@ describe('Playwright MCP response parsing', () => {
     const cut = capToolContent('x'.repeat(20), 10);
     assert.equal(cut.startsWith('x'.repeat(10)), true);
     assert.match(cut, /truncated 10 characters/);
+  });
+
+  it('drops the navigation bar from a find result and keeps the form button', () => {
+    const tree = [
+      '- banner "Navigation bar" [ref=e1]:',
+      '  - link "Office 365" [ref=e2]',
+      '  - button "Copilot" [ref=e3]',
+      '- generic [ref=e4]:',
+      '- main [ref=e5]:',
+      '  - button "New" [ref=e6]',
+    ].join('\n');
+    const slim = slimToolResult(tree);
+    assert.doesNotMatch(slim, /Navigation bar|Office 365|Copilot|generic \[ref=e4\]/);
+    assert.match(slim, /button "New" \[ref=e6\]/);
   });
 });

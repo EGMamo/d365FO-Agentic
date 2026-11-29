@@ -109,10 +109,42 @@ export function isMissingTarget(text: string): boolean {
 /** How much of one tool result is sent back to the model. The rest of a snapshot is chrome the next action does not need. */
 const TOOL_RESULT_LIMIT = 5000;
 
+const EMPTY_WRAPPER = /^\s*- (?:generic|group|none|presentation)(?: \[ref=[\w]+\])?:\s*$/;
+const CHROME_LINE = /^\s*- (?:banner|navigation)\b|^\s*- (?:button "Copilot"|link "Office 365"|img "Image )/;
+
+/** Drops the navigation chrome and unnamed wrappers from a snapshot or a find result, keeping the form. */
+export function slimTree(text: string): string {
+  const out: string[] = [];
+  let skipAt = -1;
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') {
+      if (skipAt < 0) out.push(line);
+      continue;
+    }
+    const indent = line.match(/^ */)?.[0].length ?? 0;
+    if (skipAt >= 0) {
+      if (indent > skipAt) continue;
+      skipAt = -1;
+    }
+    if (CHROME_LINE.test(line)) {
+      skipAt = indent;
+      continue;
+    }
+    if (EMPTY_WRAPPER.test(line)) continue;
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
 /** Keeps the start of a tool result and says how much was cut, so a large snapshot is not resent in full on later turns. */
 export function capToolContent(text: string, limit = TOOL_RESULT_LIMIT): string {
   if (text.length <= limit) return text;
   return `${text.slice(0, limit)}\n…[truncated ${text.length - limit} characters]`;
+}
+
+/** Shrinks a tool result, then caps it, so a later turn does not resend the navigation bar. */
+export function slimToolResult(text: string, limit = TOOL_RESULT_LIMIT): string {
+  return capToolContent(slimTree(text), limit);
 }
 
 export function slimSnapshot(text: string): string {

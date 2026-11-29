@@ -7,7 +7,7 @@ import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { capToolContent, isFnoLoading, isMissingTarget, isSnapshotRef, pageInfo, ranLocators, responseText, slimSnapshot, withoutSnapshot } from '../mcp/playwright-response.js';
+import { isFnoLoading, isMissingTarget, isSnapshotRef, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets, trustedRunCodeTool } from '../d365fo/login.js';
@@ -283,6 +283,8 @@ export class AgentOrchestrator {
     const category = classifyFailure(result);
     return {
       ...result, testCaseId: tc.id, title: tc.title,
+      ...(tc.rev !== undefined ? { rev: tc.rev } : {}),
+      ...(tc.testPointId !== undefined ? { testPointId: tc.testPointId } : {}),
       ...(category ? { failureCategory: category } : {}),
       ...(result.policyBlocks.length ? {} : { policyBlocks: undefined }),
       ...(result.timeouts.length ? {} : { timeouts: undefined }),
@@ -540,7 +542,7 @@ export class AgentOrchestrator {
           if (this.cfg.AGENT_VERBOSE) this.log(`← ${dispatched.content}`);
           messages.push({
             role: 'tool',
-            content: capToolContent(dispatched.content),
+            content: slimToolResult(dispatched.content),
             toolCallId: call.id,
             toolName: call.name,
           });
@@ -1255,14 +1257,14 @@ export class AgentOrchestrator {
         this.learnFromResult('browser_snapshot', {}, raw, ctx);
         const text = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(raw) : raw;
         const hint = this.takeHint(ctx);
-        return { content: redactSecrets(this.cfg, `Opened ${label} (${mi}) in ${company}.\n${text}${hint ? `\n\n${hint}` : ''}`) };
+        return { content: redactSecrets(this.cfg, `Opened ${label} (${mi}) in ${company}. The title may say Supplier where the test says Vendor; this is the right page. Create a record with the toolbar New button (SystemDefinedNewButton). Do not search for the page again.\n${text}${hint ? `\n\n${hint}` : ''}`) };
       }
     } catch {
       ctx.signal?.throwIfAborted();
       // The navigation result below still carries a snapshot; the model can wait and snapshot itself.
     }
     const hint = this.takeHint(ctx);
-    return { ...nav, content: `Opened ${label} (${mi}) in ${company}; the page may still be loading.\n${nav.content}${hint ? `\n\n${hint}` : ''}` };
+    return { ...nav, content: `Opened ${label} (${mi}) in ${company}; the page may still be loading. The title may say Supplier where the test says Vendor; this is the right page. Create a record with the toolbar New button (SystemDefinedNewButton). Do not search for the page again.\n${nav.content}${hint ? `\n\n${hint}` : ''}` };
   }
 
   /**

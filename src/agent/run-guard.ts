@@ -10,26 +10,28 @@ export const DEFAULT_TEST_TIMEOUT_MS = 4 * 60_000;
 /** New tokens only: input minus cache reads, plus output. A resent prompt is not counted again. */
 export const DEFAULT_MAX_TOKENS_PER_TEST = 200_000;
 export const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
-/** Data lookups in a row before further queries are refused, so the case does the step instead. */
+/** Data queries in a row before further queries are refused. Finding an entity type or reading its fields does not count. */
 export const DATA_LOOKUP_LIMIT = 3;
 
-const DATA_TOOL = /^(?:d365__data_|d365_odata_query$)/;
+/** Queries that return rows. Metadata lookups are how a query is formed, so they are not counted. */
+const DATA_QUERY = /^(?:d365_odata_query|d365__data_find_entities(?:_sql)?)$/;
+const RESET_LOOKUP = /^(?:playwright__|browser_|d365_open_menu_item$|report_step$|report_steps$|finish_test$)/;
 
 /**
- * Counts data lookups in a row. After the limit, the next lookup is refused until the step is reported.
- * A browser action does not reset the count; reporting the step does.
+ * Counts row queries in a row. After the limit, the next query is refused.
+ * Opening a page or reporting the step starts the count again, so a later step can look something up.
  */
 export function nextDataLookups(count: number, toolName: string, limit = DATA_LOOKUP_LIMIT): { count: number; hold: boolean } {
-  if (DATA_TOOL.test(toolName)) {
+  if (RESET_LOOKUP.test(toolName)) return { count: 0, hold: false };
+  if (DATA_QUERY.test(toolName)) {
     const next = count + 1;
     return { count: next, hold: next > limit };
   }
-  if (toolName === 'report_step' || toolName === 'report_steps' || toolName === 'finish_test') return { count: 0, hold: false };
   return { count, hold: false };
 }
 
 export const DATA_LOOKUP_HOLD_MESSAGE =
-  'Not run. You already looked this up. A record you found is not missing data: report the current step with what you found, then do the next step in the browser with d365_open_menu_item. Do not query again until that step is reported.';
+  'Not run. Use a value you already retrieved, or continue this step on the open form. Do not report the step blocked only because this query was not run.';
 export const DEFAULT_MAX_UNREACHABLE_TARGETS = 3;
 
 export type StopReason = 'unreachable' | 'auth' | 'timeout' | 'budget' | 'errors';

@@ -134,6 +134,7 @@ export function testCaseUserPrompt(
         ]
       : []),
     'Do the step as soon as you have the values it needs. Do not open setup, configuration, or workflow pages to re-check a value you already have. If the same page or the same search is empty twice, report the step and move on.',
+    'A page titled Supplier requests or Supplier payment journal is the vendor page you opened. Create the record with the toolbar New button (SystemDefinedNewButton). Do not search for Vendor, and do not type New into Search for an action. A query that was not run is not missing data: use a value you already have, or the form in front of you.',
     'Begin executing the case. Call `report_step` after each step. When done, call `finish_test`.',
   ]
     .filter(Boolean)
