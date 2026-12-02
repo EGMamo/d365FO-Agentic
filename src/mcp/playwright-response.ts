@@ -306,6 +306,8 @@ function keepFormSurface(text: string, limit: number): string {
         continue;
       }
     }
+    // The lines are regrouped below, so a code fence would no longer enclose the tree: leave fences out.
+    if (/^```/.test(trimmed)) continue;
     if (!isKeptLine(line)) continue;
     if (ACTION_ROLE.test(trimmed)) {
       if (actions.length < 8) actions.push(line);

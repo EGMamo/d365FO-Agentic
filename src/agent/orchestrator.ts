@@ -1580,14 +1580,15 @@ export class AgentOrchestrator {
     };
     let snap = text;
     let acted = false;
-    for (let round = 0; round < 4 && onSignInPage(pageInfo(snap)?.url) && !detectAuthProblem(snap); round++) {
+    // Three steps (username, password, stay signed in), and a page that is still loading shows no field yet.
+    for (let round = 0, idle = 0; round < 8 && idle < 3 && onSignInPage(pageInfo(snap)?.url) && !detectAuthProblem(snap); round++) {
       const done =
         (await attempt(credentialEntryCode('password', password, true))) ||
         (await attempt(credentialEntryCode('username', username, true))) ||
         (await attempt(staySignedInCode()));
-      if (!done) break;
-      acted = true;
-      await this.callMcp('playwright', 'browser_wait_for', { time: 3 }, timeout, ctx.signal);
+      if (done) acted = true;
+      else idle += 1;
+      await this.callMcp('playwright', 'browser_wait_for', { time: done ? 3 : 2 }, timeout, ctx.signal);
       snap = await this.snapshotText(ctx, timeout);
     }
     if (!acted) return undefined;
