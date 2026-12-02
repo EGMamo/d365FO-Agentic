@@ -78,6 +78,17 @@ export function dialogTitleHasStepWords(title: string, stepWords: string): boole
   return words.every((word) => tokens.some((token) => same(word, token)));
 }
 
+/**
+ * Whether the step names the dialog: every word of its title is in the step's action or expected result. The
+ * Create purchase order dialog that a step's New opens is named in what the step expects, not in its first words.
+ */
+export function stepNamesDialog(title: string, stepText: string): boolean {
+  const words = normalizeCaption(title).split(' ').filter((word) => word.length > 2);
+  if (words.length === 0) return false;
+  const tokens = new Set(normalizeCaption(stepText).split(' ').filter(Boolean));
+  return words.every((word) => tokens.has(word) || [...tokens].some((token) => token.length >= 4 && word.length >= 4 && (token.startsWith(word) || word.startsWith(token))));
+}
+
 /** The four rules, stated once, for every case. */
 export function caseActionRules(): string {
   return [

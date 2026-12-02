@@ -15,7 +15,7 @@ import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, navigationOp
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, repeatsAcceptedLookup, type RecordedRow } from './query-match.js';
-import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
@@ -1534,6 +1534,7 @@ export class AgentOrchestrator {
     const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
     const words = stepSearchWords(active?.action ?? '', '');
     if (dialogTitleHasStepWords(dialog.title, words)) return undefined;
+    if (active && stepNamesDialog(dialog.title, `${active.action} ${active.expected ?? ''}`)) return undefined;
     const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
     try {
       if (dialog.closeRef) {

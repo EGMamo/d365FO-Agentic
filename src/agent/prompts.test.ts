@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AppConfig } from '../config/index.js';
 import type { TestCase } from '../testing/types.js';
-import { baseSystemPrompt, caseActionRules, dialogTitleHasStepWords, isLineStep, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, caseActionRules, dialogTitleHasStepWords, isLineStep, stepActionLine, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 
 const cfg = {
   D365_BASE_URL: 'https://x.example', D365_COMPANY: 'USMF', AGENT_JUDGE_UNSET: true, AGENT_IGNORE_USER_ROLE: true,
@@ -55,5 +55,16 @@ describe('case action rules', () => {
     assert.match(prompt, /Open the form this step names: Go to the page named in this step/);
     assert.doesNotMatch(prompt, /Supplier requests|SystemDefinedNewButton|earlier cases of this run|Work items assigned to me/);
     assert.match(prompt, /on the document already open/);
+  });
+});
+
+describe('stepNamesDialog', () => {
+  it('keeps a dialog the step opens or works in, named in its action or expected result', () => {
+    const step2 = 'On the All purchase orders page, on the Action Pane select the Purchase order tab, then select New. The Create purchase order dialog opens.';
+    const step3 = 'In the Create purchase order dialog, enter 1001 in the Vendor account field, select USD in the Currency field, then select OK.';
+    assert.equal(stepNamesDialog('Create purchase order', step2), true);
+    assert.equal(stepNamesDialog('Create purchase order', step3), true);
+    assert.equal(stepNamesDialog('Delete record', step3), false);
+    assert.equal(stepNamesDialog('', step3), false);
   });
 });
