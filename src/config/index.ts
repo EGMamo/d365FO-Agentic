@@ -135,9 +135,11 @@ const envSchema = z.object({
   AGENT_MAX_REPEATED_CALLS: z.coerce.number().int().min(0).default(3),
   // Run limits per attempt (0 disables a limit): wall-clock time, tokens, failing tool calls in a row,
   // and how many different pages may be missing before the test is stopped.
-  AGENT_TEST_TIMEOUT_MS: z.coerce.number().int().min(0).default(240000),
+  // Unset: four minutes, or 45 seconds a step for a longer case. Set: exactly this (0 = off).
+  AGENT_TEST_TIMEOUT_MS: z.coerce.number().int().min(0).optional(),
   // New tokens per case: input minus cache reads, plus output. A resent prompt is not counted again.
-  AGENT_MAX_TOKENS_PER_TEST: z.coerce.number().int().min(0).default(200000),
+  // Unset: 200,000 new tokens, or 30,000 a step for a longer case. Set: exactly this (0 = off).
+  AGENT_MAX_TOKENS_PER_TEST: z.coerce.number().int().min(0).optional(),
   AGENT_MAX_CONSECUTIVE_ERRORS: z.coerce.number().int().min(0).default(5),
   AGENT_MAX_UNREACHABLE_TARGETS: z.coerce.number().int().min(0).default(3),
   // Stop at once when sign-in needs MFA or the credentials are refused (retrying can lock the account).

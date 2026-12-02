@@ -3,7 +3,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { AgentOrchestrator, MAX_REFUSALS_IN_A_ROW, timeBudget, turnBudget } from './orchestrator.js';
+import { AgentOrchestrator, MAX_REFUSALS_IN_A_ROW, timeBudget, tokenBudget, turnBudget } from './orchestrator.js';
 import { SCREENSHOT_NOTE, forgetLast, isObservation, malformedQuery, nextDataLookups } from './run-guard.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse, LlmMessage } from '../llm/types.js';
@@ -74,8 +74,8 @@ describe('repeated tool call guard', () => {
     assert.equal((await build(dir, {}, mk, called).runTestCase(tc)).outcome, 'passed');
 
     n = 0; called.length = 0;
-    await build(dir, { AGENT_MAX_REPEATED_CALLS: 0, AGENT_MAX_STEPS: 10 }, () => nav(String(n++)), called).runTestCase(tc);
-    assert.equal(called.length, 10);
+    await build(dir, { AGENT_MAX_REPEATED_CALLS: 0, AGENT_MAX_STEPS: 12 }, () => nav(String(n++)), called).runTestCase(tc);
+    assert.equal(called.length, 12);
   });
 });
 
@@ -517,10 +517,14 @@ describe('observations after the form is open', () => {
 
 describe('turn budget', () => {
   it('scales with the number of steps but never goes below AGENT_MAX_STEPS', () => {
-    assert.equal(turnBudget(40, 5), 40);
-    assert.equal(turnBudget(40, 20), 160);
-    assert.equal(timeBudget(240_000, 3), 240_000);
-    assert.equal(timeBudget(240_000, 9), 405_000);
+    assert.equal(turnBudget(40, 4), 40);
+    assert.equal(turnBudget(40, 20), 200);
+    assert.equal(tokenBudget(undefined, 3), 200_000);
+    assert.equal(tokenBudget(undefined, 9), 270_000);
+    assert.equal(tokenBudget(1000, 9), 1000);
+    assert.equal(timeBudget(undefined, 3), 240_000);
+    assert.equal(timeBudget(undefined, 9), 405_000);
+    assert.equal(timeBudget(240_000, 9), 240_000);
     assert.equal(timeBudget(0, 9), 0);
   });
 
@@ -530,8 +534,8 @@ describe('turn budget', () => {
     let n = 0;
     const res = await build(dir, { AGENT_MAX_REPEATED_CALLS: 0, AGENT_MAX_STEPS: 3 }, () => nav(String(n++)), called).runTestCase(tc);
     assert.equal(res.outcome, 'blocked');
-    assert.equal(called.length, 8);
-    assert.match(res.errorMessage ?? '', /used all 8 model turns \(AGENT_MAX_STEPS\).*step 1 was not reported/);
+    assert.equal(called.length, 10);
+    assert.match(res.errorMessage ?? '', /used all 10 model turns \(AGENT_MAX_STEPS\).*step 1 was not reported/);
     assert.equal(res.failureCategory, 'budget');
   });
 });
