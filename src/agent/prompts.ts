@@ -95,7 +95,7 @@ export function caseActionRules(): string {
     'On every case:',
     '- Open the form the step names. Use the caption or menu the step wrote. A different title is not proof you are on the right form.',
     '- Add a line on the open record. When the step adds a line, use the lines grid of the record already open. Do not click the header New button.',
-    '- Carry forward only an entity that same case created. A value from another case is not filled in and is not looked up.',
+    '- When a step needs a value from another case (a number "assigned in" an earlier case), use the value that case recorded in this run when it is listed with the steps. When none is listed, choose a suitable existing record in F&O yourself that fits what the steps name, say in observed which one and why, and record it with record_value. Do not block a step only because another case did not run.',
     '- Do not repeat the same data query, the same browser find, or the same browser snapshot. Asked again, it is not run. A query for a different entity still runs. Do the step on the form already open. When a data query returns a row of the kind this step is looking up, and the name this step asks to find appears in full in that row\'s identifying text, or that text appears in full in the lookup, that value is recorded. One shared word is not a match. The whole field does not have to be equal when the phrase is contained. Recording it answers only that lookup. A repeated lookup cites a recorded value only when that value was accepted for the same lookup. If nothing was accepted, continue the current step on the form already open and do not repeat that lookup. A query with a different signature still runs. A refused or held query is not missing data. When the form for the current step is already open, the next action is on that form and the step stays in progress. Do not end the step because another lookup of the same signature was refused. When a step\'s action has succeeded, start the next step. Do not snapshot or query the finished step.',
   ].join('\n');
 }
@@ -183,6 +183,13 @@ export function testCaseUserPrompt(
     'Steps:',
     ...tc.steps.map((s) => `${s.index}. ${s.action}${s.expected ? ` — Expected: ${s.expected}` : ''}`),
     '',
+    ...(tc.priorValues?.length
+      ? [
+          'Values recorded by earlier cases of this run (use them where a step names that case):',
+          ...tc.priorValues.map((v) => `- ${v.from}: ${v.name} = ${v.value}`),
+          '',
+        ]
+      : []),
     ...(tc.parameters
       ? [
           `Parameter values from Azure DevOps are already filled into the steps (data row ${tc.parameters.row} of ${tc.parameters.rows || 1}).${tc.parameters.unresolved.length ? ` These have no value: ${tc.parameters.unresolved.map((n) => `@${n}`).join(', ')}.` : ''}`,

@@ -6,6 +6,7 @@ import { activeSessionFile } from '../d365fo/session.js';
 import { assertSafeEnvironment } from '../d365fo/environment.js';
 import { buildDefaultManager } from '../mcp/registry.js';
 import { AgentOrchestrator } from '../agent/orchestrator.js';
+import { priorValuesFor } from './carry.js';
 import { loadLocalTestCases } from '../testing/loader.js';
 import { writeReports } from '../reporting/reporters.js';
 import type { TestCase, TestResult } from '../testing/types.js';
@@ -165,7 +166,8 @@ export async function runCases(
   options: { allIterations?: boolean } = {},
 ): Promise<{ results: TestResult[]; aborted?: string }> {
   const results: TestResult[] = [];
-  // Each case keeps the values it created. Nothing recorded in one case is copied into the next, and one row never enters another.
+  // A case that names an earlier case of this run ("the purchase order assigned in TC-S2P-083") is shown the values that case
+  // recorded, when it passed. Nothing is substituted into the steps, and one data row never enters another.
   const total = cases.reduce((n, tc) => n + (options.allIterations ? iterationCount(tc) : 1), 0);
   log(`Running ${cases.length} test case(s), ${total} iteration(s).`);
   for (const [i, original] of cases.entries()) {
@@ -183,7 +185,9 @@ export async function runCases(
         logTriage(results, log);
         return { results, aborted: reason };
       }
-      const tc = testCaseForIteration(original, row);
+      const base = testCaseForIteration(original, row);
+      const prior = priorValuesFor(base, results);
+      const tc = prior.length ? { ...base, priorValues: prior } : base;
       const iteration = { row: row + 1, count: iterationCount(original) };
       log(`\n▶ Running [${tc.id}] ${tc.title}${iteration.count > 1 ? ` (row ${iteration.row}/${iteration.count})` : ''}`);
       try {

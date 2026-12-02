@@ -16,7 +16,8 @@ describe('case action rules', () => {
     const rules = caseActionRules();
     assert.match(rules, /Open the form the step names/);
     assert.match(rules, /Add a line on the open record/);
-    assert.match(rules, /same case created/);
+    assert.match(rules, /value from another case/);
+    assert.match(rules, /choose a suitable existing record/);
     assert.match(rules, /same data query/);
     assert.match(rules, /form already open/);
     assert.match(rules, /not missing data/);

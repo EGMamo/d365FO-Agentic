@@ -38,3 +38,28 @@ export function applyCarriedValues(tc: TestCase, carried: CarriedValues): { tc: 
   void carried;
   return { tc, used: [] };
 }
+
+/** Test case codes a case's steps or preconditions name, such as TC-S2P-083. */
+export function referencedCases(tc: Pick<TestCase, 'steps' | 'preconditions'>): string[] {
+  const text = [tc.preconditions ?? '', ...tc.steps.map((s) => `${s.action} ${s.expected ?? ''}`)].join(' ');
+  return [...new Set([...text.matchAll(/\bTC-[A-Z0-9]+(?:-[A-Z0-9]+)*\b/gi)].map((m) => m[0].toUpperCase()))];
+}
+
+/**
+ * The values each case this one names recorded in this run, when that case passed. A case is matched by its id or by
+ * the code its title starts with. The newest passing result of a case wins.
+ */
+export function priorValuesFor(
+  tc: Pick<TestCase, 'id' | 'steps' | 'preconditions' | 'title'>,
+  results: ReadonlyArray<Pick<TestResult, 'testCaseId' | 'title' | 'outcome' | 'interrupted' | 'data'>>,
+): Array<{ from: string; name: string; value: string }> {
+  const own = (tc.title.match(/^\s*(TC-[A-Z0-9-]+?)(?:\s|$)/i)?.[1] ?? '').toUpperCase();
+  const out: Array<{ from: string; name: string; value: string }> = [];
+  for (const code of referencedCases(tc)) {
+    if (code === own || code === `TC-${tc.id}`.toUpperCase()) continue;
+    const result = [...results].reverse().find((r) => r.outcome === 'passed' && !r.interrupted &&
+      ((r.title ?? '').toUpperCase().startsWith(`${code} `) || (r.title ?? '').toUpperCase() === code || `TC-${r.testCaseId}`.toUpperCase() === code));
+    for (const [name, value] of Object.entries(result?.data ?? {})) if (value) out.push({ from: code, name: name.replace(/^@/, ''), value });
+  }
+  return out;
+}
