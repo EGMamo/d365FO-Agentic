@@ -30,6 +30,8 @@ const DEFAULT_MAX_REPEATED_CALLS = 3;
 const DEFAULT_CONTEXT_KEEP_RECENT = 3;
 /** An attempt that keeps hitting the guardrails is stopped instead of probing for a way around them. */
 const MAX_POLICY_BLOCKS = 5;
+/** Refused calls do not use a turn. A model that keeps asking for what is refused would otherwise run until the timeout. */
+export const MAX_REFUSALS_IN_A_ROW = 8;
 const STEP_STATUSES: readonly StepStatus[] = ['passed', 'failed', 'skipped', 'blocked'];
 /** Common slips from smaller models ("pass" / "fail") mapped onto the recorded status vocabulary. */
 const STEP_STATUS_ALIASES: Record<string, StepStatus> = { pass: 'passed', fail: 'failed', skip: 'skipped', block: 'blocked' };
@@ -445,6 +447,7 @@ export class AgentOrchestrator {
     let stopped = false;
     const maxRepeats = this.cfg.AGENT_MAX_REPEATED_CALLS ?? DEFAULT_MAX_REPEATED_CALLS;
     let lastCallKey: string | undefined;
+    let refusedInARow = 0;
     let repeats = 0;
     let dataLookups: DataLookupState = { step: undefined, seen: [] };
     let browserFinds: DataLookupState = { step: undefined, seen: [] };
@@ -522,6 +525,7 @@ export class AgentOrchestrator {
         const refuse = (call: LlmToolCall, signature: string, content: string): void => {
           const first = !refused.has(signature);
           refused.add(signature);
+          refusedInARow += 1;
           if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${signature})`);
           messages.push({
             role: 'tool',
@@ -616,6 +620,7 @@ export class AgentOrchestrator {
             continue;
           }
           acted = true;
+          refusedInARow = 0;
           if (isUiAction(call.name)) {
             // The page changed: reading it again is not a repeat.
             progress.observations = 0;
@@ -656,6 +661,11 @@ export class AgentOrchestrator {
           }
         }
 
+        if (!stopped && refusedInARow >= MAX_REFUSALS_IN_A_ROW) {
+          outcome = 'blocked';
+          overallError = `Agent stopped: ${refusedInARow} tool calls in a row were refused (repeated page reads or queries with no action between them). The run is not making progress.`;
+          stopped = true;
+        }
         if (!acted && response.toolCalls.length > 0 && !stopped) iter -= 1;
 
         if (response.stopReason === 'end_turn' && !stopped) {

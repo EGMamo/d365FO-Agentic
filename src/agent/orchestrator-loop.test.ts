@@ -3,7 +3,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { AgentOrchestrator, turnBudget } from './orchestrator.js';
+import { AgentOrchestrator, MAX_REFUSALS_IN_A_ROW, turnBudget } from './orchestrator.js';
 import { SCREENSHOT_NOTE, forgetLast, isObservation, malformedQuery, nextDataLookups } from './run-guard.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse, LlmMessage } from '../llm/types.js';
@@ -683,5 +683,19 @@ describe('reading the page again', () => {
     state = forgetLast(state, 'd365_odata_query', args);
     assert.equal(nextDataLookups(state, 'd365_odata_query', args, 1).hold, 'same');
     assert.equal(nextDataLookups(state, 'd365_odata_query', { ...args, select: 'PurchaseOrderNumber' }, 1).hold, false);
+  });
+});
+
+describe('refused calls in a row', () => {
+  it('end the case instead of running until the timeout', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const called: string[] = [];
+    let n = 0;
+    const snap = (): LlmCompleteResponse => ({ text: '', stopReason: 'tool_use', toolCalls: [{ id: String(n++), name: 'playwright__browser_snapshot', arguments: {} }] });
+    const res = await build(dir, { AGENT_MAX_STEPS: 100 }, snap, called).runTestCase(tc);
+    assert.equal(res.outcome, 'blocked');
+    assert.equal(called.filter((t) => t === 'browser_snapshot').length, 1);
+    assert.equal(n, MAX_REFUSALS_IN_A_ROW + 1);
+    assert.match(res.errorMessage ?? '', /in a row were refused/);
   });
 });
