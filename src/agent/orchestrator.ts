@@ -19,7 +19,7 @@ import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepA
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, forgetLast, forgetPage, malformedQuery, isBrowserScreenshot, isBrowserFind, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DEFAULT_TEST_TIMEOUT_MS, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, forgetLast, forgetPage, malformedQuery, isBrowserScreenshot, isBrowserFind, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -57,7 +57,10 @@ function companyHomeUrl(baseUrl: string, company: string): string {
   return url.toString();
 }
 /** Model turns a long case gets per test step when that is more than AGENT_MAX_STEPS: a step takes a few calls (act, snapshot, check, report). */
-const TURNS_PER_STEP = 4;
+/** A passing seven-step case took about six turns a step (open, act, check, report); leave room for one retry. */
+const TURNS_PER_STEP = 8;
+/** About what a passing case spent a step, with the same room. */
+const SECONDS_PER_STEP = 45;
 /** How often a page still on the F&O splash is checked, and the longest wait before it is reloaded once. */
 const SPLASH_POLL_MS = 1000;
 const SPLASH_RELOAD_AFTER_MS = 30000;
@@ -464,7 +467,7 @@ export class AgentOrchestrator {
     const refused = new Set<string>();
     /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
     let emptyResponseNudge = false;
-    const guard = new AttemptGuard(this.cfg);
+    const guard = new AttemptGuard({ ...this.cfg, AGENT_TEST_TIMEOUT_MS: timeBudget(this.cfg.AGENT_TEST_TIMEOUT_MS, tc.steps.length) });
     const maxTurns = turnBudget(this.cfg.AGENT_MAX_STEPS, tc.steps.length);
     let turns = 0;
     let finished = false;
@@ -1798,6 +1801,12 @@ export class AgentOrchestrator {
     }
     return paths;
   }
+}
+
+/** AGENT_TEST_TIMEOUT_MS (default four minutes), or more for a case long enough to need it. 0 stays off. */
+export function timeBudget(timeoutMs: number | undefined, stepCount: number): number {
+  const base = timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS;
+  return base > 0 ? Math.max(base, stepCount * SECONDS_PER_STEP * 1000) : base;
 }
 
 /** AGENT_MAX_STEPS, or more for a case long enough to need it. */
