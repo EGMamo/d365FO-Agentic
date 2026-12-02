@@ -724,3 +724,37 @@ describe('finding a US caption in a UK environment', () => {
     assert.match(sent.join('\n'), /This environment says "Supplier account"[\s\S]*ref=e7/);
   });
 });
+
+describe('a ref F&O re-rendered', () => {
+  it('does the action on the same control under its fresh ref', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const typed: string[] = [];
+    const sent: string[] = [];
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: '1', name: 'playwright__browser_snapshot', arguments: {} }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: '2', name: 'playwright__browser_type', arguments: { target: 'f4e6666', text: '1001' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, AGENT_FNO_AUTO_WAIT: false, PW_TRACE: 'off' } as AppConfig;
+    const llm = { name: 'fake', async complete(req: { messages: LlmMessage[] }) { sent.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift()!; } };
+    let snapshots = 0;
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string, args: Record<string, unknown>) {
+        if (tool === 'browser_snapshot') {
+          snapshots += 1;
+          const ref = snapshots === 1 ? 'f4e6666' : 'f6e6666';
+          return { content: `- dialog [ref=d1]:\n  - combobox "Supplier account" [active] [ref=${ref}]`, isError: false };
+        }
+        if (tool === 'browser_type') {
+          typed.push(String(args.target));
+          return args.target === 'f6e6666' ? { content: 'typed', isError: false } : { content: '### Error\nError: Ref f4e6666 not found in the current page snapshot. Try capturing new snapshot.', isError: true };
+        }
+        return { content: '', isError: false };
+      },
+    };
+    await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.deepEqual(typed, ['f4e6666', 'f6e6666']);
+    assert.match(sent.join('\n'), /did this on f6e6666, the same combobox "Supplier account"/);
+  });
+});

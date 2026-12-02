@@ -7,7 +7,7 @@ import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, refFor, refLabels, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, onSignInPage, redactSecrets, staySignedInCode, trustedRunCodeTool } from '../d365fo/login.js';
@@ -258,6 +258,8 @@ export class AgentOrchestrator {
   private pageMap?: PageMap;
   /** MCP tool lists do not change during a run; listing them once saves a round trip per attempt. */
   private toolCache = new Map<string, McpToolDescriptor[]>();
+  /** The control each snapshot ref named, so an action on a ref F&O re-rendered can find the control again. */
+  private seenRefs = new Map<string, string>();
 
   constructor(opts: RunOptions) {
     this.cfg = opts.cfg;
@@ -279,6 +281,7 @@ export class AgentOrchestrator {
   /** Cancellation stops in-flight requests and prevents dispatching any subsequent action. */
   async runTestCase(tc: TestCase, signal?: AbortSignal): Promise<TestResult> {
     const startedAt = new Date().toISOString();
+    this.seenRefs.clear();
     let result: AttemptResult;
     try {
       const preflight = tc.problems?.length || this.cfg.AGENT_PREFLIGHT === 'off' ? undefined : await this.preflight(tc, signal);
@@ -984,6 +987,19 @@ export class AgentOrchestrator {
       if (fno && isMutatingBrowserTool(toolName)) ctx.browser.changed = true;
       let res = await this.callMcp(server, toolName, args, this.toolTimeoutMs(toolName, args), ctx.signal);
       let text = responseText(res.content);
+      // F&O re-renders a dialog's controls as it settles, so a ref from the snapshot the agent just read can be gone.
+      // Find the same control (role and name) in a fresh snapshot and do the action on it once.
+      const refKey = typeof args.target === 'string' ? 'target' : typeof args.ref === 'string' ? 'ref' : undefined;
+      const staleRef = fno && refKey && isSnapshotRef(String(args[refKey])) && res.isError && /not found in the current page snapshot/i.test(text) ? String(args[refKey]) : undefined;
+      const label = staleRef ? this.seenRefs.get(staleRef) : undefined;
+      if (staleRef && label && refKey) {
+        const fresh = refFor(await this.snapshotText(ctx, this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000), label);
+        if (fresh) {
+          res = await this.callMcp(server, toolName, { ...args, [refKey]: fresh }, this.toolTimeoutMs(toolName, args), ctx.signal);
+          text = responseText(res.content);
+          if (!res.isError) text = `Ref ${staleRef} had been re-rendered; did this on ${fresh}, the same ${label}.\n${text}`;
+        }
+      }
       // A locator target is resolved at once, without waiting, so it misses controls of a form that is still
       // loading. Nothing was done in that case, so waiting for F&O and trying once more is safe.
       const locatorTarget = fno && typeof args.target === 'string' && !isSnapshotRef(args.target) ? args.target : undefined;
@@ -1016,6 +1032,7 @@ export class AgentOrchestrator {
       if (fno && RECORDABLE_BROWSER_TOOLS.has(toolName) && !res.isError && !this.cfg.AGENT_DRY_RUN && this.cfg.AGENT_RECORD_TESTS !== false) {
         appendRecording(ctx.recording, ctx.tc, ctx.steps, extractPlaywrightCode(text));
       }
+      if (fno && !res.isError) for (const [ref, refLabel] of refLabels(text)) this.seenRefs.set(ref, refLabel);
       const captured = await this.captureBinaryContent(res.content, ctx.artifactsDir);
       ctx.signal?.throwIfAborted();
       ctx.artifacts.push(...captured);
@@ -1585,7 +1602,10 @@ export class AgentOrchestrator {
   private async snapshotText(ctx: Parameters<AgentOrchestrator['dispatch']>[1], timeout: number): Promise<string> {
     const snap = await this.callMcp('playwright', 'browser_snapshot', {}, timeout, ctx.signal);
     const raw = responseText(snap.content);
-    if (!snap.isError) this.learnFromResult('browser_snapshot', {}, raw, ctx);
+    if (!snap.isError) {
+      this.learnFromResult('browser_snapshot', {}, raw, ctx);
+      for (const [ref, label] of refLabels(raw)) this.seenRefs.set(ref, label);
+    }
     return raw;
   }
 

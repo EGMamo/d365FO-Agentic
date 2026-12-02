@@ -190,6 +190,21 @@ export function isSnapshotRef(target: string): boolean {
   return /^(f\d+)?e\d+$/.test(target.trim());
 }
 
+const REF_LINE = /^\s*- ([a-z]+) "((?:[^"\\]|\\.)*)"[^\n]*?\[ref=([^\]]+)\]/gm;
+
+/** `role "name"` for each named control of a snapshot, by ref. Unnamed controls are left out: they cannot be found again. */
+export function refLabels(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of text.matchAll(REF_LINE)) if (m[2].trim()) out.set(m[3], `${m[1]} "${m[2]}"`);
+  return out;
+}
+
+/** The ref of the one control in a snapshot with this `role "name"`, or undefined when there is none or several. */
+export function refFor(text: string, label: string): string | undefined {
+  const refs = [...refLabels(text)].filter(([, l]) => l === label).map(([ref]) => ref);
+  return refs.length === 1 ? refs[0] : undefined;
+}
+
 /** The action failed because its selector/ref matched nothing (often: the form had not finished loading). */
 export function isMissingTarget(text: string): boolean {
   return /does not match any elements|not found in the current page snapshot/i.test(text);
