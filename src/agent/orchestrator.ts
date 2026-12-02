@@ -11,7 +11,7 @@ import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotR
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, onSignInPage, redactSecrets, staySignedInCode, trustedRunCodeTool } from '../d365fo/login.js';
-import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, navigationOptions, navigationSearchPhrases, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, pickNavigationOption, resolveMenuItem, type MenuItem } from '../d365fo/navigation.js';
+import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, navigationOptions, navigationSearchPhrases, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, pickNavigationOption, resolveMenuItem, ukWording, type MenuItem } from '../d365fo/navigation.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, repeatsAcceptedLookup, type RecordedRow } from './query-match.js';
@@ -994,6 +994,15 @@ export class AgentOrchestrator {
           text = responseText(res.content);
         }
         if (res.isError && ctx.page.key) this.pageMap?.failControl(ctx.page.key, locatorTarget);
+      }
+      // The step says Vendor where this environment says Supplier: look for the UK caption too, in the same call.
+      if (fno && !res.isError && toolName === 'browser_find' && typeof args.text === 'string' && /No matches found/i.test(text)) {
+        const uk = ukWording(args.text);
+        if (uk !== args.text) {
+          const again = await this.callMcp(server, toolName, { ...args, text: uk }, this.toolTimeoutMs(toolName, args), ctx.signal);
+          const found = responseText(again.content);
+          if (!again.isError && !/No matches found/i.test(found)) text = `No match for "${args.text}". This environment says "${uk}":\n${found}`;
+        }
       }
       if (fno && !res.isError) {
         const signedIn = await this.signInIfAsked(text, ctx);

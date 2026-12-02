@@ -94,10 +94,15 @@ const US_TO_UK: ReadonlyArray<[RegExp, string]> = [
   [/\binquiries\b/gi, 'enquiries'],
 ];
 
+/** The text in UK English captions, keeping the capital of each replaced word ("Vendor account" → "Supplier account"). */
+export function ukWording(text: string): string {
+  return US_TO_UK.reduce((t, [us, gb]) => t.replace(us, (found) => (/^[A-Z]/.test(found) ? gb[0].toUpperCase() + gb.slice(1) : gb)), text);
+}
+
 /** The words to type into the navigation search: as the step wrote them, then in UK English when that differs. */
 export function navigationSearchPhrases(words: string): string[] {
-  const uk = US_TO_UK.reduce((t, [us, gb]) => t.replace(us, gb), words);
-  return uk.toLowerCase() === words.toLowerCase() ? [words] : [words, uk];
+  const uk = ukWording(words);
+  return uk === words ? [words] : [words, uk];
 }
 
 export interface NavigationOption {

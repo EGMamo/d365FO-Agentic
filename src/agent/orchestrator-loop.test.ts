@@ -699,3 +699,28 @@ describe('refused calls in a row', () => {
     assert.match(res.errorMessage ?? '', /in a row were refused/);
   });
 });
+
+describe('finding a US caption in a UK environment', () => {
+  it('looks for the UK caption in the same call when the US one is not on the page', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const finds: string[] = [];
+    const sent: string[] = [];
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: '1', name: 'playwright__browser_find', arguments: { text: 'Vendor account' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, PW_TRACE: 'off' } as AppConfig;
+    const llm = { name: 'fake', async complete(req: { messages: LlmMessage[] }) { sent.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift()!; } };
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string, args: Record<string, unknown>) {
+        if (tool !== 'browser_find') return { content: '', isError: false };
+        finds.push(String(args.text));
+        return { content: args.text === 'Supplier account' ? '### Result\nFound 1 match: - combobox "Supplier account" [ref=e7]' : '### Result\nNo matches found for "Vendor account".', isError: false };
+      },
+    };
+    await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.deepEqual(finds, ['Vendor account', 'Supplier account']);
+    assert.match(sent.join('\n'), /This environment says "Supplier account"[\s\S]*ref=e7/);
+  });
+});

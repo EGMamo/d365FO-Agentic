@@ -3,7 +3,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { BUILTIN_MENU_ITEMS, captionsMatch, loadMenuItems, menuItemUrl, navigationOptions, navigationSearchPhrases, openMenuItemTool, pickNavigationOption, resolveMenuItem, type MenuItem } from './navigation.js';
+import { BUILTIN_MENU_ITEMS, captionsMatch, loadMenuItems, menuItemUrl, navigationOptions, navigationSearchPhrases, openMenuItemTool, pickNavigationOption, resolveMenuItem, ukWording, type MenuItem } from './navigation.js';
 
 const fixture: MenuItem[] = [
   { mi: 'PageOne', label: 'Open orders', path: 'Module > Orders', aliases: ['orders'] },
@@ -123,7 +123,9 @@ describe('navigation search results', () => {
   });
 
   it('searches in UK English as well when the step uses US words', () => {
-    assert.deepEqual(navigationSearchPhrases('Vendor payment journal'), ['Vendor payment journal', 'supplier payment journal']);
+    assert.deepEqual(navigationSearchPhrases('Vendor payment journal'), ['Vendor payment journal', 'Supplier payment journal']);
+    assert.equal(ukWording('Vendor account'), 'Supplier account');
+    assert.equal(ukWording('the vendor account'), 'the supplier account');
     assert.deepEqual(navigationSearchPhrases('All purchase orders'), ['All purchase orders']);
   });
 });
