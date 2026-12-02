@@ -117,6 +117,17 @@ export async function checkSession(
   return { state: 'ok', path, ageHours, detail: `${age}; looks valid (the server may still have revoked it)`, warnings: warnings.length ? warnings : undefined };
 }
 
+/**
+ * Microsoft identity hosts an expired F&O session is sent to. F&O redirects to login.windows.net as often as to
+ * login.microsoftonline.com, and sovereign clouds use their own login hosts.
+ */
+const SIGN_IN_HOSTS = ['login.microsoftonline.com', 'login.windows.net', 'login.microsoft.com', 'login.live.com', 'sts.windows.net', 'login.microsoftonline.us', 'login.partner.microsoftonline.cn', 'login.chinacloudapi.cn'];
+
+export function isMicrosoftSignInHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return SIGN_IN_HOSTS.some((s) => h === s || h.endsWith(`.${s}`));
+}
+
 export type ProbeState = 'live' | 'expired' | 'unreachable' | 'skipped';
 
 export interface ProbeResult {
@@ -172,7 +183,7 @@ export async function probeSession(
       } catch {
         target = '';
       }
-      if (target.endsWith('login.microsoftonline.com') || target.endsWith('login.live.com')) {
+      if (isMicrosoftSignInHost(target)) {
         return { state: 'expired', detail: 'the server redirected to the Microsoft sign-in page; run `d365fo-agent session-login`' };
       }
       return { state: 'live', detail: `the server accepted the session (redirected within ${target || 'the environment'})` };
