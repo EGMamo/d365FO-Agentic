@@ -630,6 +630,10 @@ export class AgentOrchestrator {
             // F&O rejected how the query was written (a column it does not have): the corrected query may run, and the
             // rejected one answered nothing, so it is not counted.
             dataLookups = forgetLast(dataLookups, call.name, callArgs);
+          } else if (dispatched.errored && (isBrowserSnapshot(call.name) || isBrowserFind(call.name))) {
+            // A target that did not resolve showed nothing: a corrected one may run, and this one is not counted.
+            if (isBrowserSnapshot(call.name)) browserSnapshots = forgetLast(browserSnapshots, call.name, callArgs);
+            else browserFinds = forgetLast(browserFinds, call.name, callArgs);
           } else if (progress.formOpen && isObservation(call.name)) progress.observations += 1;
           if (openFormCaption(dispatched.content)) progress.formOpen = true;
           if (dispatched.recorded) recordedRows.push({ step: stepIndex, ...dispatched.recorded });

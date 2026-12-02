@@ -207,7 +207,11 @@ export function isMissingTarget(text: string): boolean {
  * (about 400 tokens): even resent on every call, 400 * 30 * 31 / 2 is 186,000.
  * The kept page text is the open form's title, its grid, and its actions.
  */
-export const MODEL_TOOL_RESULT_LIMIT = 1000;
+/**
+ * About 2,000 tokens. A full F&O form with an open dialog needs several thousand characters; at 1,000 the dialog at the
+ * end of the page was cut off and the agent could not see the fields it had to fill.
+ */
+export const MODEL_TOOL_RESULT_LIMIT = 8000;
 
 const EMPTY_WRAPPER = /^\s*- (?:generic|group|none|presentation)(?: \[ref=[\w]+\])?:\s*$/;
 const CHROME_LINE = /^\s*- (?:banner|navigation)\b|^\s*- (?:button "Copilot"|link "Office 365"|img "Image )/;
@@ -242,7 +246,7 @@ export function capToolContent(text: string, limit = MODEL_TOOL_RESULT_LIMIT): s
   return `${text.slice(0, limit)}\n…[truncated ${text.length - limit} characters]`;
 }
 
-const KEPT_ROLES = new Set(['button', 'tab', 'menuitem', 'link', 'grid', 'row', 'gridcell', 'columnheader', 'cell', 'textbox', 'checkbox', 'heading']);
+const KEPT_ROLES = new Set(['button', 'tab', 'menuitem', 'link', 'grid', 'row', 'gridcell', 'columnheader', 'cell', 'textbox', 'checkbox', 'heading', 'combobox', 'spinbutton', 'radio', 'switch', 'searchbox', 'listbox', 'option', 'dialog', 'alertdialog', 'alert']);
 
 /** A line the model needs: prose and notes stay, and so do the form's title, grid, and actions. */
 function isKeptLine(line: string): boolean {
@@ -256,7 +260,7 @@ function isKeptLine(line: string): boolean {
 }
 
 const ACTION_ROLE = /^- (?:button|tab|menuitem|link)\b/;
-const GRID_ROLE = /^- (?:grid|row|gridcell|columnheader|cell|textbox|checkbox)\b/;
+const GRID_ROLE = /^- (?:grid|row|gridcell|columnheader|cell|textbox|checkbox|combobox|spinbutton|radio|switch)\b/;
 
 /**
  * Notes and the page title stay. The grid is kept ahead of extra actions so the cap does not cut it off.
@@ -293,7 +297,8 @@ function keepFormSurface(text: string, limit: number): string {
       continue;
     }
     if (GRID_ROLE.test(trimmed)) {
-      if (GRID_ROLE.test(trimmed) && /^- (?:gridcell|textbox|checkbox|cell)\b/.test(trimmed)) {
+      // Only the cells of a grid row are capped; the fields of the form itself all stay.
+      if (rows > 0 && indent > rowIndent && /^- (?:gridcell|textbox|checkbox|cell|combobox)\b/.test(trimmed)) {
         cells += 1;
         if (cells > 6) continue;
       }
@@ -312,7 +317,28 @@ function keepFormSurface(text: string, limit: number): string {
 
 /** Shrinks a tool result to the open form, then caps it, so a later turn does not resend the whole page. */
 export function slimToolResult(text: string, limit = MODEL_TOOL_RESULT_LIMIT): string {
-  return capToolContent(keepFormSurface(slimTree(text), limit), limit);
+  const tree = slimTree(text);
+  const dialog = openDialogLines(tree, Math.floor(limit / 2));
+  const body = keepFormSurface(tree, limit);
+  return capToolContent(dialog ? `Open dialog (the form to work in now):\n${dialog}\n\nRest of the page:\n${body}` : body, limit);
+}
+
+/** The last open dialog of a snapshot, without empty wrappers. F&O puts it at the end of the page, past any cap. */
+function openDialogLines(text: string, limit: number): string | undefined {
+  const lines = text.split('\n');
+  let start = -1;
+  for (let i = 0; i < lines.length; i++) if (/^\s*- (?:alert)?dialog\b/.test(lines[i])) start = i;
+  if (start < 0) return undefined;
+  const indent = lines[start].match(/^ */)?.[0].length ?? 0;
+  const kept = [lines[start]];
+  for (let j = start + 1; j < lines.length; j++) {
+    const line = lines[j];
+    if (line.trim() === '') continue;
+    if ((line.match(/^ */)?.[0].length ?? 0) <= indent) break;
+    if (EMPTY_WRAPPER.test(line)) continue;
+    kept.push(line);
+  }
+  return capToolContent(kept.join('\n'), limit);
 }
 
 export function slimSnapshot(text: string): string {
