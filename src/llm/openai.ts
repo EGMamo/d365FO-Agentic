@@ -18,6 +18,8 @@ interface WireToolCall {
   id?: string;
   type?: string;
   function?: { name?: string; arguments?: string };
+  /** Gemini's OpenAI-compatible endpoint puts the call's thought signature here; it has to be sent back unchanged. */
+  extra_content?: unknown;
 }
 
 interface WireMessage {
@@ -115,7 +117,7 @@ export function toWireMessages(req: Pick<LlmCompleteRequest, 'system' | 'message
     if (m.role === 'tool') {
       out.push({ role: 'tool', tool_call_id: m.toolCallId ?? '', content: m.content });
     } else if (m.role === 'assistant') {
-      const calls = (m.toolCalls ?? []).map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.arguments ?? {}) } }));
+      const calls = (m.toolCalls ?? []).map((c): WireToolCall => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.arguments ?? {}) }, ...(c.providerData !== undefined ? { extra_content: c.providerData } : {}) }));
       out.push({ role: 'assistant', content: m.content || (calls.length ? null : ''), ...(calls.length ? { tool_calls: calls } : {}) });
     } else {
       out.push({ role: 'user', content: m.content });
@@ -135,6 +137,7 @@ function fromWireResponse(choice: NonNullable<WireResponse['choices']>[number], 
       id: c.id || `call_${i}`,
       name: sanitizeToolName(c.function!.name!),
       arguments: parseArguments(c.function!.arguments),
+      ...(c.extra_content !== undefined ? { providerData: c.extra_content } : {}),
     }));
   const finish = choice.finish_reason ?? '';
   const stopReason: LlmCompleteResponse['stopReason'] = toolCalls.length || finish === 'tool_calls' || finish === 'function_call'

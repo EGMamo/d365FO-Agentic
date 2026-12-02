@@ -154,3 +154,11 @@ describe('OpenAI-compatible gateway adapter', () => {
     ]);
   });
 });
+
+describe('provider data on tool calls', () => {
+  it('sends a call\'s extra_content back exactly as it came (Gemini thought signatures)', () => {
+    const extra = { google: { thought_signature: 'abc' } };
+    const wire = toWireMessages({ system: '', messages: [{ role: 'assistant', content: '', toolCalls: [{ id: '1', name: 'ping', arguments: {}, providerData: extra }] }] });
+    assert.deepEqual((wire[0].tool_calls ?? [])[0].extra_content, extra);
+  });
+});
