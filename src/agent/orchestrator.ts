@@ -11,11 +11,11 @@ import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotR
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, onSignInPage, redactSecrets, staySignedInCode, trustedRunCodeTool } from '../d365fo/login.js';
-import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, resolveMenuItem, type MenuItem } from '../d365fo/navigation.js';
+import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, navigationOptions, navigationSearchPhrases, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, pickNavigationOption, resolveMenuItem, type MenuItem } from '../d365fo/navigation.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, repeatsAcceptedLookup, type RecordedRow } from './query-match.js';
-import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
@@ -1377,6 +1377,10 @@ export class AgentOrchestrator {
         const raw = responseText(snap.content);
         this.learnFromResult('browser_snapshot', {}, raw, ctx);
         if (blankPageTitle(pageInfo(raw)?.title)) return this.searchForStepWords(call, page || label, ctx, 'The page title is blank, so this is not an open.');
+        // F&O opens the dashboard for a menu item it does not have: that is not the page, so search for it instead.
+        if (mi !== 'DefaultDashboard' && /^dashboard\b/i.test(pageInfo(raw)?.title ?? '')) {
+          return this.searchForStepWords(call, page || label, ctx, `There is no menu item ${mi} (F&O opened the dashboard).`);
+        }
         const closed = await this.dismissMismatchedDialog(raw, ctx);
         const seen = closed?.snapshot ?? raw;
         const body = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(seen) : seen;
@@ -1434,17 +1438,37 @@ export class AgentOrchestrator {
       }
       if (!ref || !words) return note(`The navigation search is not on the page, so these words from the step were not typed: ${words}.`, snap);
       const schema = this.toolCache.get('playwright')?.find((t) => t.name === 'browser_type')?.inputSchema;
-      const typed = await this.callMcp(
-        'playwright',
-        'browser_type',
-        browserTypeArgs(schema, { ref, element: 'Navigation search', text: words, submit: false }),
-        timeout,
-        ctx.signal,
-      );
-      if (typed.isError) return note('The navigation search did not take the words this step wrote.', responseText(typed.content));
-      await this.waitForFno(ctx.signal, timeout);
-      snap = await this.snapshotText(ctx, timeout);
-      return note(`Searched for the words this step wrote: ${words}.`, this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(snap) : snap);
+      const modulePath = stepModulePath(active?.action ?? '', words);
+      let listed: { phrase: string; snap: string } | undefined;
+      for (const phrase of navigationSearchPhrases(words)) {
+        const typed = await this.callMcp(
+          'playwright',
+          'browser_type',
+          browserTypeArgs(schema, { ref, element: 'Navigation search', text: phrase, submit: false }),
+          timeout,
+          ctx.signal,
+        );
+        if (typed.isError) return note('The navigation search did not take the words this step wrote.', responseText(typed.content));
+        await this.waitForFno(ctx.signal, timeout);
+        snap = await this.snapshotText(ctx, timeout);
+        const options = navigationOptions(snap);
+        const pick = pickNavigationOption(options, phrase, modulePath);
+        if (pick) {
+          const clicked = await this.callMcp('playwright', 'browser_click', { target: pick.ref, element: pick.text }, timeout, ctx.signal);
+          if (!clicked.isError) {
+            await this.waitForFno(ctx.signal, timeout);
+            let opened = await this.snapshotText(ctx, timeout);
+            const loaded = await this.waitPastSplash(opened, ctx.signal);
+            if (typeof loaded === 'string') opened = loaded;
+            const body = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(opened) : opened;
+            const hint = this.takeHint(ctx);
+            return { content: redactSecrets(this.cfg, `Opened "${pick.text}" from the navigation search.\n${body}${hint ? `\n\n${hint}` : ''}`) };
+          }
+        }
+        if (options.length && !listed) listed = { phrase, snap };
+      }
+      const shown = listed ?? { phrase: words, snap };
+      return note(`Searched for: ${shown.phrase}.`, this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(shown.snap) : shown.snap);
     } catch (e) {
       ctx.signal?.throwIfAborted();
       return note(`The navigation search did not run: ${this.clean((e as Error).message, 200)}.`);

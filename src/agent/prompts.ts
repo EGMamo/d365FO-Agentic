@@ -52,6 +52,15 @@ export function stepSearchWords(action: string, asked = ''): string {
   return text.slice(0, 80);
 }
 
+/** The module path before the page caption in "Navigate to: A > B > Caption", when the step wrote that caption. */
+export function stepModulePath(action: string, caption: string): string[] {
+  const nav = /navigate to:\s*([^.]*)/i.exec(action.replace(/\s+/g, ' '));
+  if (!nav?.[1]) return [];
+  const parts = nav[1].split('>').map((part) => part.trim()).filter(Boolean);
+  const last = (parts[parts.length - 1] ?? '').replace(/[,;].*$/, '').trim();
+  return last.toLowerCase() === caption.trim().toLowerCase() ? parts.slice(0, -1) : [];
+}
+
 /**
  * Whether a dialog title contains the words of the current step.
  * A shared stem keeps a plural, so the title is the same request. An empty title contains nothing.

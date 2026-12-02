@@ -3,7 +3,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { BUILTIN_MENU_ITEMS, captionsMatch, loadMenuItems, menuItemUrl, openMenuItemTool, resolveMenuItem, type MenuItem } from './navigation.js';
+import { BUILTIN_MENU_ITEMS, captionsMatch, loadMenuItems, menuItemUrl, navigationOptions, navigationSearchPhrases, openMenuItemTool, pickNavigationOption, resolveMenuItem, type MenuItem } from './navigation.js';
 
 const fixture: MenuItem[] = [
   { mi: 'PageOne', label: 'Open orders', path: 'Module > Orders', aliases: ['orders'] },
@@ -89,5 +89,41 @@ describe('menu item navigation', () => {
     const m = resolveMenuItem(items, 'wave templates');
     assert.ok('item' in m && m.item.mi === 'WHSWaveTemplateTable');
     assert.deepEqual(resolveMenuItem(items, 'wave'), { candidates: [] });
+  });
+});
+
+describe('navigation search results', () => {
+  const snap = [
+    '- banner "Navigation bar" [ref=e3]:',
+    '  - textbox "Search for a page" [ref=e11]',
+    '- listbox "Search for a page" [ref=e900]:',
+    '  - option "Arrival overview Stock management > Inbound orders" [selected] [ref=e901]',
+    '  - option "Arrival overview profiles Stock management > Setup > Distribution" [ref=e902]',
+    '  - option "Item arrival Stock management > Journal entries > Item arrival" [ref=e903]',
+    '- main [ref=e49]:',
+    '  - option "Not a search result" [ref=e950]',
+  ].join('\n');
+
+  it('reads only the options of the navigation search list', () => {
+    const options = navigationOptions(snap);
+    assert.deepEqual(options.map((o) => o.ref), ['e901', 'e902', 'e903']);
+    assert.equal(options[0].selected, true);
+  });
+
+  it('picks the page whose caption and UK module path are the ones the step wrote', () => {
+    const options = navigationOptions(snap);
+    assert.equal(pickNavigationOption(options, 'Arrival overview', ['Inventory management', 'Inbound orders'])?.ref, 'e901');
+    assert.equal(pickNavigationOption(options, 'Item arrival', ['Inventory management', 'Journal entries', 'Item arrival'])?.ref, 'e903');
+    assert.equal(pickNavigationOption(options, 'Arrival overview', ['Procurement and sourcing']), undefined);
+    assert.equal(pickNavigationOption(options, 'Arrival', []), undefined);
+  });
+
+  it('takes the first pick of F&O when the step wrote no path', () => {
+    assert.equal(pickNavigationOption(navigationOptions(snap), 'Arrival overview')?.ref, 'e901');
+  });
+
+  it('searches in UK English as well when the step uses US words', () => {
+    assert.deepEqual(navigationSearchPhrases('Vendor payment journal'), ['Vendor payment journal', 'supplier payment journal']);
+    assert.deepEqual(navigationSearchPhrases('All purchase orders'), ['All purchase orders']);
   });
 });
