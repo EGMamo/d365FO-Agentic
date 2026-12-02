@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator, turnBudget } from './orchestrator.js';
-import { SCREENSHOT_NOTE, isObservation } from './run-guard.js';
+import { SCREENSHOT_NOTE, forgetLast, isObservation, malformedQuery, nextDataLookups } from './run-guard.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse, LlmMessage } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -648,5 +648,40 @@ describe('screenshots', () => {
     const mcp = { async listTools() { return []; }, async callTool() { return { content: 'saved', isError: false }; } };
     await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.ok(JSON.stringify(sent.at(-1)).includes(SCREENSHOT_NOTE.slice(0, 60)));
+  });
+});
+
+describe('reading the page again', () => {
+  const call = (id: string, name: string, args: Record<string, unknown> = {}): LlmCompleteResponse => ({ text: '', stopReason: 'tool_use', toolCalls: [{ id, name: `playwright__${name}`, arguments: args }] });
+  const finish: LlmCompleteResponse = { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] };
+  const run = async (turns: LlmCompleteResponse[], failFirst = false) => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const called: string[] = [];
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, PW_TRACE: 'off' } as AppConfig;
+    const llm = { name: 'fake', async complete() { return turns.shift() ?? finish; } };
+    let n = 0;
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string) { called.push(tool); n += 1; return { content: 'page', isError: failFirst && n === 1 }; },
+    };
+    await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    return called.filter((t) => t !== 'browser_start_tracing' && t !== 'browser_stop_tracing');
+  };
+
+  it('runs the same snapshot again after a click changed the page', async () => {
+    const called = await run([call('1', 'browser_snapshot'), call('2', 'browser_snapshot'), call('3', 'browser_press_key', { key: 'Enter' }), call('4', 'browser_snapshot'), finish]);
+    assert.deepEqual(called.filter((t) => t === 'browser_snapshot').length, 2);
+    assert.ok(called.includes('browser_press_key'));
+  });
+
+  it('holds only an exact retry of a query F&O rejected as malformed', () => {
+    const args = { entity: 'PurchaseOrderHeadersV2', company: 'USMF', select: 'PurchaseOrderNumber,CreatedDateTime' };
+    const bad = { content: '{"error":"F&O answered 400: Could not find a property named \'CreatedDateTime\'"}', errored: true };
+    assert.equal(malformedQuery(bad), true);
+    assert.equal(malformedQuery({ content: '{"error":"Reading F&O data over OData is off."}', errored: true }), false);
+    let state = nextDataLookups({ step: 1, seen: [] }, 'd365_odata_query', args, 1).state;
+    state = forgetLast(state, 'd365_odata_query', args);
+    assert.equal(nextDataLookups(state, 'd365_odata_query', args, 1).hold, 'same');
+    assert.equal(nextDataLookups(state, 'd365_odata_query', { ...args, select: 'PurchaseOrderNumber' }, 1).hold, false);
   });
 });

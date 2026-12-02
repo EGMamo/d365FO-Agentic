@@ -19,7 +19,7 @@ import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepA
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserScreenshot, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, forgetLast, forgetPage, malformedQuery, isBrowserScreenshot, isBrowserFind, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -616,8 +616,16 @@ export class AgentOrchestrator {
             continue;
           }
           acted = true;
-          if (isUiAction(call.name)) progress.observations = 0;
-          else if (progress.formOpen && isObservation(call.name)) progress.observations += 1;
+          if (isUiAction(call.name)) {
+            // The page changed: reading it again is not a repeat.
+            progress.observations = 0;
+            browserFinds = forgetPage(browserFinds);
+            browserSnapshots = forgetPage(browserSnapshots);
+          } else if (isDataQuery(call.name) && malformedQuery(dispatched)) {
+            // F&O rejected how the query was written (a column it does not have): the corrected query may run, and the
+            // rejected one answered nothing, so it is not counted.
+            dataLookups = forgetLast(dataLookups, call.name, callArgs);
+          } else if (progress.formOpen && isObservation(call.name)) progress.observations += 1;
           if (openFormCaption(dispatched.content)) progress.formOpen = true;
           if (dispatched.recorded) recordedRows.push({ step: stepIndex, ...dispatched.recorded });
           if (steps.some((s) => s.status === 'passed' && !passedBefore.has(s.index))) stepSucceeded = true;

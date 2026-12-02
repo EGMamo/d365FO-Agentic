@@ -64,7 +64,7 @@ export const FORM_OPEN_MESSAGE =
 /** A signature that was already refused. No second copy of the refusal is sent. */
 export const REPEAT_REFUSAL = 'Refused.';
 
-const UI_ACTION = /(?:^|__)(?:browser_(?:click|dblclick|type|fill|fill_form|press|select_option|hover|drag|check|uncheck|navigate)|d365_open_menu_item)$/;
+const UI_ACTION = /(?:^|__)(?:browser_(?:click|dblclick|type|fill|fill_form|press|press_key|select_option|hover|drag|check|uncheck|navigate|navigate_back|handle_dialog)|d365_open_menu_item)$/;
 
 /** A click, entry, navigation, or menu open. Snapshots, finds, and queries are not actions. */
 export function isUiAction(toolName: string): boolean {
@@ -166,7 +166,7 @@ export function nextDataLookups(
   const current = step === state.step ? state : { step, seen: [] as string[] };
   const signature = dataQuerySignature(toolName, args);
   if (!signature) return { state: current, hold: false };
-  if (current.seen.includes(signature)) return { state: current, hold: 'same' };
+  if (held(current.seen, signature, toolName, args)) return { state: current, hold: 'same' };
   return { state: { step, seen: [...current.seen, signature] }, hold: false };
 }
 
@@ -186,7 +186,7 @@ export function nextBrowserFinds(
   const text = argText(args, ['text']).replace(/\s+/g, ' ').trim().toLowerCase();
   const pattern = argText(args, ['regex']).replace(/\s+/g, ' ').trim().toLowerCase();
   const signature = `${text}|${pattern}`;
-  if (current.seen.includes(signature)) return { state: current, hold: 'same' };
+  if (held(current.seen, signature, toolName, args)) return { state: current, hold: 'same' };
   return { state: { step, seen: [...current.seen, signature] }, hold: false };
 }
 
@@ -213,9 +213,41 @@ export function nextBrowserSnapshots(
   const current = step === state.step ? state : { step, seen: [] as string[] };
   if (!isBrowserSnapshot(toolName)) return { state: current, hold: false };
   const signature = snapshotSignature(args);
-  if (current.seen.includes(signature)) return { state: current, hold: 'same' };
+  if (held(current.seen, signature, toolName, args)) return { state: current, hold: 'same' };
   return { state: { step, seen: [...current.seen, signature] }, hold: false };
 }
+/** The page changed after an action: a snapshot or find asked before it reads a different page, so it may run again. */
+export function forgetPage(state: DataLookupState): DataLookupState {
+  return { step: state.step, seen: [] };
+}
+
+/** Every argument of a call, so only a retry written exactly the same is the same call. */
+function exactSignature(toolName: string, args: Record<string, unknown>): string {
+  const body = Object.keys(args).sort().map((key) => {
+    const value = args[key];
+    const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().toLowerCase() : JSON.stringify(value);
+    return `${key}=${text}`;
+  }).join('&');
+  return `exact|${toolName.replace(/^.*__/, '')}|${body}`;
+}
+
+/**
+ * The call just remembered failed (a bad column, a timeout). A corrected call (another column, another depth) may run;
+ * only the same call written exactly the same way is still held.
+ */
+export function forgetLast(state: DataLookupState, toolName: string, args: Record<string, unknown> = {}): DataLookupState {
+  return { step: state.step, seen: [...state.seen.slice(0, -1), exactSignature(toolName, args)] };
+}
+
+/** F&O refused the query as written (HTTP 400: an unknown property, a bad filter), so a corrected one can answer it. */
+export function malformedQuery(result: { content: string; errored?: boolean }): boolean {
+  return Boolean(result.errored) && /\b400\b|could not find a property|syntax error|is not a valid|invalid (?:filter|select|orderby)/i.test(result.content);
+}
+
+function held(seen: string[], signature: string, toolName: string, args: Record<string, unknown>): boolean {
+  return seen.includes(signature) || seen.includes(exactSignature(toolName, args));
+}
+
 export const DEFAULT_MAX_UNREACHABLE_TARGETS = 3;
 
 export type StopReason = 'unreachable' | 'auth' | 'timeout' | 'budget' | 'errors';
