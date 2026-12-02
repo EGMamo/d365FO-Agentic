@@ -47,7 +47,7 @@ node dist/cli/index.js save-parameters --input reports/results.json
 ```
 
 ## Playwright pin (do not drift)
-`@playwright/test` and `playwright` are pinned to one exact build in the root `package.json` and `desktop/runtime/package.json`; the bundled `@playwright/mcp` version is pinned in `desktop/package.json` (`bundle.playwrightMcp`) and `desktop/runtime/package.json`. Bump all of them together, or install/`npm audit` will resolve two conflicting Playwright copies.
+Pin sources: `playwright` and `@playwright/test` in the root `package.json` (keep them on the same exact build), and `@playwright/mcp` in `desktop/package.json` (`bundle.playwrightMcp`). Bump them together and regenerate the runtime manifest (see Desktop below; never hand-edit `desktop/runtime/package.json`). Otherwise install/`npm audit` resolves two conflicting Playwright copies. Background: README.md.
 
 ## Desktop (separate package)
 ```bash
@@ -58,7 +58,7 @@ npm run dist   # stage + electron-builder installer
 npm run smoke  # smoke-check the staged app
 npm run dist:release   # release build (runs scripts/check-release.mjs first)
 ```
-Staging checks the committed `desktop/runtime/package.json` against app dependencies. When application dependencies or the Playwright pin change, run `npm run lock:runtime` (in `desktop/`) and commit the regenerated runtime manifest + lockfile.
+Staging refuses a stale `desktop/runtime/package.json`. When application dependencies or the Playwright pin change, run `npm run lock:runtime` (in `desktop/`) and commit the regenerated runtime manifest + lockfile.
 
 ## Environment
 - `.env` is **gitignored and local-only** — the local `.env` contains real credentials (AZDO PAT, D365 password). Never commit it, never paste its values.
@@ -77,7 +77,7 @@ Staging checks the committed `desktop/runtime/package.json` against app dependen
 - `docs/` — architecture.md, chat.md, providers.md, d365fo.md, replay.md, self-learning.md, sandbox-checklist.md, azure-devops.md.
 
 ## Gitignored outputs (do not commit)
-See `.gitignore`. Notably: build output (`dist/`), `.env`, saved browser sessions (`.d365fo-session/`, `*storage-state*.json`), test artifacts (`reports/`, `traces/`, `screenshots/`, `.playwright-mcp/`), and the local `knowledge/` base.
+See `.gitignore`. The ones that hold live credentials: `.env`, `.d365fo-session/`, `*storage-state*.json`.
 
 ## Browser screenshots and page snapshots
 When driving a browser (Playwright MCP or otherwise) during a session, save screenshots and page snapshots under `screenshots/` or `.playwright-mcp/`, never the repo root. Delete them when the session no longer needs them; never commit them.
