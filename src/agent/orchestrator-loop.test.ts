@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator, turnBudget } from './orchestrator.js';
+import { SCREENSHOT_NOTE, isObservation } from './run-guard.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse, LlmMessage } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -625,5 +626,27 @@ describe('unrelated dialog', () => {
     assert.deepEqual(called.find((c) => c.tool === 'browser_click')?.args, { target: 'e2', element: 'Close' });
     assert.match(notes[0], /does not contain the words of this step/);
     assert.match(notes[0], /Keep looking/);
+  });
+});
+
+describe('screenshots', () => {
+  it('count as an observation, like a snapshot or a find', () => {
+    assert.equal(isObservation('playwright__browser_take_screenshot'), true);
+    assert.equal(isObservation('playwright__browser_snapshot'), true);
+    assert.equal(isObservation('playwright__browser_click'), false);
+  });
+
+  it('tell the model it cannot see the image', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const sent: LlmMessage[][] = [];
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 's', name: 'playwright__browser_take_screenshot', arguments: {} }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF' } as AppConfig;
+    const llm = { name: 'fake', async complete(req: { messages: LlmMessage[] }) { sent.push(structuredClone(req.messages)); return turns.shift()!; } };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: 'saved', isError: false }; } };
+    await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.ok(JSON.stringify(sent.at(-1)).includes(SCREENSHOT_NOTE.slice(0, 60)));
   });
 });

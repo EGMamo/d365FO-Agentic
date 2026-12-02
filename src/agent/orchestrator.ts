@@ -19,7 +19,7 @@ import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepA
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserScreenshot, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -992,6 +992,7 @@ export class AgentOrchestrator {
       } else if (loaded === null) {
         content += `\n\nThe page was still on the F&O loading screen after ${Math.round((this.cfg.AGENT_NAV_TIMEOUT_MS ?? 60000) / 1000)}s, also after one reload.`;
       }
+      if (isBrowserScreenshot(toolName) && !res.isError) content += `\n\n${SCREENSHOT_NOTE}`;
       if (fno) {
         const problem = detectAuthProblem(loaded || text);
         const authStop = problem && ctx.guard.authStop(problem);

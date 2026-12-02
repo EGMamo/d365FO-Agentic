@@ -71,9 +71,20 @@ export function isUiAction(toolName: string): boolean {
   return UI_ACTION.test(toolName);
 }
 
-/** A snapshot, find, or query. These observe the form; they do not change it. */
+/** A screenshot, with or without the server prefix. The model never sees the image: it is report evidence only. */
+const BROWSER_SCREENSHOT = /(?:^|__)browser_take_screenshot$/;
+
+export function isBrowserScreenshot(toolName: string): boolean {
+  return BROWSER_SCREENSHOT.test(toolName);
+}
+
+/** What the model is told after a screenshot, so it reads the page instead of taking another one. */
+export const SCREENSHOT_NOTE =
+  'The screenshot was saved to the report as evidence. You cannot see images: read the page with browser_snapshot or browser_find, and do not take screenshots to inspect it.';
+
+/** A snapshot, find, screenshot, or query. These observe the form; they do not change it. */
 export function isObservation(toolName: string): boolean {
-  return isBrowserSnapshot(toolName) || isBrowserFind(toolName) || isDataQuery(toolName);
+  return isBrowserSnapshot(toolName) || isBrowserFind(toolName) || isBrowserScreenshot(toolName) || isDataQuery(toolName);
 }
 
 /** One key for a tool call, so a repeated refusal of the same call is one refusal. */
