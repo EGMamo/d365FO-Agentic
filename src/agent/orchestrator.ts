@@ -10,7 +10,7 @@ import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowled
 import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
-import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets, trustedRunCodeTool } from '../d365fo/login.js';
+import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, onSignInPage, redactSecrets, staySignedInCode, trustedRunCodeTool } from '../d365fo/login.js';
 import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, resolveMenuItem, type MenuItem } from '../d365fo/navigation.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
@@ -991,6 +991,10 @@ export class AgentOrchestrator {
         }
         if (res.isError && ctx.page.key) this.pageMap?.failControl(ctx.page.key, locatorTarget);
       }
+      if (fno && !res.isError) {
+        const signedIn = await this.signInIfAsked(text, ctx);
+        if (signedIn !== undefined) text = signedIn;
+      }
       if (autoWait && !res.isError && FNO_SETTLE_TOOLS.has(toolName)) await this.waitForFno(ctx.signal);
       // A page load leaves F&O on its splash for a while: wait it out here rather than leave the model to
       // spend turns on waits and snapshots, or navigate again because the page looks stuck.
@@ -1499,6 +1503,48 @@ export class AgentOrchestrator {
   }
 
   /** The current page snapshot, and what the page map can learn from it. */
+  /**
+   * The page is the Microsoft sign-in (the saved session expired). With a configured test account, the app signs in
+   * itself: password or username, whichever the live page asks for, then "Stay signed in?" No. The model never sees
+   * the values and spends no turns on it. Returns the page after signing in, or undefined when nothing was done.
+   * MFA or a refused password stays on the page, and the result shows it.
+   */
+  private async signInIfAsked(text: string, ctx: Parameters<AgentOrchestrator['dispatch']>[1]): Promise<string | undefined> {
+    if (this.cfg.AGENT_DRY_RUN || !onSignInPage(pageInfo(text)?.url)) return undefined;
+    const username = credentialFor(this.cfg, 'username');
+    const password = credentialFor(this.cfg, 'password');
+    const runCode = trustedRunCodeTool(this.toolCache.get('playwright'));
+    if (!username || !password || !runCode) return undefined;
+    const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
+    const attempt = async (code: string): Promise<boolean> => {
+      try {
+        return !(await this.callMcp('playwright', runCode, { code }, timeout, ctx.signal)).isError;
+      } catch {
+        ctx.signal?.throwIfAborted();
+        return false;
+      }
+    };
+    let snap = text;
+    let acted = false;
+    for (let round = 0; round < 4 && onSignInPage(pageInfo(snap)?.url) && !detectAuthProblem(snap); round++) {
+      const done =
+        (await attempt(credentialEntryCode('password', password, true))) ||
+        (await attempt(credentialEntryCode('username', username, true))) ||
+        (await attempt(staySignedInCode()));
+      if (!done) break;
+      acted = true;
+      await this.callMcp('playwright', 'browser_wait_for', { time: 3 }, timeout, ctx.signal);
+      snap = await this.snapshotText(ctx, timeout);
+    }
+    if (!acted) return undefined;
+    if (onSignInPage(pageInfo(snap)?.url)) {
+      this.log('the configured test account did not finish signing in; the sign-in page is still open');
+      return snap;
+    }
+    this.log('signed in with the configured test account');
+    return `Signed in with the configured test account (the saved session had expired).\n${snap}`;
+  }
+
   private async snapshotText(ctx: Parameters<AgentOrchestrator['dispatch']>[1], timeout: number): Promise<string> {
     const snap = await this.callMcp('playwright', 'browser_snapshot', {}, timeout, ctx.signal);
     const raw = responseText(snap.content);
