@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { TestCase, TestResult } from '../testing/types.js';
-import { applyCarriedValues, carryKey, rememberValues, type CarriedValues } from './carry.js';
+import { applyCarriedValues, carryKey, priorValuesFor, rememberValues, type CarriedValues } from './carry.js';
 import { runCases } from './runner.js';
 
 const result = (id: string, outcome: TestResult['outcome'], data: Record<string, string>, over: Partial<TestResult> = {}): TestResult => ({
@@ -74,5 +74,19 @@ describe('a run of several cases', () => {
     const alone = orchestrator({});
     await runCases(alone, [later(['CreatedNumber'])], () => undefined);
     assert.match(alone.seen[0].steps[0].action, /@CreatedNumber/);
+  });
+});
+
+describe('values from an earlier case of the run', () => {
+  const later = { id: '29', title: 'TC-S2P-088 - Confirm the purchase order', steps: [{ index: 1, action: 'Open the purchase order number assigned in TC-S2P-083.' }] };
+  const earlier = { testCaseId: '30', title: 'TC-S2P-083 - Create a purchase order', outcome: 'passed' as const, data: { purchaseOrderNumber: '00000282' } };
+
+  it('lists what a passed case recorded for a later case that names it', () => {
+    assert.deepEqual(priorValuesFor(later, [earlier]), [{ from: 'TC-S2P-083', name: 'purchaseOrderNumber', value: '00000282' }]);
+  });
+
+  it('lists nothing from a case that did not pass, or that the case does not name', () => {
+    assert.deepEqual(priorValuesFor(later, [{ ...earlier, outcome: 'blocked' as const }]), []);
+    assert.deepEqual(priorValuesFor({ ...later, steps: [{ index: 1, action: 'Open any order.' }] }, [earlier]), []);
   });
 });

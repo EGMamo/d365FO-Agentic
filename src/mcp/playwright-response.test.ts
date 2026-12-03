@@ -131,7 +131,7 @@ describe('Playwright MCP response parsing', () => {
   });
 
   it('truncates a query payload to the model cap', () => {
-    const payload = JSON.stringify({ Value: [{ Name: 'Open record' }, { Name: 'x'.repeat(2000) }] });
+    const payload = JSON.stringify({ Value: [{ Name: 'Open record' }, { Name: 'x'.repeat(MODEL_TOOL_RESULT_LIMIT * 2) }] });
     const slim = slimToolResult(payload);
     assert.ok(slim.length < payload.length);
     assert.match(slim, /Open record/);
@@ -166,5 +166,33 @@ describe('Playwright MCP response parsing', () => {
     ].join('\n');
     assert.deepEqual(openDialog(heading), { title: 'Words on the dialog' });
     assert.equal(openDialog('- main [ref=e1]'), undefined);
+  });
+});
+
+describe('open dialog in a tool result', () => {
+  it('puts the dialog at the end of a long page first, with its input fields', () => {
+    const filler = Array.from({ length: 400 }, (_, i) => `    - button "Action ${i}" [ref=a${i}]`).join('\n');
+    const tree = [
+      '- main [ref=m1]:',
+      '  - grid "Purchase orders" [ref=g1]:',
+      filler,
+      '- dialog [ref=d1]:',
+      '  - generic [ref=d2]:',
+      '    - heading "Create purchase order" [level=1] [ref=d3]',
+      '    - combobox "Supplier account" [active] [ref=d4]',
+      '    - combobox "Currency" [ref=d5]',
+      '    - button "OK" [ref=d6]',
+    ].join('\n');
+    const slim = slimToolResult(tree);
+    assert.ok(slim.length <= MODEL_TOOL_RESULT_LIMIT + 40);
+    assert.match(slim, /^Open dialog/);
+    assert.match(slim, /combobox "Supplier account" \[active\] \[ref=d4\]/);
+    assert.match(slim, /button "OK" \[ref=d6\]/);
+  });
+
+  it('keeps every field of a form, not only the first six', () => {
+    const fields = Array.from({ length: 12 }, (_, i) => `  - textbox "Field ${i}" [ref=f${i}]`).join('\n');
+    const slim = slimToolResult(`- main [ref=m1]:\n${fields}`);
+    assert.match(slim, /Field 11/);
   });
 });

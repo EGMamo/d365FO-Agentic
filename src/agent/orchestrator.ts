@@ -7,19 +7,20 @@ import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, refFor, refLabels, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
-import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, redactSecrets, trustedRunCodeTool } from '../d365fo/login.js';
-import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, resolveMenuItem, type MenuItem } from '../d365fo/navigation.js';
+import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, onSignInPage, redactSecrets, staySignedInCode, trustedRunCodeTool } from '../d365fo/login.js';
+import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, navigationOptions, navigationSearchPhrases, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, pickNavigationOption, resolveMenuItem, ukWording, type MenuItem } from '../d365fo/navigation.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, repeatsAcceptedLookup, type RecordedRow } from './query-match.js';
-import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserFind, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
+import { planBudget, type CaseBudget } from './budget.js';
+import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, forgetLast, forgetPage, malformedQuery, isBrowserScreenshot, isBrowserFind, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
@@ -30,6 +31,8 @@ const DEFAULT_MAX_REPEATED_CALLS = 3;
 const DEFAULT_CONTEXT_KEEP_RECENT = 3;
 /** An attempt that keeps hitting the guardrails is stopped instead of probing for a way around them. */
 const MAX_POLICY_BLOCKS = 5;
+/** Refused calls do not use a turn. A model that keeps asking for what is refused would otherwise run until the timeout. */
+export const MAX_REFUSALS_IN_A_ROW = 8;
 const STEP_STATUSES: readonly StepStatus[] = ['passed', 'failed', 'skipped', 'blocked'];
 /** Common slips from smaller models ("pass" / "fail") mapped onto the recorded status vocabulary. */
 const STEP_STATUS_ALIASES: Record<string, StepStatus> = { pass: 'passed', fail: 'failed', skip: 'skipped', block: 'blocked' };
@@ -55,7 +58,12 @@ function companyHomeUrl(baseUrl: string, company: string): string {
   return url.toString();
 }
 /** Model turns a long case gets per test step when that is more than AGENT_MAX_STEPS: a step takes a few calls (act, snapshot, check, report). */
-const TURNS_PER_STEP = 4;
+/** A passing case took about six to ten turns a step on a strong model (open, act, check, report); leave room for a retry. */
+const TURNS_PER_STEP = 14;
+/** Live F&O steps took 35 to 60 seconds each on a strong model; leave room for a slow page. */
+const SECONDS_PER_STEP = 90;
+/** New tokens (input minus cache reads, plus output) a step may use; live cases used 60,000 to 90,000 a step. */
+const TOKENS_PER_STEP = 120_000;
 /** How often a page still on the F&O splash is checked, and the longest wait before it is reloaded once. */
 const SPLASH_POLL_MS = 1000;
 const SPLASH_RELOAD_AFTER_MS = 30000;
@@ -256,6 +264,8 @@ export class AgentOrchestrator {
   private pageMap?: PageMap;
   /** MCP tool lists do not change during a run; listing them once saves a round trip per attempt. */
   private toolCache = new Map<string, McpToolDescriptor[]>();
+  /** The control each snapshot ref named, so an action on a ref F&O re-rendered can find the control again. */
+  private seenRefs = new Map<string, string>();
 
   constructor(opts: RunOptions) {
     this.cfg = opts.cfg;
@@ -277,6 +287,7 @@ export class AgentOrchestrator {
   /** Cancellation stops in-flight requests and prevents dispatching any subsequent action. */
   async runTestCase(tc: TestCase, signal?: AbortSignal): Promise<TestResult> {
     const startedAt = new Date().toISOString();
+    this.seenRefs.clear();
     let result: AttemptResult;
     try {
       const preflight = tc.problems?.length || this.cfg.AGENT_PREFLIGHT === 'off' ? undefined : await this.preflight(tc, signal);
@@ -284,7 +295,7 @@ export class AgentOrchestrator {
         ? this.dependencyBlocked(tc, startedAt)
         : preflight && this.cfg.AGENT_PREFLIGHT !== 'partial' && preflight.missing.length
           ? this.preflightBlocked(tc, preflight, startedAt)
-          : await this.runAttempt(tc, signal, preflight);
+          : await this.runAttempt(tc, signal, preflight, await this.caseBudget(tc, signal));
     } catch (e) {
       if (!signal?.aborted) throw e;
       result = {
@@ -306,6 +317,18 @@ export class AgentOrchestrator {
   }
 
   /** The placeholder check, unless it is off (AGENT_PREFLIGHT=off). A check that could not be made does not stop the case. */
+  /**
+   * The turns, time and tokens this case may use: sized by the model from the case itself, within bounds. An explicit
+   * AGENT_TEST_TIMEOUT_MS or AGENT_MAX_TOKENS_PER_TEST is used exactly as set; AGENT_MAX_STEPS stays the turn minimum.
+   * AGENT_AUTO_BUDGET=false keeps the fixed per-step defaults.
+   */
+  private async caseBudget(tc: TestCase, signal?: AbortSignal): Promise<CaseBudget | undefined> {
+    if (this.cfg.AGENT_AUTO_BUDGET !== true || this.cfg.AGENT_DRY_RUN) return undefined;
+    const budget = await planBudget(tc, this.llm, { timeMs: this.cfg.AGENT_TEST_TIMEOUT_MS, tokens: this.cfg.AGENT_MAX_TOKENS_PER_TEST }, signal);
+    this.log(`budget (${budget.source}): ${budget.turns} turns, ${Math.round(budget.timeMs / 1000)}s, ${budget.tokens.toLocaleString('en')} tokens${budget.reason ? ` — ${budget.reason}` : ''}`);
+    return budget;
+  }
+
   private async preflight(tc: TestCase, signal?: AbortSignal): Promise<PreflightReport | undefined> {
     if (this.cfg.AGENT_PREFLIGHT === 'off') return undefined;
     try {
@@ -352,7 +375,7 @@ export class AgentOrchestrator {
     };
   }
 
-  private async runAttempt(tc: TestCase, signal?: AbortSignal, preflight?: PreflightReport): Promise<AttemptResult> {
+  private async runAttempt(tc: TestCase, signal?: AbortSignal, preflight?: PreflightReport, budget?: CaseBudget): Promise<AttemptResult> {
     signal?.throwIfAborted();
     const startedAt = new Date();
     const artifactsDir = join(this.cfg.REPORT_DIR, 'artifacts', tc.id, tc.parameters && tc.parameters.rows > 1 ? `row-${tc.parameters.row}` : '');
@@ -445,6 +468,7 @@ export class AgentOrchestrator {
     let stopped = false;
     const maxRepeats = this.cfg.AGENT_MAX_REPEATED_CALLS ?? DEFAULT_MAX_REPEATED_CALLS;
     let lastCallKey: string | undefined;
+    let refusedInARow = 0;
     let repeats = 0;
     let dataLookups: DataLookupState = { step: undefined, seen: [] };
     let browserFinds: DataLookupState = { step: undefined, seen: [] };
@@ -458,8 +482,12 @@ export class AgentOrchestrator {
     const refused = new Set<string>();
     /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
     let emptyResponseNudge = false;
-    const guard = new AttemptGuard(this.cfg);
-    const maxTurns = turnBudget(this.cfg.AGENT_MAX_STEPS, tc.steps.length);
+    const guard = new AttemptGuard({
+      ...this.cfg,
+      AGENT_TEST_TIMEOUT_MS: budget?.timeMs ?? timeBudget(this.cfg.AGENT_TEST_TIMEOUT_MS, tc.steps.length),
+      AGENT_MAX_TOKENS_PER_TEST: budget?.tokens ?? tokenBudget(this.cfg.AGENT_MAX_TOKENS_PER_TEST, tc.steps.length),
+    });
+    const maxTurns = budget ? Math.max(this.cfg.AGENT_MAX_STEPS, budget.turns) : turnBudget(this.cfg.AGENT_MAX_STEPS, tc.steps.length);
     let turns = 0;
     let finished = false;
     // The preflight call counts toward the case's usage and token budget, but not toward its agent turns.
@@ -522,6 +550,7 @@ export class AgentOrchestrator {
         const refuse = (call: LlmToolCall, signature: string, content: string): void => {
           const first = !refused.has(signature);
           refused.add(signature);
+          refusedInARow += 1;
           if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${signature})`);
           messages.push({
             role: 'tool',
@@ -616,8 +645,21 @@ export class AgentOrchestrator {
             continue;
           }
           acted = true;
-          if (isUiAction(call.name)) progress.observations = 0;
-          else if (progress.formOpen && isObservation(call.name)) progress.observations += 1;
+          refusedInARow = 0;
+          if (isUiAction(call.name)) {
+            // The page changed: reading it again is not a repeat.
+            progress.observations = 0;
+            browserFinds = forgetPage(browserFinds);
+            browserSnapshots = forgetPage(browserSnapshots);
+          } else if (isDataQuery(call.name) && malformedQuery(dispatched)) {
+            // F&O rejected how the query was written (a column it does not have): the corrected query may run, and the
+            // rejected one answered nothing, so it is not counted.
+            dataLookups = forgetLast(dataLookups, call.name, callArgs);
+          } else if (dispatched.errored && (isBrowserSnapshot(call.name) || isBrowserFind(call.name))) {
+            // A target that did not resolve showed nothing: a corrected one may run, and this one is not counted.
+            if (isBrowserSnapshot(call.name)) browserSnapshots = forgetLast(browserSnapshots, call.name, callArgs);
+            else browserFinds = forgetLast(browserFinds, call.name, callArgs);
+          } else if (progress.formOpen && isObservation(call.name)) progress.observations += 1;
           if (openFormCaption(dispatched.content)) progress.formOpen = true;
           if (dispatched.recorded) recordedRows.push({ step: stepIndex, ...dispatched.recorded });
           if (steps.some((s) => s.status === 'passed' && !passedBefore.has(s.index))) stepSucceeded = true;
@@ -648,6 +690,11 @@ export class AgentOrchestrator {
           }
         }
 
+        if (!stopped && refusedInARow >= MAX_REFUSALS_IN_A_ROW) {
+          outcome = 'blocked';
+          overallError = `Agent stopped: ${refusedInARow} tool calls in a row were refused (repeated page reads or queries with no action between them). The run is not making progress.`;
+          stopped = true;
+        }
         if (!acted && response.toolCalls.length > 0 && !stopped) iter -= 1;
 
         if (response.stopReason === 'end_turn' && !stopped) {
@@ -962,6 +1009,19 @@ export class AgentOrchestrator {
       if (fno && isMutatingBrowserTool(toolName)) ctx.browser.changed = true;
       let res = await this.callMcp(server, toolName, args, this.toolTimeoutMs(toolName, args), ctx.signal);
       let text = responseText(res.content);
+      // F&O re-renders a dialog's controls as it settles, so a ref from the snapshot the agent just read can be gone.
+      // Find the same control (role and name) in a fresh snapshot and do the action on it once.
+      const refKey = typeof args.target === 'string' ? 'target' : typeof args.ref === 'string' ? 'ref' : undefined;
+      const staleRef = fno && refKey && isSnapshotRef(String(args[refKey])) && res.isError && /not found in the current page snapshot/i.test(text) ? String(args[refKey]) : undefined;
+      const label = staleRef ? this.seenRefs.get(staleRef) : undefined;
+      if (staleRef && label && refKey) {
+        const fresh = refFor(await this.snapshotText(ctx, this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000), label);
+        if (fresh) {
+          res = await this.callMcp(server, toolName, { ...args, [refKey]: fresh }, this.toolTimeoutMs(toolName, args), ctx.signal);
+          text = responseText(res.content);
+          if (!res.isError) text = `Ref ${staleRef} had been re-rendered; did this on ${fresh}, the same ${label}.\n${text}`;
+        }
+      }
       // A locator target is resolved at once, without waiting, so it misses controls of a form that is still
       // loading. Nothing was done in that case, so waiting for F&O and trying once more is safe.
       const locatorTarget = fno && typeof args.target === 'string' && !isSnapshotRef(args.target) ? args.target : undefined;
@@ -973,6 +1033,19 @@ export class AgentOrchestrator {
         }
         if (res.isError && ctx.page.key) this.pageMap?.failControl(ctx.page.key, locatorTarget);
       }
+      // The step says Vendor where this environment says Supplier: look for the UK caption too, in the same call.
+      if (fno && !res.isError && toolName === 'browser_find' && typeof args.text === 'string' && /No matches found/i.test(text)) {
+        const uk = ukWording(args.text);
+        if (uk !== args.text) {
+          const again = await this.callMcp(server, toolName, { ...args, text: uk }, this.toolTimeoutMs(toolName, args), ctx.signal);
+          const found = responseText(again.content);
+          if (!again.isError && !/No matches found/i.test(found)) text = `No match for "${args.text}". This environment says "${uk}":\n${found}`;
+        }
+      }
+      if (fno && !res.isError) {
+        const signedIn = await this.signInIfAsked(text, ctx);
+        if (signedIn !== undefined) text = signedIn;
+      }
       if (autoWait && !res.isError && FNO_SETTLE_TOOLS.has(toolName)) await this.waitForFno(ctx.signal);
       // A page load leaves F&O on its splash for a while: wait it out here rather than leave the model to
       // spend turns on waits and snapshots, or navigate again because the page looks stuck.
@@ -981,6 +1054,7 @@ export class AgentOrchestrator {
       if (fno && RECORDABLE_BROWSER_TOOLS.has(toolName) && !res.isError && !this.cfg.AGENT_DRY_RUN && this.cfg.AGENT_RECORD_TESTS !== false) {
         appendRecording(ctx.recording, ctx.tc, ctx.steps, extractPlaywrightCode(text));
       }
+      if (fno && !res.isError) for (const [ref, refLabel] of refLabels(text)) this.seenRefs.set(ref, refLabel);
       const captured = await this.captureBinaryContent(res.content, ctx.artifactsDir);
       ctx.signal?.throwIfAborted();
       ctx.artifacts.push(...captured);
@@ -992,6 +1066,7 @@ export class AgentOrchestrator {
       } else if (loaded === null) {
         content += `\n\nThe page was still on the F&O loading screen after ${Math.round((this.cfg.AGENT_NAV_TIMEOUT_MS ?? 60000) / 1000)}s, also after one reload.`;
       }
+      if (isBrowserScreenshot(toolName) && !res.isError) content += `\n\n${SCREENSHOT_NOTE}`;
       if (fno) {
         const problem = detectAuthProblem(loaded || text);
         const authStop = problem && ctx.guard.authStop(problem);
@@ -1354,6 +1429,10 @@ export class AgentOrchestrator {
         const raw = responseText(snap.content);
         this.learnFromResult('browser_snapshot', {}, raw, ctx);
         if (blankPageTitle(pageInfo(raw)?.title)) return this.searchForStepWords(call, page || label, ctx, 'The page title is blank, so this is not an open.');
+        // F&O opens the dashboard for a menu item it does not have: that is not the page, so search for it instead.
+        if (mi !== 'DefaultDashboard' && /^dashboard\b/i.test(pageInfo(raw)?.title ?? '')) {
+          return this.searchForStepWords(call, page || label, ctx, `There is no menu item ${mi} (F&O opened the dashboard).`);
+        }
         const closed = await this.dismissMismatchedDialog(raw, ctx);
         const seen = closed?.snapshot ?? raw;
         const body = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(seen) : seen;
@@ -1411,17 +1490,37 @@ export class AgentOrchestrator {
       }
       if (!ref || !words) return note(`The navigation search is not on the page, so these words from the step were not typed: ${words}.`, snap);
       const schema = this.toolCache.get('playwright')?.find((t) => t.name === 'browser_type')?.inputSchema;
-      const typed = await this.callMcp(
-        'playwright',
-        'browser_type',
-        browserTypeArgs(schema, { ref, element: 'Navigation search', text: words, submit: false }),
-        timeout,
-        ctx.signal,
-      );
-      if (typed.isError) return note('The navigation search did not take the words this step wrote.', responseText(typed.content));
-      await this.waitForFno(ctx.signal, timeout);
-      snap = await this.snapshotText(ctx, timeout);
-      return note(`Searched for the words this step wrote: ${words}.`, this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(snap) : snap);
+      const modulePath = stepModulePath(active?.action ?? '', words);
+      let listed: { phrase: string; snap: string } | undefined;
+      for (const phrase of navigationSearchPhrases(words)) {
+        const typed = await this.callMcp(
+          'playwright',
+          'browser_type',
+          browserTypeArgs(schema, { ref, element: 'Navigation search', text: phrase, submit: false }),
+          timeout,
+          ctx.signal,
+        );
+        if (typed.isError) return note('The navigation search did not take the words this step wrote.', responseText(typed.content));
+        await this.waitForFno(ctx.signal, timeout);
+        snap = await this.snapshotText(ctx, timeout);
+        const options = navigationOptions(snap);
+        const pick = pickNavigationOption(options, phrase, modulePath);
+        if (pick) {
+          const clicked = await this.callMcp('playwright', 'browser_click', { target: pick.ref, element: pick.text }, timeout, ctx.signal);
+          if (!clicked.isError) {
+            await this.waitForFno(ctx.signal, timeout);
+            let opened = await this.snapshotText(ctx, timeout);
+            const loaded = await this.waitPastSplash(opened, ctx.signal);
+            if (typeof loaded === 'string') opened = loaded;
+            const body = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(opened) : opened;
+            const hint = this.takeHint(ctx);
+            return { content: redactSecrets(this.cfg, `Opened "${pick.text}" from the navigation search.\n${body}${hint ? `\n\n${hint}` : ''}`) };
+          }
+        }
+        if (options.length && !listed) listed = { phrase, snap };
+      }
+      const shown = listed ?? { phrase: words, snap };
+      return note(`Searched for: ${shown.phrase}.`, this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(shown.snap) : shown.snap);
     } catch (e) {
       ctx.signal?.throwIfAborted();
       return note(`The navigation search did not run: ${this.clean((e as Error).message, 200)}.`);
@@ -1457,6 +1556,7 @@ export class AgentOrchestrator {
     const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
     const words = stepSearchWords(active?.action ?? '', '');
     if (dialogTitleHasStepWords(dialog.title, words)) return undefined;
+    if (active && stepNamesDialog(dialog.title, `${active.action} ${active.expected ?? ''}`)) return undefined;
     const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
     try {
       if (dialog.closeRef) {
@@ -1480,10 +1580,56 @@ export class AgentOrchestrator {
   }
 
   /** The current page snapshot, and what the page map can learn from it. */
+  /**
+   * The page is the Microsoft sign-in (the saved session expired). With a configured test account, the app signs in
+   * itself: password or username, whichever the live page asks for, then "Stay signed in?" No. The model never sees
+   * the values and spends no turns on it. Returns the page after signing in, or undefined when nothing was done.
+   * MFA or a refused password stays on the page, and the result shows it.
+   */
+  private async signInIfAsked(text: string, ctx: Parameters<AgentOrchestrator['dispatch']>[1]): Promise<string | undefined> {
+    if (this.cfg.AGENT_DRY_RUN || !onSignInPage(pageInfo(text)?.url)) return undefined;
+    const username = credentialFor(this.cfg, 'username');
+    const password = credentialFor(this.cfg, 'password');
+    const runCode = trustedRunCodeTool(this.toolCache.get('playwright'));
+    if (!username || !password || !runCode) return undefined;
+    const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
+    const attempt = async (code: string): Promise<boolean> => {
+      try {
+        return !(await this.callMcp('playwright', runCode, { code }, timeout, ctx.signal)).isError;
+      } catch {
+        ctx.signal?.throwIfAborted();
+        return false;
+      }
+    };
+    let snap = text;
+    let acted = false;
+    // Three steps (username, password, stay signed in), and a page that is still loading shows no field yet.
+    for (let round = 0, idle = 0; round < 8 && idle < 3 && onSignInPage(pageInfo(snap)?.url) && !detectAuthProblem(snap); round++) {
+      const done =
+        (await attempt(credentialEntryCode('password', password, true))) ||
+        (await attempt(credentialEntryCode('username', username, true))) ||
+        (await attempt(staySignedInCode()));
+      if (done) acted = true;
+      else idle += 1;
+      await this.callMcp('playwright', 'browser_wait_for', { time: done ? 3 : 2 }, timeout, ctx.signal);
+      snap = await this.snapshotText(ctx, timeout);
+    }
+    if (!acted) return undefined;
+    if (onSignInPage(pageInfo(snap)?.url)) {
+      this.log('the configured test account did not finish signing in; the sign-in page is still open');
+      return snap;
+    }
+    this.log('signed in with the configured test account');
+    return `Signed in with the configured test account (the saved session had expired).\n${snap}`;
+  }
+
   private async snapshotText(ctx: Parameters<AgentOrchestrator['dispatch']>[1], timeout: number): Promise<string> {
     const snap = await this.callMcp('playwright', 'browser_snapshot', {}, timeout, ctx.signal);
     const raw = responseText(snap.content);
-    if (!snap.isError) this.learnFromResult('browser_snapshot', {}, raw, ctx);
+    if (!snap.isError) {
+      this.learnFromResult('browser_snapshot', {}, raw, ctx);
+      for (const [ref, label] of refLabels(raw)) this.seenRefs.set(ref, label);
+    }
     return raw;
   }
 
@@ -1674,6 +1820,16 @@ export class AgentOrchestrator {
     }
     return paths;
   }
+}
+
+/** AGENT_TEST_TIMEOUT_MS when it is set; otherwise four minutes, or more for a case long enough to need it. */
+export function timeBudget(timeoutMs: number | undefined, stepCount: number): number {
+  return timeoutMs ?? Math.max(DEFAULT_TEST_TIMEOUT_MS, stepCount * SECONDS_PER_STEP * 1000);
+}
+
+/** AGENT_MAX_TOKENS_PER_TEST when it is set; otherwise 200,000 new tokens, or more for a case long enough to need it. */
+export function tokenBudget(maxTokens: number | undefined, stepCount: number): number {
+  return maxTokens ?? Math.max(DEFAULT_MAX_TOKENS_PER_TEST, stepCount * TOKENS_PER_STEP);
 }
 
 /** AGENT_MAX_STEPS, or more for a case long enough to need it. */

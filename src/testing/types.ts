@@ -43,6 +43,11 @@ export interface TestCase {
     /** Not filled from another case. A value belongs to the case that created it. */
     carried?: Array<{ name: string; from: string }>;
   };
+  /**
+   * Values that earlier cases of this run recorded and passed, for steps that name those cases
+   * ("the purchase order number assigned in TC-S2P-083"). Shown to the agent; nothing is substituted.
+   */
+  priorValues?: Array<{ from: string; name: string; value: string }>;
 }
 
 export type StepStatus = 'passed' | 'failed' | 'skipped' | 'blocked';

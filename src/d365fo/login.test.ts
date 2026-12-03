@@ -4,11 +4,16 @@ import { runInNewContext } from 'node:vm';
 import { credentialEntryCode, trustedRunCodeTool } from './login.js';
 
 const secret = 'fake-password-for-isolated-tests';
-function fixture(over: { origin?: string; name?: string; type?: string; action?: string; hidden?: boolean; nested?: boolean; duplicate?: boolean; redirectOnInput?: boolean } = {}) {
+function fixture(over: { origin?: string; name?: string; type?: string; action?: string; hidden?: boolean; nested?: boolean; duplicate?: boolean; redirectOnInput?: boolean; nextButton?: boolean } = {}) {
   const location = { href: `${over.origin ?? 'https://login.microsoftonline.com'}/tenant/login`, origin: over.origin ?? 'https://login.microsoftonline.com' };
   const events: string[] = [];
   let submitted = false;
-  const form = { method: 'post', action: over.action ?? `${location.origin}/tenant/login`, requestSubmit() { submitted = true; } };
+  let clicked = false;
+  const form: Record<string, unknown> = { method: 'post', action: over.action ?? `${location.origin}/tenant/login`, requestSubmit() { submitted = true; } };
+  if (over.nextButton) {
+    const button = { form, disabled: false, getClientRects: () => [{}], click() { clicked = true; } };
+    form.querySelector = (sel: string) => (sel === '#idSIButton9' ? button : null);
+  }
   class Input {
     name = over.name ?? 'passwd'; type = over.type ?? 'password'; id = 'i0118';
     disabled = false; readOnly = false; isConnected = true; form = form; private stored = '';
@@ -31,7 +36,7 @@ function fixture(over: { origin?: string; name?: string; type?: string; action?:
     getComputedStyle: () => ({ visibility: 'visible', display: 'block', opacity: '1' }),
   };
   return {
-    control, events, submitted: () => submitted,
+    control, events, submitted: () => submitted, clicked: () => clicked,
     execute: (submit = true) => runInNewContext(`(${credentialEntryCode('password', secret, submit)})`, context)({ evaluate: (fn: (input: unknown) => unknown, input: unknown) => fn(input) }),
   };
 }
@@ -65,6 +70,13 @@ describe('atomic credential entry', () => {
       assert.equal(page.submitted(), false);
     });
   }
+
+  it("presses the form's own Next button instead of submitting natively, so Microsoft's script runs", async () => {
+    const page = fixture({ nextButton: true });
+    await page.execute();
+    assert.equal(page.clicked(), true);
+    assert.equal(page.submitted(), false);
+  });
 
   it('does not submit if the page or form changes during input events', async () => {
     const page = fixture({ redirectOnInput: true });
