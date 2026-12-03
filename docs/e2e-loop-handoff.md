@@ -32,6 +32,15 @@ env -u ANTHROPIC_BASE_URL AGENT_VERBOSE=true node dist/cli/index.js run --plan 2
 - Cost seen: roughly $1–2 per case on Sonnet; a 10-case suite 24 run is about $15–20. **Credits ran out on 2026-12-03**; the next run needs funded credits (Kilo at https://app.kilo.ai/profile).
 - Keys live only in the desktop app's `ai.env` or a gitignored local file. Never paste or commit them.
 
+## Where the tokens go (measured 2026-12-03)
+
+From the `[agent] tokens:` lines of the three Sonnet suite 24 logs (`reports/loop/run-s24-sonnet{1,2,3}.log`), priced at Sonnet list rates (input $3, cache read $0.30, cache write $3.75, output $15 per million):
+
+- About 30k input tokens per turn, 85–91% served from the prompt cache, about 60 turns per case (up to 127). A full 10-case run is about 600 turns and $12–15.
+- **Every cache miss followed a context collapse** (135 of 135, 139 of 139, 89 of 89). Collapsing the previous snapshot each turn rewrote history, so the next call re-paid the whole history at the cache-write rate. That was $4.5–6.6 of each run and nearly all of the "new tokens" that tripped the per-case token budget (5 of 10 cases in sonnet1 stopped on it). `src/agent/context.ts` now collapses in batches, so the history stays append-only between batches.
+- The fixed prefix (system prompt about 4k tokens, tool schemas about 13k) is cached but read on every turn: about $3 a run.
+- Output is about $1.5 a run. The rest is turn count: cases that wander (guessing menu-item URLs, retrying the same search) cost the most.
+
 ## What was fixed (PR #56) and why
 
 The first suite 24 baseline passed 0 of 10. Most blocks were the harness, not F&O:
