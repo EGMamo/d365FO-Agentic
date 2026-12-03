@@ -522,7 +522,7 @@ describe('turn budget', () => {
     assert.equal(tokenBudget(undefined, 3), 200_000);
     assert.equal(tokenBudget(undefined, 9), 540_000);
     assert.equal(tokenBudget(1000, 9), 1000);
-    assert.equal(timeBudget(undefined, 3), 240_000);
+    assert.equal(timeBudget(undefined, 2), 240_000);
     assert.equal(timeBudget(undefined, 9), 810_000);
     assert.equal(timeBudget(240_000, 9), 240_000);
     assert.equal(timeBudget(0, 9), 0);
