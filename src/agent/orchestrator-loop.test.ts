@@ -765,3 +765,21 @@ describe('a ref F&O re-rendered', () => {
     assert.match(sent.join('\n'), /did this on f6e6666, the same combobox "Supplier account"/);
   });
 });
+
+describe('model-assigned budget', () => {
+  it('asks the model to size the case before the first step and logs the result', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const seen: string[] = [];
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'b', name: 'set_budget', arguments: { turns: 30, seconds: 100, tokens: 90_000, reason: 'one page' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'report_step', arguments: { index: 1, status: 'passed' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_AUTO_BUDGET: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 5, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, PW_TRACE: 'off', AGENT_PREFLIGHT: 'off' } as AppConfig;
+    const llm = { name: 'fake', async complete(req: { tools?: Array<{ name: string }> }) { seen.push((req.tools ?? []).map((t) => t.name).join(',')); return turns.shift()!; } };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: '', isError: false }; } };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.equal(seen[0], 'set_budget');
+  });
+});

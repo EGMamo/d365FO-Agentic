@@ -19,6 +19,7 @@ import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepA
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
+import { planBudget, type CaseBudget } from './budget.js';
 import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, forgetLast, forgetPage, malformedQuery, isBrowserScreenshot, isBrowserFind, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
@@ -294,7 +295,7 @@ export class AgentOrchestrator {
         ? this.dependencyBlocked(tc, startedAt)
         : preflight && this.cfg.AGENT_PREFLIGHT !== 'partial' && preflight.missing.length
           ? this.preflightBlocked(tc, preflight, startedAt)
-          : await this.runAttempt(tc, signal, preflight);
+          : await this.runAttempt(tc, signal, preflight, await this.caseBudget(tc, signal));
     } catch (e) {
       if (!signal?.aborted) throw e;
       result = {
@@ -316,6 +317,18 @@ export class AgentOrchestrator {
   }
 
   /** The placeholder check, unless it is off (AGENT_PREFLIGHT=off). A check that could not be made does not stop the case. */
+  /**
+   * The turns, time and tokens this case may use: sized by the model from the case itself, within bounds. An explicit
+   * AGENT_TEST_TIMEOUT_MS or AGENT_MAX_TOKENS_PER_TEST is used exactly as set; AGENT_MAX_STEPS stays the turn minimum.
+   * AGENT_AUTO_BUDGET=false keeps the fixed per-step defaults.
+   */
+  private async caseBudget(tc: TestCase, signal?: AbortSignal): Promise<CaseBudget | undefined> {
+    if (this.cfg.AGENT_AUTO_BUDGET !== true || this.cfg.AGENT_DRY_RUN) return undefined;
+    const budget = await planBudget(tc, this.llm, { timeMs: this.cfg.AGENT_TEST_TIMEOUT_MS, tokens: this.cfg.AGENT_MAX_TOKENS_PER_TEST }, signal);
+    this.log(`budget (${budget.source}): ${budget.turns} turns, ${Math.round(budget.timeMs / 1000)}s, ${budget.tokens.toLocaleString('en')} tokens${budget.reason ? ` — ${budget.reason}` : ''}`);
+    return budget;
+  }
+
   private async preflight(tc: TestCase, signal?: AbortSignal): Promise<PreflightReport | undefined> {
     if (this.cfg.AGENT_PREFLIGHT === 'off') return undefined;
     try {
@@ -362,7 +375,7 @@ export class AgentOrchestrator {
     };
   }
 
-  private async runAttempt(tc: TestCase, signal?: AbortSignal, preflight?: PreflightReport): Promise<AttemptResult> {
+  private async runAttempt(tc: TestCase, signal?: AbortSignal, preflight?: PreflightReport, budget?: CaseBudget): Promise<AttemptResult> {
     signal?.throwIfAborted();
     const startedAt = new Date();
     const artifactsDir = join(this.cfg.REPORT_DIR, 'artifacts', tc.id, tc.parameters && tc.parameters.rows > 1 ? `row-${tc.parameters.row}` : '');
@@ -471,10 +484,10 @@ export class AgentOrchestrator {
     let emptyResponseNudge = false;
     const guard = new AttemptGuard({
       ...this.cfg,
-      AGENT_TEST_TIMEOUT_MS: timeBudget(this.cfg.AGENT_TEST_TIMEOUT_MS, tc.steps.length),
-      AGENT_MAX_TOKENS_PER_TEST: tokenBudget(this.cfg.AGENT_MAX_TOKENS_PER_TEST, tc.steps.length),
+      AGENT_TEST_TIMEOUT_MS: budget?.timeMs ?? timeBudget(this.cfg.AGENT_TEST_TIMEOUT_MS, tc.steps.length),
+      AGENT_MAX_TOKENS_PER_TEST: budget?.tokens ?? tokenBudget(this.cfg.AGENT_MAX_TOKENS_PER_TEST, tc.steps.length),
     });
-    const maxTurns = turnBudget(this.cfg.AGENT_MAX_STEPS, tc.steps.length);
+    const maxTurns = budget ? Math.max(this.cfg.AGENT_MAX_STEPS, budget.turns) : turnBudget(this.cfg.AGENT_MAX_STEPS, tc.steps.length);
     let turns = 0;
     let finished = false;
     // The preflight call counts toward the case's usage and token budget, but not toward its agent turns.

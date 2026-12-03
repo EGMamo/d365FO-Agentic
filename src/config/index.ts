@@ -170,6 +170,8 @@ const envSchema = z.object({
   AGENT_CONTEXT_KEEP_RECENT: z.coerce.number().int().min(0).default(3),
   // Before a case runs, look for unresolved placeholders (TBC, TBD, {{...}}) that stand for existing data or setup.
   // block: end such a case blocked at once, without opening the browser. partial: run only the other steps. off: no check.
+  // The model reads each case and sizes its turns, time and tokens within bounds. false: fixed per-step defaults.
+  AGENT_AUTO_BUDGET: z.preprocess((v) => (typeof v === 'string' ? !['false', '0', 'off', 'no'].includes(v.trim().toLowerCase()) : v), z.boolean().default(true)),
   AGENT_PREFLIGHT: z.preprocess((v) => (typeof v === 'string' ? v.trim().toLowerCase() || undefined : v), z.enum(['block', 'partial', 'off']).default('block')),
   // A case that needs a specific user role (or "act as" another user): true runs it as the signed-in user instead of blocking it.
   AGENT_IGNORE_USER_ROLE: z
