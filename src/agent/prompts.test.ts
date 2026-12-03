@@ -28,6 +28,13 @@ describe('case action rules', () => {
     assert.doesNotMatch(prompt, /Supplier requests|Supplier payment journal|SystemDefinedNewButton|Work items assigned to me/);
   });
 
+  it('states the repeat rules once and does not ask for a snapshot after every action', () => {
+    const prompt = baseSystemPrompt(cfg);
+    assert.equal(prompt.split('the same browser snapshot').length, 2);
+    assert.doesNotMatch(prompt, /After every action that opens or saves a form, or runs a lookup, take a fresh/);
+    assert.match(prompt, /read it instead of taking another `browser_snapshot`/);
+  });
+
   it('takes the page name the current step wrote', () => {
     assert.equal(stepSearchWords('Navigate to: One module > Another area > Words the step wrote. Then stop.', 'Other caption'), 'Words the step wrote');
     assert.equal(stepSearchWords('Open the page named here', 'page named here'), 'page named here');
