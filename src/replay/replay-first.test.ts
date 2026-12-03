@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { mkdtemp } from 'node:fs/promises';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import type { TestCase } from '../testing/types.js';
+import { loadReplayPlan, parseRecordedSpec, replayableStep, replayFirstSkipReason, replayRecordedSteps, replayStepCode } from './replay-first.js';
+import { renderSpec, writeSpec, type SpecInput } from './spec.js';
+import { fakePage, vmRunner } from './replay-first.fakes.js';
+
+const BASE = 'https://x.sandbox.operations.dynamics.com';
+const tc: TestCase = {
+  id: '30', source: 'devops', title: 'Create purchase order',
+  steps: [
+    { index: 1, action: 'Open purchase orders and create a new one for vendor @Vendor' },
+    { index: 2, action: 'Save the order', expected: 'A purchase order number is assigned' },
+  ],
+};
+
+function specInput(dir: string, testCase = tc, steps = [
+  { index: 1, code: ["await page.goto('" + BASE + "/?cmp=USMF&mi=PurchTableListPage');", "await page.getByTestId('SystemDefinedNewButton').click();", "await page.getByTestId('PurchTable_OrderAccount').fill('1001');"] },
+  { index: 2, code: ["await page.getByTestId('SystemDefinedSaveButton').click();", "await expect(page.getByTestId('PurchTable_PurchId')).toHaveValue('PO-000123');"] },
+]): SpecInput {
+  return {
+    cfg: { REPORT_DIR: dir, testsDir: path.join(dir, 'replay'), D365_BASE_URL: BASE, PW_BROWSER: 'chromium', PW_HEADLESS: true } as SpecInput['cfg'],
+    testCase: { ...testCase, parameterData: [{ names: ['Vendor'], rows: [{ Vendor: '1001' }] }], parameters: { row: 1, rows: 1, filled: ['Vendor'], unresolved: [] } },
+    rows: [{ Vendor: '1001' }], recordedRow: 0, setup: [], steps,
+    vars: [{ name: 'purchId', value: 'PO-000123', expression: "page.getByTestId('PurchTable_PurchId').inputValue()", step: 2, at: 2 }],
+    result: { outcome: 'passed', summary: 'ok' },
+  };
+}
+
+describe('parseRecordedSpec', () => {
+  it('reads back each step block of a generated spec, with data and variable references kept', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'replay-first-'));
+    const parsed = parseRecordedSpec(renderSpec(specInput(dir)))!;
+    assert.deepEqual([...parsed.steps.keys()], [1, 2]);
+    assert.ok(parsed.steps.get(1)!.some((l) => l.includes("page.goto('./?cmp=USMF&mi=PurchTableListPage')")), 'URLs stay environment-relative');
+    assert.ok(parsed.steps.get(1)!.some((l) => l.includes('.fill(data.Vendor)')), 'the data row is referenced, not the literal');
+    assert.ok(parsed.steps.get(2)!.some((l) => /toHaveValue\('PO-000123'\)/.test(l)), 'a check made before the capture keeps the literal it saw');
+    assert.ok(parsed.steps.get(2)!.at(-1)!.startsWith('vars.purchId = await'));
+    assert.ok(!parsed.steps.get(2)!.some((l) => l.startsWith('// Expected')), 'comments are not code');
+  });
+
+  it('refuses a file that is not in the generated shape', () => {
+    assert.equal(parseRecordedSpec("    await test.step('Step 1: x', async () => {\n      await page.click('a');\n"), undefined);
+  });
+});
+
+describe('replayableStep', () => {
+  it('needs recorded code, and a recorded check when the step has an expected result', () => {
+    assert.deepEqual(replayableStep(['await page.click()'], undefined), { ok: true });
+    assert.equal(replayableStep(['// TODO: no browser actions were recorded for this step – add them or verify manually.'], undefined).ok, false);
+    assert.equal(replayableStep(undefined, undefined).ok, false);
+    const unchecked = replayableStep(['await page.getByTestId("Save").click();'], 'Order is saved');
+    assert.equal(unchecked.ok, false);
+    assert.match((unchecked as { reason: string }).reason, /no check/);
+    assert.deepEqual(replayableStep(["await expect(page.getByText('Saved')).toBeVisible();"], 'Order is saved'), { ok: true });
+  });
+});
+
+describe('replayFirstSkipReason', () => {
+  it('leaves cases that use another case\'s values to the agent', () => {
+    assert.equal(replayFirstSkipReason(tc), undefined);
+    assert.match(replayFirstSkipReason({ ...tc, steps: [{ index: 1, action: 'Open the purchase order assigned in TC-S2P-083' }] })!, /another test case/);
+    assert.match(replayFirstSkipReason({ ...tc, priorValues: [{ name: 'PurchId', value: 'PO-1', from: '30' }] })!, /earlier cases/);
+  });
+});
+
+describe('replayStepCode', () => {
+  it('runs in a sandbox that has only page: relative URLs, data, captured vars and the D365 wait work', async () => {
+    const page = fakePage({ PurchTable_PurchId: 'PO-000777' });
+    const run = vmRunner(page);
+    const res = await run(replayStepCode([
+      "await page.goto('./?cmp=USMF&mi=PurchTableListPage');",
+      'await waitForD365(page);',
+      'await page.getByTestId("PurchTable_OrderAccount").fill(data.Vendor);',
+      'vars.purchId = await page.getByTestId("PurchTable_PurchId").inputValue();',
+      'await expect(page.getByTestId("PurchTable_PurchId")).toHaveValue(vars.purchId);',
+      'await new Promise(f => setTimeout(f, 1000));',
+    ], { Vendor: '1001' }, { earlier: 'kept' }, BASE));
+    assert.deepEqual(res, { ok: true, vars: { earlier: 'kept', purchId: 'PO-000777' } });
+    assert.deepEqual(page.calls, [`goto ${BASE}/?cmp=USMF&mi=PurchTableListPage`, "fill getByTestId('PurchTable_OrderAccount') 1001"]);
+  });
+
+  it('fails a check that does not hold, supports .not, and refuses matchers it does not implement', async () => {
+    const page = fakePage({ Status: 'Draft' }, ['Error']);
+    const run = vmRunner(page);
+    const failed = await run(replayStepCode(["await expect(page.getByTestId('Status')).toHaveValue('Confirmed');"], {}, {}, BASE));
+    assert.equal(failed.ok, false);
+    assert.match((failed as { error: string }).error, /Replay check failed: expect\(getByTestId\('Status'\)\)\.toHaveValue \(value "Draft"\)/);
+    assert.deepEqual(await run(replayStepCode(["await expect(page.getByText('Error')).not.toBeVisible();", "await expect(page.getByTestId('Status')).toContainText('Dra');"], {}, {}, BASE)), { ok: true, vars: {} });
+    const unknown = await run(replayStepCode(["await expect(page.getByTestId('Grid')).toMatchAriaSnapshot(`- row`);"], {}, {}, BASE));
+    assert.equal(unknown.ok, false);
+    assert.match((unknown as { error: string }).error, /cannot check expect\(\.\.\.\)\.toMatchAriaSnapshot/);
+  });
+});
+
+describe('replayRecordedSteps', () => {
+  it('replays a passing recording end to end and reports each checked step as verified', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'replay-first-'));
+    const input = specInput(dir);
+    writeSpec(input);
+    const loaded = loadReplayPlan(input.cfg, input.testCase, { Vendor: '1002' });
+    assert.ok('plan' in loaded);
+    assert.equal(loaded.plan.data.Vendor, '1002', 'this run\'s parameter value wins over the saved row');
+    const page = fakePage({ PurchTable_PurchId: 'PO-000123' });
+    const out = await replayRecordedSteps(input.testCase, loaded.plan, BASE, vmRunner(page));
+    assert.equal(out.handoff, undefined);
+    assert.deepEqual(out.replayed.map((s) => [s.index, s.status, s.verified]), [[1, 'passed', undefined], [2, 'passed', true]]);
+    assert.deepEqual(out.vars, { purchId: 'PO-000123' }, 'captured values come back for later steps and cases');
+    assert.ok(page.calls.includes("fill getByTestId('PurchTable_OrderAccount') 1002"));
+  });
+
+  // A check of a number F&O generates (a new PO number) cannot hold on the next run: the step goes to the agent.
+  it('hands over at the first step that fails, with the error', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'replay-first-'));
+    const input = specInput(dir);
+    writeSpec(input);
+    const loaded = loadReplayPlan(input.cfg, input.testCase);
+    assert.ok('plan' in loaded);
+    const out = await replayRecordedSteps(input.testCase, loaded.plan, BASE, vmRunner(fakePage({ PurchTable_PurchId: 'PO-000124' })));
+    assert.deepEqual(out.replayed.map((s) => s.index), [1]);
+    assert.equal(out.handoff?.index, 2);
+    assert.match(out.handoff!.reason, /The recorded actions failed: Replay check failed/);
+  });
+
+  it('does not start from a draft (fixme) recording or a missing one', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'replay-first-'));
+    const input = specInput(dir);
+    assert.deepEqual(loadReplayPlan(input.cfg, input.testCase), { skip: 'no recording yet' });
+    const { specFile } = writeSpec({ ...input, result: { outcome: 'failed', summary: 'x' } });
+    assert.match(fs.readFileSync(specFile, 'utf8'), /test\.fixme/);
+    assert.deepEqual(loadReplayPlan(input.cfg, input.testCase), { skip: 'the recording did not pass (fixme)' });
+  });
+});

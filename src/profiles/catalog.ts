@@ -105,6 +105,14 @@ export const FIELD_CATALOG: FieldSpec[] = [
   },
   {
     group: 'Dynamics 365 F&O',
+    key: 'AGENT_REPLAY_FIRST',
+    label: 'Start from the recording',
+    options: ['', 'false', 'true'],
+    advanced: true,
+    help: 'true: a case with a passing recording is replayed in the agent\'s browser with no model; the agent takes over only at the first step the recording cannot do or check. false (default): the agent runs every step.',
+  },
+  {
+    group: 'Dynamics 365 F&O',
     key: 'AGENT_REPLAY_DIR',
     label: 'Replay project folder',
     advanced: true,
