@@ -79,22 +79,45 @@ describe('compactHistory', () => {
     assert.equal(msgs[0].content, 'Run the test');
   });
 
-  it('keeps only the latest page snapshot when the model is called again', () => {
-    const msgs = snapshots(2);
-    assert.equal(compactHistory(msgs, 3), 1);
-    const tools = msgs.filter((m) => m.role === 'tool');
-    assert.ok(isStub(tools[0]));
-    assert.match(tools[1].content, /snapshot 2/);
+  it('leaves stale page snapshots in place until more than keepRecent pile up', () => {
+    const msgs = snapshots(4);
+    assert.equal(compactHistory(msgs, 3), 0, 'three stale snapshots are within the window');
+    assert.ok(!msgs.some(isStub));
   });
 
-  it('does not resend a full tool payload that is already later in the turn', () => {
+  it('then collapses every stale snapshot at once and keeps the latest', () => {
+    const msgs = snapshots(5);
+    assert.equal(compactHistory(msgs, 3), 4);
+    const tools = msgs.filter((m) => m.role === 'tool');
+    assert.deepEqual(tools.map(isStub), [true, true, true, true, false]);
+    assert.match(tools[4].content, /snapshot 5/);
+  });
+
+  it('keeps the sent history a prefix of the next request between batches, so the prompt cache holds', () => {
+    const msgs: LlmMessage[] = [{ role: 'user', content: 'Run the test' }];
+    let sent = '';
+    let rewrites = 0;
+    for (let i = 1; i <= 40; i++) {
+      msgs.push({ role: 'assistant', content: '', toolCalls: [{ id: `c${i}`, name: 'playwright__browser_click', arguments: {} }] });
+      msgs.push(tool('playwright__browser_click', page(`snapshot ${i}`), `c${i}`));
+      compactHistory(msgs, 3);
+      const now = JSON.stringify(msgs);
+      if (sent && !now.startsWith(sent.slice(0, -1))) rewrites++;
+      sent = now;
+    }
+    assert.ok(rewrites <= 10, `one rewrite per batch of four snapshots, saw ${rewrites} in 40 turns`);
+  });
+
+  it('collapses an earlier copy of a repeated payload with the next batch', () => {
     const msgs = history(1);
     const again = tool('d365__data_find_entities_sql', msgs[2].content, 'c2');
     msgs.push({ role: 'assistant', content: '', toolCalls: [{ id: 'c2', name: 'd365__data_find_entities_sql', arguments: {} }] }, again);
-    assert.equal(compactHistory(msgs, 3), 1);
+    assert.equal(compactHistory(msgs, 3), 0, 'a repeat alone does not rewrite the history');
+    msgs.push(...history(6).slice(1));
+    compactHistory(msgs, 3);
     const tools = msgs.filter((m) => m.role === 'tool');
-    assert.ok(isStub(tools[0]));
-    assert.equal(tools[1].content, again.content);
+    assert.ok(isStub(tools[0]) && isStub(tools[1]));
+    assert.ok(tools.slice(-3).every((m) => !isStub(m)));
   });
 
   it('is disabled by keepRecent 0', () => {

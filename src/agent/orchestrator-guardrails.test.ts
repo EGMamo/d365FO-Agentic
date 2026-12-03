@@ -232,14 +232,14 @@ describe('context compaction in the run loop', () => {
   const stubbed = (m: LlmMessage) => m.content.startsWith('[Omitted older tool result');
   const snapshots = (n: number) => [...Array.from({ length: n }, (_, i) => call('playwright__browser_snapshot', { n: i }, `s${i}`)), ...reportAll(), finish()];
 
-  it('keeps only the latest snapshot and the pairing intact', async () => {
+  it('keeps the latest snapshot, at most keepRecent stale ones, and the pairing intact', async () => {
     const h = harness(snapshots(12), { AGENT_MAX_REPEATED_CALLS: 0, AGENT_CONTEXT_KEEP_RECENT: 3 }, [], page);
     const res = await h.run();
     assert.equal(res.outcome, 'passed');
     const last = h.requests.at(-1)!.messages.filter((m) => m.role === 'tool');
     assert.equal(last.length, 14, '12 snapshots and 2 step reports');
-    assert.ok(stubbed(last[0]) && stubbed(last[10]), 'earlier snapshots are dropped');
-    assert.equal(last.slice(0, 12).filter((m) => !stubbed(m)).length, 1, 'only the latest snapshot is resent');
+    assert.ok(stubbed(last[0]) && stubbed(last[7]), 'earlier snapshots are dropped in batches');
+    assert.ok(last.slice(0, 12).filter((m) => !stubbed(m)).length <= 4, 'the latest snapshot and at most three stale ones are resent');
     assert.ok(!stubbed(last[11]));
     assert.deepEqual(last.map((m) => m.toolCallId), [...Array.from({ length: 12 }, (_, i) => `s${i}`), 'r1', 'r2']);
   });
