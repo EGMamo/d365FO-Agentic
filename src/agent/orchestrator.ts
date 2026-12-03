@@ -61,8 +61,8 @@ function companyHomeUrl(baseUrl: string, company: string): string {
 const TURNS_PER_STEP = 14;
 /** Live F&O steps took 35 to 60 seconds each on a strong model; leave room for a slow page. */
 const SECONDS_PER_STEP = 90;
-/** New tokens (input minus cache reads, plus output) a step may use; live cases used 25,000 to 50,000 a step. */
-const TOKENS_PER_STEP = 60_000;
+/** New tokens (input minus cache reads, plus output) a step may use; live cases used 60,000 to 90,000 a step. */
+const TOKENS_PER_STEP = 120_000;
 /** How often a page still on the F&O splash is checked, and the longest wait before it is reloaded once. */
 const SPLASH_POLL_MS = 1000;
 const SPLASH_RELOAD_AFTER_MS = 30000;

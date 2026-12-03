@@ -519,8 +519,8 @@ describe('turn budget', () => {
   it('scales with the number of steps but never goes below AGENT_MAX_STEPS', () => {
     assert.equal(turnBudget(40, 2), 40);
     assert.equal(turnBudget(40, 20), 280);
-    assert.equal(tokenBudget(undefined, 3), 200_000);
-    assert.equal(tokenBudget(undefined, 9), 540_000);
+    assert.equal(tokenBudget(undefined, 1), 200_000);
+    assert.equal(tokenBudget(undefined, 9), 1_080_000);
     assert.equal(tokenBudget(1000, 9), 1000);
     assert.equal(timeBudget(undefined, 2), 240_000);
     assert.equal(timeBudget(undefined, 9), 810_000);

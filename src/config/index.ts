@@ -138,7 +138,7 @@ const envSchema = z.object({
   // Unset: four minutes, or 90 seconds a step for a longer case. Set: exactly this (0 = off).
   AGENT_TEST_TIMEOUT_MS: z.coerce.number().int().min(0).optional(),
   // New tokens per case: input minus cache reads, plus output. A resent prompt is not counted again.
-  // Unset: 200,000 new tokens, or 60,000 a step for a longer case. Set: exactly this (0 = off).
+  // Unset: 200,000 new tokens, or 120,000 a step for a longer case. Set: exactly this (0 = off).
   AGENT_MAX_TOKENS_PER_TEST: z.coerce.number().int().min(0).optional(),
   AGENT_MAX_CONSECUTIVE_ERRORS: z.coerce.number().int().min(0).default(5),
   AGENT_MAX_UNREACHABLE_TARGETS: z.coerce.number().int().min(0).default(3),
