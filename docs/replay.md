@@ -36,6 +36,20 @@ npx playwright test
 
 The generated config writes HTML, JUnit and JSON reports and retains traces, screenshots and video on failure. `@playwright/test` is pinned exactly to the app's Playwright runtime, `1.64.0-alpha-1789764292000`; `@playwright/mcp` remains `0.0.82`.
 
+## Replay first, agent on a miss (proof of concept)
+
+`run --replay-first` (or `AGENT_REPLAY_FIRST=true`, **Start from the recording** in Settings) starts each case from its passing recording instead of from the model. Off by default.
+
+- The case's spec (`tests/TC-<id>-*.spec.ts`) is read back and run **in the agent's own browser**, one step per call to Playwright MCP's trusted run-code tool. No model is called: no budget sizing, no preflight, no turns.
+- A step is replayed only when its recording has actions and, if the step has an expected result, a recorded check (`expect(...)` from a `browser_verify_*` call). Actions that merely ran are never reported as a verified result.
+- The first step that throws, has nothing recorded, or has no recorded check is handed to the agent. The replayed steps are already reported as passed and verified; the agent is told which step to start at and why, and works on the page the replay left.
+- A case whose every step replays passes with zero tokens. Values the recording captures (`vars.*`) are returned as the case's data, as `capture_value` would.
+- Not replayed (the agent runs them as before): cases with no recording, draft (`test.fixme`) recordings, and cases that use another case's values (`priorValues`, or a step that names another `TC-` id), because the recording holds that earlier run's document number.
+- The run-code sandbox has only `page`, so the replay defines the spec's helpers itself: `waitForD365`, `data`, `vars`, relative `page.goto('./…')` resolved against `D365_BASE_URL`, and a subset of `expect` (`toBeVisible`, `toBeHidden`, `toBeChecked`, `toBeEnabled`, `toBeDisabled`, `toHaveValue`, `toHaveText`, `toContainText`, `toHaveCount`, and `.not`). Any other matcher hands the step to the agent.
+- The code run is the spec the app generated in the replay project. Anyone who can edit that project can already run code through `replay`; replay-first runs the same code in the Playwright MCP process. Keep the replay folder as protected as the saved sign-in.
+
+Known gaps: a check of a number F&O generates (a new order number) cannot hold on a later run, so that step goes to the agent; a step the agent heals is not written back into the passing spec yet.
+
 ## Shared steps and parameter iterations
 
 Nested ADO `compref` shared steps are expanded with their action paths and shared-step IDs. Direct dependencies are read in batches of at most 200 and cached; nested dependencies use the same cache. An unreadable or recursive dependency creates an explicit case problem and a preflight blocked result **before any model or browser execution**. The remaining steps are never presented as a complete test.

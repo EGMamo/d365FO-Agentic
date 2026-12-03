@@ -169,8 +169,10 @@ export function testCaseUserPrompt(
   unclassified?: { company: string; ignoreUserRole: boolean; judge?: boolean },
   /** Repeat the signed-in-user rule next to the steps. A named "Sign in as …" is easy to treat as a second account when it only appears in the system rules. */
   actAsSignedIn = false,
+  /** Steps the saved recording already ran (replay first), and the step the agent starts at. */
+  handoff?: { replayed: number[]; next: number; reason: string },
 ): string {
-  const first = tc.steps.find((s) => !preBlocked.some((b) => b.index === s.index));
+  const first = tc.steps.find((s) => !preBlocked.some((b) => b.index === s.index) && !handoff?.replayed.includes(s.index));
   const actionLine = first ? stepActionLine(first.action) : '';
   return [
     `Test case #${tc.id}: ${tc.title}`,
@@ -235,6 +237,15 @@ export function testCaseUserPrompt(
     ...(actAsSignedIn || unclassified?.ignoreUserRole
       ? [
           'Steps that say "Sign in as <person>", "as the approver", or name a user role are done as the user already signed in. Do not block the step and do not start another sign-in. Do the approval action the step names, on the document already open. Say "done as the signed-in user, not as <name>". Report cause "no_access" only after F&O itself refuses the action.',
+          '',
+        ]
+      : []),
+    ...(handoff
+      ? [
+          handoff.replayed.length
+            ? `Steps ${handoff.replayed.join(', ')} were replayed from this case's saved recording and passed with their recorded checks; they are already reported. The browser is on the page they left. Do not repeat them.`
+            : 'This case\'s saved recording was replayed up to its first step; the browser is on the page it left.',
+          `Start at step ${handoff.next}. The recording could not do it: ${handoff.reason}`,
           '',
         ]
       : []),
