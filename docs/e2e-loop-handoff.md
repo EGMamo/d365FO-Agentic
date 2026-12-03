@@ -53,14 +53,44 @@ The first suite 24 baseline passed 0 of 10. Most blocks were the harness, not F&
 
 Several of these reverse parts of the Nov 29 stack (#50–53): the 1,000-char cap, step-scoped hold memory, errored reads counting as observations, and the rule that no value leaves its case.
 
-## Results so far (suite 24, Sonnet via Kilo)
+## Progress: suite 24, latest result per case (Sonnet via Kilo, 2026-12-03)
 
-- **Pass:** TC-S2P-083 (create PO), TC-S2P-088 (confirm PO, using 083's PO).
-- **093:** failed at step 2, "PO not listed in the Receipts FastTab after Update for warehouse 11". Not diagnosed.
-- **118, 119, 129:** 118 timed out; 119 finished all steps but hit the token budget (before auto budgets) then credits; 129 found no payment line (needs data from the invoice cases).
-- **Environment, not code:** 094 and 095 fail posting a product receipt, "No cost rollup is found for item T0100" (activate the item's cost price in USMF). 073 uses requested dates of 2026-11-24, which F&O now rejects as past; the dates need updating in Azure DevOps. 072 expects an "Add items" button; the sandbox offers Add line / Add products / External catalogues, so the step wording needs changing.
-- Suite 35 has not been run.
-- Every run of 083 leaves a draft purchase order in USMF.
+Baseline before any fix (Haiku, 2026-12-02): 0 of 10 passed, all blocked. Now 2 of 10 pass.
+
+| Case | Title | Result | Why |
+|---|---|---|---|
+| 072 [34] | Purchase requisition with catalog lines | Blocked at step 4 (3 steps pass) | The step says "Add items"; this sandbox's toolbar has Add line / Add products / External catalogues. Test wording, not code |
+| 073 [27] | Noncatalog requisition line | Failed at step 6 (5 of 7 pass) | Requested date 2026-11-24 is now in the past; F&O rejects "must not be before today". Test data |
+| 083 [30] | Create purchase order | **Pass (7/7)** | Needed every harness fix below; fails on Haiku, passes on Sonnet |
+| 088 [29] | Confirm purchase order | **Pass** | Used the PO that 083 created (carry between cases works) |
+| 093 [25] | Register arrival | Failed at step 2 | "PO not listed in the Receipts FastTab after Update for warehouse 11". Not diagnosed: check the PO's delivery warehouse/site and whether the Arrival overview needs the PO's inbound-order setup |
+| 094 [26] | Partial product receipt | Failed at step 4 | "No cost rollup is found for item T0100". F&O setup |
+| 095 [33] | Full product receipt | Blocked at step 4 | Same cost rollup gap |
+| 118 [28] | Vendor invoice from PO | Timed out at step 2 | Slow Purchase update dialog; needs a receipt (094/095) to match, so also blocked by the cost gap |
+| 119 [32] | Non-PO vendor invoice | Completed all 7 steps but hit the token budget; later run stopped by credits | Not yet rerun with the model-assigned budgets |
+| 129 [31] | Vendor payment journal | Failed at step 1 | No payment line to settle; depends on the invoice cases |
+
+Suite 35 has not been run. Every run of 083 leaves a draft purchase order in USMF.
+
+## Findings
+
+**Root causes in the harness (fixed in PR #56):** the agent could not sign in unaided; tool results were cut at 1,000 characters so it never saw a dialog; the app closed the dialog a step had just opened; snapshots and finds were refused after the page had changed; refs went stale as F&O re-rendered; screenshots it cannot see ate its turns; the budgets were flat and too small; no value moved between cases. See the table above for each fix.
+
+**Model:** the saved Haiku model cannot work F&O dialogs even with all fixes. Sonnet passes. Free models (Kilo, OpenCode, Gemini free tier) are rate-limited or too weak.
+
+**Sandbox / environment (needs a person in F&O, not code):**
+- Item T0100 has no cost rollup, so product receipts cannot post (blocks 094, 095, and through them 118 and probably 119/129).
+- USMF labels are UK English (Supplier, Purchase ledger, Stock management) while the steps are US English. The app now bridges this, but expect new wording gaps.
+- Date fields in the cases are fixed dates and go stale (see 073).
+
+**Test cases (needs editing in Azure DevOps):**
+- 072: replace "Add items" with the sandbox's actual controls ("Add products"), or enable the catalog feature.
+- 073: update 2026-11-24 to a date on or after the run date, or leave it unset so the agent picks one.
+- Cases that say "the number assigned in TC-S2P-083" only work when run in the same run as 083, in order.
+
+**Behaviour to know:** the agent sometimes reports a step it could not verify as unverified, and the app then does not count it as a pass (088 showed this once; the rerun passed). Do not loosen that.
+
+**Known risk of the changes:** several fixes reverse parts of the Nov 29 stack (#50 to #53). A future change that re-tightens the result cap or the hold memory will bring the dialog blindness back; the tests in `playwright-response.test.ts` and `orchestrator-loop.test.ts` cover it.
 
 ## Rules that kept this honest
 
