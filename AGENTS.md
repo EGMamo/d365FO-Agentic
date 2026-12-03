@@ -74,7 +74,7 @@ Staging checks the committed `desktop/runtime/package.json` against app dependen
 - `src/cli/` — CLI commands.
 - `src/{agent,config,core,d365fo,desktop,devops,knowledge,llm,mcp,net,profiles,replay,reporting,runtime,testing,ui,utils}/` — domain modules.
 - `desktop/shell/main.mjs` — Electron main; `desktop/app/web/*` — frontend pages.
-- `docs/` — architecture.md, chat.md, providers.md, d365fo.md, replay.md, self-learning.md, sandbox-checklist.md, azure-devops.md.
+- `docs/` — e2e-loop-handoff.md (live Azure DevOps e2e loop), architecture.md, chat.md, providers.md, d365fo.md, replay.md, self-learning.md, sandbox-checklist.md, azure-devops.md.
 
 ## Gitignored outputs (do not commit)
 `dist/`, `node_modules/`, `*.tsbuildinfo`, `.env*`, `*.log`, `reports/`, `artifacts/`, `traces/`, `screenshots/`, `videos/`, `.playwright-mcp/`, `.d365fo-session/`, `*storage-state*.json`, `knowledge/` (local), `.d365fo-agent/`, `.vscode/`, `.idea/`, and root-level `/*.png` and `/*snap*.md`.
