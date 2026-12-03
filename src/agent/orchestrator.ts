@@ -57,12 +57,12 @@ function companyHomeUrl(baseUrl: string, company: string): string {
   return url.toString();
 }
 /** Model turns a long case gets per test step when that is more than AGENT_MAX_STEPS: a step takes a few calls (act, snapshot, check, report). */
-/** A passing seven-step case took about six turns a step (open, act, check, report); leave room for one retry. */
-const TURNS_PER_STEP = 10;
-/** About what a passing case spent a step, with the same room. */
-const SECONDS_PER_STEP = 45;
-/** New tokens (input minus cache reads, plus output) a step may use; a passing seven-step case used about 12,000. */
-const TOKENS_PER_STEP = 30_000;
+/** A passing case took about six to ten turns a step on a strong model (open, act, check, report); leave room for a retry. */
+const TURNS_PER_STEP = 14;
+/** Live F&O steps took 35 to 60 seconds each on a strong model; leave room for a slow page. */
+const SECONDS_PER_STEP = 90;
+/** New tokens (input minus cache reads, plus output) a step may use; live cases used 25,000 to 50,000 a step. */
+const TOKENS_PER_STEP = 60_000;
 /** How often a page still on the F&O splash is checked, and the longest wait before it is reloaded once. */
 const SPLASH_POLL_MS = 1000;
 const SPLASH_RELOAD_AFTER_MS = 30000;
