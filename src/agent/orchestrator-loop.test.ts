@@ -492,6 +492,35 @@ describe('observations after the form is open', () => {
     assert.match(notes.find((note) => /next call must be an action/.test(note)) ?? '', /report_step/);
   });
 
+  it('tells a model that tries another reading tool after the hold why, instead of a bare refusal', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const notes: string[] = [];
+    const form = '### Page\n- Page URL: https://x/?cmp=USMF&mi=Records\n- Page Title: Open records -- Finance and Operations\n';
+    const call = (id: string, name: string): LlmCompleteResponse => ({ text: '', stopReason: 'tool_use', toolCalls: [{ id, name, arguments: { n: id } }] });
+    const turns: LlmCompleteResponse[] = [
+      call('open', 'playwright__browser_snapshot'), call('1', 'playwright__browser_snapshot'), call('2', 'playwright__browser_snapshot'), call('3', 'playwright__browser_snapshot'),
+      call('4', 'playwright__browser_snapshot'), call('5', 'playwright__browser_find'), call('6', 'playwright__browser_take_screenshot'),
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'blocked' } }] },
+    ];
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
+    } as AppConfig;
+    const llm = {
+      name: 'fake',
+      async complete(req: { messages: LlmMessage[] }) {
+        const last = req.messages.filter((m) => m.role === 'tool').at(-1);
+        if (last) notes.push(last.content);
+        return turns.shift()!;
+      },
+    };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: form, isError: false }; } };
+    await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    const held = notes.filter((note) => /held until you act/.test(note));
+    assert.equal(held.length, 3, 'the snapshot, the find and the screenshot after the hold each say why');
+    assert.ok(!notes.includes('Refused.'));
+  });
+
   it('does not count a refused call toward the step budget', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'orch-'));
     let n = 0;
