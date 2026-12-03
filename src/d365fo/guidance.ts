@@ -49,7 +49,7 @@ export function d365SystemGuidance(cfg: AppConfig): string {
     '- When you learn something reusable about a form (a field hidden on a collapsed FastTab, a dialog that follows Save), save it with `d365_page_note` so the next run knows it.',
     '',
     'Waiting:',
-    '- F&O forms load and refresh asynchronously. After every action that opens or saves a form, or runs a lookup, take a fresh `browser_snapshot` and confirm the page has settled (no busy or loading indicator, the expected control is present) before the next action.',
+    '- F&O forms load and refresh asynchronously. Actions wait for the page to settle. When a result already shows the page (a click or `d365_open_menu_item` usually does), read it instead of taking another `browser_snapshot`. Take a snapshot after typing or a key press, or when the result did not show the part of the page you need, or the page is still loading.',
     '- If something is still loading, use `browser_wait_for` (a short time or the expected text) once and snapshot again; do not repeat the same action to force it.',
     '- A tool call that exceeds its time budget returns a timeout error: snapshot and check the page state before retrying, and mark the step BLOCKED if the page never settles.',
     '',

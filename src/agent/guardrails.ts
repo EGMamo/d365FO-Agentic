@@ -11,6 +11,8 @@ import { checkNavigation } from '../d365fo/environment.js';
  * `<server>__<tool>` names the model sees; a trailing `*` matches a prefix.
  */
 const DEFAULT_ALLOWED_TOOLS: Record<string, readonly string[]> = {
+  // browser_drag, browser_resize, browser_close and browser_verify_list_visible are left out: none was called in 1,498
+  // live turns, and every offered tool's schema is resent on each model call. AGENT_ALLOWED_TOOLS_EXTRA brings one back.
   playwright: [
     'browser_navigate',
     'browser_navigate_back',
@@ -22,16 +24,12 @@ const DEFAULT_ALLOWED_TOOLS: Record<string, readonly string[]> = {
     'browser_fill_form',
     'browser_press_key',
     'browser_select_option',
-    'browser_drag',
     'browser_wait_for',
     'browser_tabs',
     'browser_handle_dialog',
     'browser_console_messages',
-    'browser_resize',
-    'browser_close',
     'browser_find',
     'browser_verify_element_visible',
-    'browser_verify_list_visible',
     'browser_verify_text_visible',
     'browser_verify_value',
   ],
