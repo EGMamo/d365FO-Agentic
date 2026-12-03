@@ -77,6 +77,17 @@ describe('tool allowlist enforcement', () => {
     assert.ok(names.includes('report_step') && names.includes('finish_test'));
   });
 
+  it('does not offer browser tools no live run used, unless they are opted into', async () => {
+    const unused = ['browser_drag', 'browser_resize', 'browser_close', 'browser_verify_list_visible'].map((name) => ({ server: 'playwright', name }));
+    const h = harness([finish()], {}, unused);
+    await h.run();
+    const names = (h.requests[0].tools ?? []).map((t) => t.name);
+    assert.ok(unused.every((t) => !names.includes(`playwright__${t.name}`)));
+    const extra = harness([finish()], { AGENT_ALLOWED_TOOLS_EXTRA: ['playwright__browser_drag'] }, unused);
+    await extra.run();
+    assert.ok((extra.requests[0].tools ?? []).some((t) => t.name === 'playwright__browser_drag'));
+  });
+
   it('refuses a hallucinated call to a hidden tool without reaching the MCP server, and reports it', async () => {
     const h = harness([call('playwright__browser_storage_state', {}), ...reportAll(), finish()]);
     const res = await h.run();

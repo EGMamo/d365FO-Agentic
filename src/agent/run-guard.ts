@@ -55,7 +55,7 @@ export const RECORDED_FORM_MESSAGE =
 export const OBSERVATION_LIMIT = 3;
 
 export const OBSERVATION_LIMIT_MESSAGE =
-  'The form for this step is open. The next call must be an action on that form, or report_step.';
+  `The form for this step is open and you have read it ${OBSERVATION_LIMIT} times. Snapshots, finds, screenshots and queries are held until you act: the next call must be an action on that form (click, type, select, press a key), or report_step.`;
 
 /** A missing-data verdict is rejected while the form for the step is open. The step stays in progress. */
 export const FORM_OPEN_MESSAGE =

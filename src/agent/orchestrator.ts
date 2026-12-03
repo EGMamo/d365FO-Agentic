@@ -554,7 +554,8 @@ export class AgentOrchestrator {
           if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${signature})`);
           messages.push({
             role: 'tool',
-            content: first ? content : REPEAT_REFUSAL,
+            // An observation hold covers every reading tool, so a different one tried next is told why, not just refused.
+            content: first || signature.startsWith('observation:') ? content : REPEAT_REFUSAL,
             toolCallId: call.id,
             toolName: call.name,
           });
