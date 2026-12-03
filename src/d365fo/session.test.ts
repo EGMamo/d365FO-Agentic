@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 import { validateForRun, type AppConfig } from '../config/index.js';
 import { buildDefaultManager } from '../mcp/registry.js';
 import { d365SystemGuidance } from './guidance.js';
-import { activeSessionFile, checkSession, interactiveSessionLogin, PLAYWRIGHT_SESSION_PACKAGE, probeBlocksRun, probeSession, sessionCommand, sessionLoginArgs, type ProbeFetch } from './session.js';
+import { activeSessionFile, checkSession, interactiveSessionLogin, isMicrosoftSignInHost, PLAYWRIGHT_SESSION_PACKAGE, probeBlocksRun, probeSession, sessionCommand, sessionLoginArgs, type ProbeFetch } from './session.js';
 
 const NOW = Date.UTC(2026, 0, 10, 12);
 const base = { D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_SESSION_MAX_AGE_HOURS: 12 };
@@ -150,6 +150,12 @@ describe('probeSession', () => {
 
   it('is skipped without a saved session', async () => {
     assert.equal((await probeSession({ ...base, D365_STORAGE_STATE: undefined })).state, 'skipped');
+  });
+  it('is expired when redirected to login.windows.net or another Microsoft sign-in host', async () => {
+    for (const loc of ['https://login.windows.net/common/oauth2/authorize?x=1', 'https://login.microsoft.com/x', 'https://sts.windows.net/t/']) {
+      assert.equal((await probeSession(await cfgFor(), reply(302, loc))).state, 'expired', loc);
+    }
+    assert.equal(isMicrosoftSignInHost('evil-login.windows.net.example.com'), false);
   });
   it('is expired when redirected to the Microsoft sign-in page', async () => {
     const r = await probeSession(await cfgFor(), reply(302, 'https://login.microsoftonline.com/common/oauth2/authorize?x=1'));

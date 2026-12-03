@@ -3,7 +3,8 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { AgentOrchestrator, turnBudget } from './orchestrator.js';
+import { AgentOrchestrator, MAX_REFUSALS_IN_A_ROW, timeBudget, tokenBudget, turnBudget } from './orchestrator.js';
+import { SCREENSHOT_NOTE, forgetLast, isObservation, malformedQuery, nextDataLookups } from './run-guard.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse, LlmMessage } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -73,8 +74,8 @@ describe('repeated tool call guard', () => {
     assert.equal((await build(dir, {}, mk, called).runTestCase(tc)).outcome, 'passed');
 
     n = 0; called.length = 0;
-    await build(dir, { AGENT_MAX_REPEATED_CALLS: 0, AGENT_MAX_STEPS: 5 }, () => nav(String(n++)), called).runTestCase(tc);
-    assert.equal(called.length, 5);
+    await build(dir, { AGENT_MAX_REPEATED_CALLS: 0, AGENT_MAX_STEPS: 16 }, () => nav(String(n++)), called).runTestCase(tc);
+    assert.equal(called.length, 16);
   });
 });
 
@@ -516,8 +517,15 @@ describe('observations after the form is open', () => {
 
 describe('turn budget', () => {
   it('scales with the number of steps but never goes below AGENT_MAX_STEPS', () => {
-    assert.equal(turnBudget(40, 5), 40);
-    assert.equal(turnBudget(40, 20), 80);
+    assert.equal(turnBudget(40, 2), 40);
+    assert.equal(turnBudget(40, 20), 280);
+    assert.equal(tokenBudget(undefined, 1), 200_000);
+    assert.equal(tokenBudget(undefined, 9), 1_080_000);
+    assert.equal(tokenBudget(1000, 9), 1000);
+    assert.equal(timeBudget(undefined, 2), 240_000);
+    assert.equal(timeBudget(undefined, 9), 810_000);
+    assert.equal(timeBudget(240_000, 9), 240_000);
+    assert.equal(timeBudget(0, 9), 0);
   });
 
   it('says the test ran out of model turns instead of "ended without a reason"', async () => {
@@ -526,8 +534,8 @@ describe('turn budget', () => {
     let n = 0;
     const res = await build(dir, { AGENT_MAX_REPEATED_CALLS: 0, AGENT_MAX_STEPS: 3 }, () => nav(String(n++)), called).runTestCase(tc);
     assert.equal(res.outcome, 'blocked');
-    assert.equal(called.length, 4);
-    assert.match(res.errorMessage ?? '', /used all 4 model turns \(AGENT_MAX_STEPS\).*step 1 was not reported/);
+    assert.equal(called.length, 14);
+    assert.match(res.errorMessage ?? '', /used all 14 model turns \(AGENT_MAX_STEPS\).*step 1 was not reported/);
     assert.equal(res.failureCategory, 'budget');
   });
 });
@@ -625,5 +633,153 @@ describe('unrelated dialog', () => {
     assert.deepEqual(called.find((c) => c.tool === 'browser_click')?.args, { target: 'e2', element: 'Close' });
     assert.match(notes[0], /does not contain the words of this step/);
     assert.match(notes[0], /Keep looking/);
+  });
+});
+
+describe('screenshots', () => {
+  it('count as an observation, like a snapshot or a find', () => {
+    assert.equal(isObservation('playwright__browser_take_screenshot'), true);
+    assert.equal(isObservation('playwright__browser_snapshot'), true);
+    assert.equal(isObservation('playwright__browser_click'), false);
+  });
+
+  it('tell the model it cannot see the image', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const sent: LlmMessage[][] = [];
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 's', name: 'playwright__browser_take_screenshot', arguments: {} }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF' } as AppConfig;
+    const llm = { name: 'fake', async complete(req: { messages: LlmMessage[] }) { sent.push(structuredClone(req.messages)); return turns.shift()!; } };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: 'saved', isError: false }; } };
+    await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.ok(JSON.stringify(sent.at(-1)).includes(SCREENSHOT_NOTE.slice(0, 60)));
+  });
+});
+
+describe('reading the page again', () => {
+  const call = (id: string, name: string, args: Record<string, unknown> = {}): LlmCompleteResponse => ({ text: '', stopReason: 'tool_use', toolCalls: [{ id, name: `playwright__${name}`, arguments: args }] });
+  const finish: LlmCompleteResponse = { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] };
+  const run = async (turns: LlmCompleteResponse[], failFirst = false) => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const called: string[] = [];
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, PW_TRACE: 'off' } as AppConfig;
+    const llm = { name: 'fake', async complete() { return turns.shift() ?? finish; } };
+    let n = 0;
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string) { called.push(tool); n += 1; return { content: 'page', isError: failFirst && n === 1 }; },
+    };
+    await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    return called.filter((t) => t !== 'browser_start_tracing' && t !== 'browser_stop_tracing');
+  };
+
+  it('runs the same snapshot again after a click changed the page', async () => {
+    const called = await run([call('1', 'browser_snapshot'), call('2', 'browser_snapshot'), call('3', 'browser_press_key', { key: 'Enter' }), call('4', 'browser_snapshot'), finish]);
+    assert.deepEqual(called.filter((t) => t === 'browser_snapshot').length, 2);
+    assert.ok(called.includes('browser_press_key'));
+  });
+
+  it('holds only an exact retry of a query F&O rejected as malformed', () => {
+    const args = { entity: 'PurchaseOrderHeadersV2', company: 'USMF', select: 'PurchaseOrderNumber,CreatedDateTime' };
+    const bad = { content: '{"error":"F&O answered 400: Could not find a property named \'CreatedDateTime\'"}', errored: true };
+    assert.equal(malformedQuery(bad), true);
+    assert.equal(malformedQuery({ content: '{"error":"Reading F&O data over OData is off."}', errored: true }), false);
+    let state = nextDataLookups({ step: 1, seen: [] }, 'd365_odata_query', args, 1).state;
+    state = forgetLast(state, 'd365_odata_query', args);
+    assert.equal(nextDataLookups(state, 'd365_odata_query', args, 1).hold, 'same');
+    assert.equal(nextDataLookups(state, 'd365_odata_query', { ...args, select: 'PurchaseOrderNumber' }, 1).hold, false);
+  });
+});
+
+describe('refused calls in a row', () => {
+  it('end the case instead of running until the timeout', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const called: string[] = [];
+    let n = 0;
+    const snap = (): LlmCompleteResponse => ({ text: '', stopReason: 'tool_use', toolCalls: [{ id: String(n++), name: 'playwright__browser_snapshot', arguments: {} }] });
+    const res = await build(dir, { AGENT_MAX_STEPS: 100 }, snap, called).runTestCase(tc);
+    assert.equal(res.outcome, 'blocked');
+    assert.equal(called.filter((t) => t === 'browser_snapshot').length, 1);
+    assert.equal(n, MAX_REFUSALS_IN_A_ROW + 1);
+    assert.match(res.errorMessage ?? '', /in a row were refused/);
+  });
+});
+
+describe('finding a US caption in a UK environment', () => {
+  it('looks for the UK caption in the same call when the US one is not on the page', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const finds: string[] = [];
+    const sent: string[] = [];
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: '1', name: 'playwright__browser_find', arguments: { text: 'Vendor account' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, PW_TRACE: 'off' } as AppConfig;
+    const llm = { name: 'fake', async complete(req: { messages: LlmMessage[] }) { sent.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift()!; } };
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string, args: Record<string, unknown>) {
+        if (tool !== 'browser_find') return { content: '', isError: false };
+        finds.push(String(args.text));
+        return { content: args.text === 'Supplier account' ? '### Result\nFound 1 match: - combobox "Supplier account" [ref=e7]' : '### Result\nNo matches found for "Vendor account".', isError: false };
+      },
+    };
+    await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.deepEqual(finds, ['Vendor account', 'Supplier account']);
+    assert.match(sent.join('\n'), /This environment says "Supplier account"[\s\S]*ref=e7/);
+  });
+});
+
+describe('a ref F&O re-rendered', () => {
+  it('does the action on the same control under its fresh ref', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const typed: string[] = [];
+    const sent: string[] = [];
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: '1', name: 'playwright__browser_snapshot', arguments: {} }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: '2', name: 'playwright__browser_type', arguments: { target: 'f4e6666', text: '1001' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, AGENT_FNO_AUTO_WAIT: false, PW_TRACE: 'off' } as AppConfig;
+    const llm = { name: 'fake', async complete(req: { messages: LlmMessage[] }) { sent.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift()!; } };
+    let snapshots = 0;
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string, args: Record<string, unknown>) {
+        if (tool === 'browser_snapshot') {
+          snapshots += 1;
+          const ref = snapshots === 1 ? 'f4e6666' : 'f6e6666';
+          return { content: `- dialog [ref=d1]:\n  - combobox "Supplier account" [active] [ref=${ref}]`, isError: false };
+        }
+        if (tool === 'browser_type') {
+          typed.push(String(args.target));
+          return args.target === 'f6e6666' ? { content: 'typed', isError: false } : { content: '### Error\nError: Ref f4e6666 not found in the current page snapshot. Try capturing new snapshot.', isError: true };
+        }
+        return { content: '', isError: false };
+      },
+    };
+    await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.deepEqual(typed, ['f4e6666', 'f6e6666']);
+    assert.match(sent.join('\n'), /did this on f6e6666, the same combobox "Supplier account"/);
+  });
+});
+
+describe('model-assigned budget', () => {
+  it('asks the model to size the case before the first step and logs the result', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const seen: string[] = [];
+    const turns: LlmCompleteResponse[] = [
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'b', name: 'set_budget', arguments: { turns: 30, seconds: 100, tokens: 90_000, reason: 'one page' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'report_step', arguments: { index: 1, status: 'passed' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_AUTO_BUDGET: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 5, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, PW_TRACE: 'off', AGENT_PREFLIGHT: 'off' } as AppConfig;
+    const llm = { name: 'fake', async complete(req: { tools?: Array<{ name: string }> }) { seen.push((req.tools ?? []).map((t) => t.name).join(',')); return turns.shift()!; } };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: '', isError: false }; } };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.equal(seen[0], 'set_budget');
   });
 });

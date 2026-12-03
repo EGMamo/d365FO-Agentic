@@ -76,7 +76,82 @@ const UK_TERMS: ReadonlyArray<[RegExp, string]> = [
   [/\bsales ledger\b/g, 'accounts receivable'],
   [/\bsuppliers\b/g, 'vendors'],
   [/\bsupplier\b/g, 'vendor'],
+  [/\bstock management\b/g, 'inventory management'],
+  [/\bcatalogues\b/g, 'catalogs'],
+  [/\bcatalogue\b/g, 'catalog'],
+  [/\benquiries\b/g, 'inquiries'],
 ];
+
+/** The US words the steps are written in, as an English (United Kingdom) client captions them, for the navigation search. */
+const US_TO_UK: ReadonlyArray<[RegExp, string]> = [
+  [/\baccounts payable\b/gi, 'purchase ledger'],
+  [/\baccounts receivable\b/gi, 'sales ledger'],
+  [/\binventory management\b/gi, 'stock management'],
+  [/\bvendors\b/gi, 'suppliers'],
+  [/\bvendor\b/gi, 'supplier'],
+  [/\bcatalogs\b/gi, 'catalogues'],
+  [/\bcatalog\b/gi, 'catalogue'],
+  [/\binquiries\b/gi, 'enquiries'],
+];
+
+/** The text in UK English captions, keeping the capital of each replaced word ("Vendor account" → "Supplier account"). */
+export function ukWording(text: string): string {
+  return US_TO_UK.reduce((t, [us, gb]) => t.replace(us, (found) => (/^[A-Z]/.test(found) ? gb[0].toUpperCase() + gb.slice(1) : gb)), text);
+}
+
+/** The words to type into the navigation search: as the step wrote them, then in UK English when that differs. */
+export function navigationSearchPhrases(words: string): string[] {
+  const uk = ukWording(words);
+  return uk === words ? [words] : [words, uk];
+}
+
+export interface NavigationOption {
+  /** The option as the search list shows it: the caption, then the module path. */
+  text: string;
+  ref: string;
+  selected: boolean;
+}
+
+/** The pages the navigation search lists, from a snapshot taken while its list is open. */
+export function navigationOptions(snapshot: string): NavigationOption[] {
+  const out: NavigationOption[] = [];
+  let inList = false;
+  let listIndent = -1;
+  for (const line of snapshot.split('\n')) {
+    const indent = line.match(/^ */)?.[0].length ?? 0;
+    if (/^\s*- listbox "Search for a page"/i.test(line)) {
+      inList = true;
+      listIndent = indent;
+      continue;
+    }
+    if (inList && line.trim() && indent <= listIndent) inList = false;
+    if (!inList) continue;
+    const m = /^\s*- option "((?:[^"\\]|\\.)+)"(.*)$/.exec(line);
+    const ref = m ? /\[ref=([^\]]+)\]/.exec(m[2])?.[1] : undefined;
+    if (m && ref) out.push({ text: m[1].replace(/\\"/g, '"'), ref, selected: /\[selected\]/.test(m[2]) });
+  }
+  return out;
+}
+
+/**
+ * The option that is the page a step names: its caption is the step's caption, and its module path is the step's
+ * path when the step wrote one (UK and US captions compare equal). Without a path, F&O's own first pick is taken when
+ * it is that caption. Anything less certain is left for the agent to choose.
+ */
+export function pickNavigationOption(options: readonly NavigationOption[], caption: string, modulePath: readonly string[] = []): NavigationOption | undefined {
+  const c = normalizeCaption(caption);
+  if (!c) return undefined;
+  const candidates = options
+    .map((o) => ({ o, t: normalizeCaption(o.text) }))
+    // Captions are in sentence case and a module path starts with a capital, so "Arrival overview" is not "Arrival".
+    .filter(({ o, t }) => t === c || (t.startsWith(`${c} `) && /^[A-Z0-9]/.test(o.text.slice(caption.trim().length).trim())))
+    .map(({ o, t }) => ({ o, rest: t.slice(c.length).trim() }));
+  const path = normalizeCaption(modulePath.join(' '));
+  if (path) {
+    return candidates.find(({ rest }) => rest === path)?.o ?? candidates.find(({ rest }) => path.startsWith(rest) && rest !== '' && rest.split(' ').length >= 2)?.o;
+  }
+  return candidates.find(({ o }) => o.selected)?.o ?? (candidates.length === 1 ? candidates[0].o : undefined);
+}
 
 /** Caption comparison: lower case, punctuation folded, and UK words mapped onto the listed US words. */
 export function normalizeCaption(s: string): string {

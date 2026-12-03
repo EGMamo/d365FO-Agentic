@@ -33,6 +33,8 @@ export interface LlmToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  /** Provider data that must go back with this call as it came (Gemini's `thought_signature`). Never shown to the model. */
+  providerData?: unknown;
 }
 
 export interface LlmCompleteRequest {

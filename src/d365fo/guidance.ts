@@ -36,6 +36,7 @@ export function d365SystemGuidance(cfg: AppConfig): string {
     '- Only if it says the page is not known, search for the caption the step wrote, then use the navigation pane as a last resort. Stop if that search fails.',
     '- After a save, a lookup or a New/Edit click, wait for the "Please wait" overlay to clear before the next action.',
     '- Detail forms follow a header/lines pattern; use tab captions (General, Setup, etc.) to reveal fields.',
+    '- Field and page captions can differ from the words a step uses: some environments say Supplier where the step says Vendor (Supplier account for Vendor account). When a caption is not found, search for the other word before deciding the control is missing.',
     '- Grid rows are keyboard-focusable; use ArrowDown / Tab to move; avoid brittle x/y clicks.',
     '',
     'Working fast on F&O forms:',

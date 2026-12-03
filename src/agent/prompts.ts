@@ -52,6 +52,15 @@ export function stepSearchWords(action: string, asked = ''): string {
   return text.slice(0, 80);
 }
 
+/** The module path before the page caption in "Navigate to: A > B > Caption", when the step wrote that caption. */
+export function stepModulePath(action: string, caption: string): string[] {
+  const nav = /navigate to:\s*([^.]*)/i.exec(action.replace(/\s+/g, ' '));
+  if (!nav?.[1]) return [];
+  const parts = nav[1].split('>').map((part) => part.trim()).filter(Boolean);
+  const last = (parts[parts.length - 1] ?? '').replace(/[,;].*$/, '').trim();
+  return last.toLowerCase() === caption.trim().toLowerCase() ? parts.slice(0, -1) : [];
+}
+
 /**
  * Whether a dialog title contains the words of the current step.
  * A shared stem keeps a plural, so the title is the same request. An empty title contains nothing.
@@ -69,13 +78,24 @@ export function dialogTitleHasStepWords(title: string, stepWords: string): boole
   return words.every((word) => tokens.some((token) => same(word, token)));
 }
 
+/**
+ * Whether the step names the dialog: every word of its title is in the step's action or expected result. The
+ * Create purchase order dialog that a step's New opens is named in what the step expects, not in its first words.
+ */
+export function stepNamesDialog(title: string, stepText: string): boolean {
+  const words = normalizeCaption(title).split(' ').filter((word) => word.length > 2);
+  if (words.length === 0) return false;
+  const tokens = new Set(normalizeCaption(stepText).split(' ').filter(Boolean));
+  return words.every((word) => tokens.has(word) || [...tokens].some((token) => token.length >= 4 && word.length >= 4 && (token.startsWith(word) || word.startsWith(token))));
+}
+
 /** The four rules, stated once, for every case. */
 export function caseActionRules(): string {
   return [
     'On every case:',
     '- Open the form the step names. Use the caption or menu the step wrote. A different title is not proof you are on the right form.',
     '- Add a line on the open record. When the step adds a line, use the lines grid of the record already open. Do not click the header New button.',
-    '- Carry forward only an entity that same case created. A value from another case is not filled in and is not looked up.',
+    '- When a step needs a value from another case (a number "assigned in" an earlier case), use the value that case recorded in this run when it is listed with the steps. When none is listed, choose a suitable existing record in F&O yourself that fits what the steps name, say in observed which one and why, and record it with record_value. Do not block a step only because another case did not run.',
     '- Do not repeat the same data query, the same browser find, or the same browser snapshot. Asked again, it is not run. A query for a different entity still runs. Do the step on the form already open. When a data query returns a row of the kind this step is looking up, and the name this step asks to find appears in full in that row\'s identifying text, or that text appears in full in the lookup, that value is recorded. One shared word is not a match. The whole field does not have to be equal when the phrase is contained. Recording it answers only that lookup. A repeated lookup cites a recorded value only when that value was accepted for the same lookup. If nothing was accepted, continue the current step on the form already open and do not repeat that lookup. A query with a different signature still runs. A refused or held query is not missing data. When the form for the current step is already open, the next action is on that form and the step stays in progress. Do not end the step because another lookup of the same signature was refused. When a step\'s action has succeeded, start the next step. Do not snapshot or query the finished step.',
   ].join('\n');
 }
@@ -163,6 +183,13 @@ export function testCaseUserPrompt(
     'Steps:',
     ...tc.steps.map((s) => `${s.index}. ${s.action}${s.expected ? ` — Expected: ${s.expected}` : ''}`),
     '',
+    ...(tc.priorValues?.length
+      ? [
+          'Values recorded by earlier cases of this run (use them where a step names that case):',
+          ...tc.priorValues.map((v) => `- ${v.from}: ${v.name} = ${v.value}`),
+          '',
+        ]
+      : []),
     ...(tc.parameters
       ? [
           `Parameter values from Azure DevOps are already filled into the steps (data row ${tc.parameters.row} of ${tc.parameters.rows || 1}).${tc.parameters.unresolved.length ? ` These have no value: ${tc.parameters.unresolved.map((n) => `@${n}`).join(', ')}.` : ''}`,

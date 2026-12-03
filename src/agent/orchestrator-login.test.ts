@@ -88,3 +88,53 @@ describe('D365 login credentials', () => {
     assert.deepEqual(browserTypeArgs({ properties: { ref: {}, text: {}, submit: {} } }, { ref: 'e1', text: 'test' }), { ref: 'e1', text: 'test', submit: false });
   });
 });
+
+describe('automatic sign-in', () => {
+  const loginPage = '### Page\n- Page URL: https://login.microsoftonline.com/t/oauth2/authorize?x=1\n- Page Title: Sign in to your account\n';
+  const fnoPage = '### Page\n- Page URL: https://x.sandbox.operations.dynamics.com/?cmp=USMF&mi=DefaultDashboard\n- Page Title: Dashboard -- Finance and Operations\n';
+
+  it('signs in with the configured account when a page lands on the Microsoft sign-in, without a model turn', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const codes: string[] = [];
+    const sent: string[] = [];
+    let signedIn = false;
+    const turns = [call('playwright__browser_navigate', { url: 'https://x.sandbox.operations.dynamics.com' }), call('report_step', { index: 1, status: 'passed' }), call('finish_test', { outcome: 'passed' })];
+    const llm = { name: 'fake', async complete(req: LlmCompleteRequest) { sent.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift()!; } };
+    const mcp = {
+      async listTools() { return [trustedTool]; },
+      async callTool(_s: string, tool: string, args: Record<string, unknown>) {
+        if (tool === 'browser_run_code_unsafe') {
+          const code = String(args.code);
+          codes.push(code);
+          // The live page asks for the password only (the username is remembered).
+          if (code.includes("field: 'password'") || code.includes('"field":"password"')) { signedIn = true; return { content: 'ok ' + SECRET_PASS, isError: false }; }
+          return { content: 'refused', isError: true };
+        }
+        if (tool === 'browser_navigate') return { content: loginPage, isError: false };
+        if (tool === 'browser_snapshot') return { content: signedIn ? fnoPage : loginPage, isError: false };
+        return { content: '', isError: false };
+      },
+    };
+    const res = await new AgentOrchestrator({ cfg: config(dir), llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(res.outcome, 'passed');
+    assert.equal(codes.length, 1);
+    assert.ok(codes[0].includes(SECRET_PASS));
+    const toModel = sent.join('\n');
+    assert.match(toModel, /Signed in with the configured test account/);
+    assert.match(toModel, /DefaultDashboard/);
+    assert.ok(!toModel.includes(SECRET_PASS) && !toModel.includes(SECRET_USER));
+  });
+
+  it('does nothing on an F&O page', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    let trusted = 0;
+    const turns = [call('playwright__browser_navigate', { url: 'https://x.sandbox.operations.dynamics.com' }), call('finish_test', { outcome: 'passed' })];
+    const llm = { name: 'fake', async complete() { return turns.shift()!; } };
+    const mcp = {
+      async listTools() { return [trustedTool]; },
+      async callTool(_s: string, tool: string) { if (tool === 'browser_run_code_unsafe') trusted += 1; return { content: fnoPage, isError: false }; },
+    };
+    await new AgentOrchestrator({ cfg: config(dir), llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    assert.equal(trusted, 0);
+  });
+});
