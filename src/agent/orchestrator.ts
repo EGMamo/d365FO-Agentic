@@ -24,6 +24,7 @@ import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DEFAULT_MAX_TOKENS_PER_TEST, DE
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig, writeSpec } from '../replay/spec.js';
+import { loadReplayPlan, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
 import { valuesForRow } from '../devops/parameters.js';
 import { iterationCount } from '../core/iterations.js';
 
@@ -73,6 +74,9 @@ const SPLASH_RELOAD_AFTER_MS = 30000;
  */
 const DISCARD_KEYS = ['Control+Shift+F5', 'Alt+Shift+Q'];
 const DISCARD_TIMEOUT_MS = 10000;
+/** One recorded step replayed in the agent's browser: F&O posting can take minutes, but a stuck step must not hold the run. */
+const REPLAY_STEP_TIMEOUT_MS = 5 * 60_000;
+
 const LIMITS = { dataKey: 60, dataValue: 500, observed: 2000, error: 2000, summary: 1000, blockNote: 300 };
 
 const STEP_VERDICT_PROPERTIES = {
@@ -290,12 +294,16 @@ export class AgentOrchestrator {
     this.seenRefs.clear();
     let result: AttemptResult;
     try {
-      const preflight = tc.problems?.length || this.cfg.AGENT_PREFLIGHT === 'off' ? undefined : await this.preflight(tc, signal);
+      const replay = tc.problems?.length ? undefined : await this.replayFirst(tc, signal);
+      // The recording passed before, so its data was complete: a hand-off skips the placeholder check.
+      const preflight = tc.problems?.length || replay || this.cfg.AGENT_PREFLIGHT === 'off' ? undefined : await this.preflight(tc, signal);
       result = tc.problems?.length && !signal?.aborted
         ? this.dependencyBlocked(tc, startedAt)
-        : preflight && this.cfg.AGENT_PREFLIGHT !== 'partial' && preflight.missing.length
-          ? this.preflightBlocked(tc, preflight, startedAt)
-          : await this.runAttempt(tc, signal, preflight, await this.caseBudget(tc, signal));
+        : replay && !replay.handoff
+          ? this.replayPassed(tc, replay, startedAt)
+          : preflight && this.cfg.AGENT_PREFLIGHT !== 'partial' && preflight.missing.length
+            ? this.preflightBlocked(tc, preflight, startedAt)
+            : await this.runAttempt(tc, signal, preflight, await this.caseBudget(tc, signal), replay);
     } catch (e) {
       if (!signal?.aborted) throw e;
       result = {
@@ -313,6 +321,67 @@ export class AgentOrchestrator {
       ...(result.policyBlocks.length ? {} : { policyBlocks: undefined }),
       ...(result.timeouts.length ? {} : { timeouts: undefined }),
       attemptCount: 1,
+    };
+  }
+
+  /**
+   * Replay first (AGENT_REPLAY_FIRST): runs the case's passing recording in the agent's own browser, step by step,
+   * through the trusted run-code tool and with no model. Returns undefined when the case has no usable recording;
+   * otherwise what was replayed and, if the recording could not finish, the step the agent takes over at.
+   */
+  private async replayFirst(tc: TestCase, signal?: AbortSignal): Promise<ReplayOutcome | undefined> {
+    if (this.cfg.AGENT_REPLAY_FIRST !== true || this.cfg.AGENT_DRY_RUN || !this.mcpServers.includes('playwright') || !this.cfg.D365_BASE_URL) return undefined;
+    const row = valuesForRow(tc.parameterData ?? [], Math.max(0, (tc.parameters?.row ?? 1) - 1));
+    const loaded = loadReplayPlan(replayProjectConfig(this.cfg), tc, row);
+    if ('skip' in loaded) {
+      if (this.cfg.AGENT_VERBOSE) this.log(`replay-first: agent runs case ${tc.id} (${loaded.skip})`);
+      return undefined;
+    }
+    let tools = this.toolCache.get('playwright');
+    if (!tools) {
+      tools = await withCancellation(signal, () => this.mcp.listTools('playwright', signal));
+      this.toolCache.set('playwright', tools);
+    }
+    const runCode = trustedRunCodeTool(tools);
+    if (!runCode) {
+      console.warn('[agent] replay-first is off for this run: the browser does not expose the trusted run-code tool');
+      return undefined;
+    }
+    const baseUrl = this.cfg.D365_BASE_URL;
+    const outcome = await replayRecordedSteps(tc, loaded.plan, baseUrl, async (code) => {
+      try {
+        const res = await this.callMcp('playwright', runCode, { code }, REPLAY_STEP_TIMEOUT_MS, signal);
+        if (res.isError) return { ok: false, error: this.clean(redactSecrets(this.cfg, mcpErrorText(res.content).replace(/^\s*#+\s*Error\s*/i, '')), LIMITS.error) };
+        const block = /###\s*Result\s*\n([\s\S]*?)(?=\n###|\s*$)/.exec(responseText(res.content))?.[1].trim();
+        let vars: Record<string, string> = {};
+        try {
+          const parsed = block ? JSON.parse(block) : {};
+          if (parsed && typeof parsed === 'object') vars = Object.fromEntries(Object.entries(parsed).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k, this.clean(v as string, LIMITS.dataValue)]));
+        } catch { /* no variables came back */ }
+        return { ok: true, vars };
+      } catch (e) {
+        signal?.throwIfAborted();
+        return { ok: false, error: this.clean(redactSecrets(this.cfg, (e as Error).message), LIMITS.error) };
+      }
+    }, signal);
+    if (this.cfg.AGENT_VERBOSE) {
+      this.log(outcome.handoff
+        ? `replay-first: replayed ${outcome.replayed.length} step(s) of case ${tc.id}; agent takes over at step ${outcome.handoff.index} (${outcome.handoff.reason.slice(0, 200)})`
+        : `replay-first: case ${tc.id} replayed in full from ${loaded.plan.specFile}, no model calls`);
+    }
+    return outcome;
+  }
+
+  /** A case its recording ran from start to end, every expected result checked by a recorded assertion. */
+  private replayPassed(tc: TestCase, replay: ReplayOutcome, startedAt: string): AttemptResult {
+    const finishedAt = new Date().toISOString();
+    const verdict = verifiedCaseVerdict(tc, replay.replayed);
+    return {
+      outcome: verdict.outcome, runState: verdict.outcome === 'passed' ? 'completed' : 'blocked', startedAt, finishedAt,
+      durationMs: Date.parse(finishedAt) - Date.parse(startedAt), steps: replay.replayed,
+      artifacts: [], learnings: ['Replayed from the saved recording; no model calls.'], policyBlocks: [], timeouts: [], data: { ...replay.vars },
+      usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, modelMs: 0 },
+      ...(verdict.errorMessage ? { errorMessage: verdict.errorMessage } : {}),
     };
   }
 
@@ -375,7 +444,7 @@ export class AgentOrchestrator {
     };
   }
 
-  private async runAttempt(tc: TestCase, signal?: AbortSignal, preflight?: PreflightReport, budget?: CaseBudget): Promise<AttemptResult> {
+  private async runAttempt(tc: TestCase, signal?: AbortSignal, preflight?: PreflightReport, budget?: CaseBudget, replay?: ReplayOutcome): Promise<AttemptResult> {
     signal?.throwIfAborted();
     const startedAt = new Date();
     const artifactsDir = join(this.cfg.REPORT_DIR, 'artifacts', tc.id, tc.parameters && tc.parameters.rows > 1 ? `row-${tc.parameters.row}` : '');
@@ -445,20 +514,20 @@ export class AgentOrchestrator {
     // its expected result is still done (later steps may need what it creates); it just cannot be checked.
     const split = preflight?.missing.length ? splitMissing(preflight.missing) : { cannotRun: [], cannotCheck: [] };
     const preBlocked = split.cannotRun.length ? preflightSteps(tc, split.cannotRun).filter((s) => s.status === 'blocked') : [];
-    const messages: LlmMessage[] = [{ role: 'user', content: testCaseUserPrompt(tc, preBlocked, split.cannotCheck, preflight?.lookup ?? [], (this.fillEnabled() || this.cfg.AGENT_JUDGE_UNSET === true) && (!preflight || preflight.error) ? { company: tc.legalEntity ?? this.cfg.D365_COMPANY, ignoreUserRole: this.cfg.AGENT_IGNORE_USER_ROLE === true, judge: this.cfg.AGENT_JUDGE_UNSET === true } : undefined, this.cfg.AGENT_IGNORE_USER_ROLE === true) }];
+    const messages: LlmMessage[] = [{ role: 'user', content: testCaseUserPrompt(tc, preBlocked, split.cannotCheck, preflight?.lookup ?? [], (this.fillEnabled() || this.cfg.AGENT_JUDGE_UNSET === true) && (!preflight || preflight.error) ? { company: tc.legalEntity ?? this.cfg.D365_COMPANY, ignoreUserRole: this.cfg.AGENT_IGNORE_USER_ROLE === true, judge: this.cfg.AGENT_JUDGE_UNSET === true } : undefined, this.cfg.AGENT_IGNORE_USER_ROLE === true, replay?.handoff ? { replayed: replay.replayed.map((s) => s.index), next: replay.handoff.index, reason: replay.handoff.reason } : undefined) }];
     const fill: FillState = { values: new Map(), seen: [] };
-    const steps: StepResult[] = [...preBlocked];
+    const steps: StepResult[] = [...preBlocked, ...(replay?.replayed ?? [])];
     // Placeholders a step blocked on can block the other steps that use them; never ones preflight found to be
     // values the agent may generate or the configuration covers.
     const notMissing = new Set((preflight?.error ? [] : preflight?.placeholders ?? []).filter((p) => p.kind !== 'missing').map((p) => `${p.step}|${p.text}`));
     const placeholders = placeholdersByStep(findPlaceholders(tc).filter((p) => !notMissing.has(`${p.step}|${p.text}`)));
-    const browser = { changed: false };
+    const browser = { changed: Boolean(replay?.changed) };
     const verdicts: VerdictState = { preflight: new Set([...preBlocked.map((s) => s.index), ...split.cannotCheck.map((p) => p.step)]), derived: new Map(), converted: [], confirmAsked: false };
     const learnings: string[] = [];
     const artifacts: string[] = [];
     const policyBlocks: string[] = [];
     const timeouts: string[] = [];
-    const data: Record<string, string> = {};
+    const data: Record<string, string> = { ...(replay?.vars ?? {}) };
     const recording = newRecording(tc);
     const page = { key: undefined as string | undefined, hinted: new Set<string>() };
     let outcome: StepStatus = 'blocked';
@@ -1042,6 +1111,9 @@ export class AgentOrchestrator {
           if (!again.isError && !/No matches found/i.test(found)) text = `No match for "${args.text}". This environment says "${uk}":\n${found}`;
         }
       }
+      // Read before a sign-in replaces the text: a navigation that landed on the Microsoft sign-in is still the step's
+      // navigation, and replay (with a saved session) needs it.
+      const ranCode = fno && !res.isError ? extractPlaywrightCode(text) : [];
       if (fno && !res.isError) {
         const signedIn = await this.signInIfAsked(text, ctx);
         if (signedIn !== undefined) text = signedIn;
@@ -1052,7 +1124,7 @@ export class AgentOrchestrator {
       const loaded = autoWait && !res.isError && toolName !== 'browser_wait_for' ? await this.waitPastSplash(text, ctx.signal) : undefined;
       ctx.signal?.throwIfAborted();
       if (fno && RECORDABLE_BROWSER_TOOLS.has(toolName) && !res.isError && !this.cfg.AGENT_DRY_RUN && this.cfg.AGENT_RECORD_TESTS !== false) {
-        appendRecording(ctx.recording, ctx.tc, ctx.steps, extractPlaywrightCode(text));
+        appendRecording(ctx.recording, ctx.tc, ctx.steps, ranCode);
       }
       if (fno && !res.isError) for (const [ref, refLabel] of refLabels(text)) this.seenRefs.set(ref, refLabel);
       const captured = await this.captureBinaryContent(res.content, ctx.artifactsDir);

@@ -122,6 +122,12 @@ const envSchema = z.object({
     .string()
     .default('true')
     .transform((v) => v.toLowerCase() !== 'false'),
+  // Start each case from its passing recording in the agent's browser; the model takes over only at a step the
+  // recording cannot do. Off by default (proof of concept). See docs/replay.md.
+  AGENT_REPLAY_FIRST: z
+    .string()
+    .default('false')
+    .transform((v) => v.toLowerCase() === 'true'),
   // Defaults to <REPORT_DIR>/replay, keeping each profile's generated project and results separate.
   AGENT_REPLAY_DIR: z.string().transform((v) => v.trim() || undefined).optional(),
   AGENT_VERBOSE: z

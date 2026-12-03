@@ -230,6 +230,7 @@ program
   .option('--dry-run', 'Skip state-changing browser actions (click/type/fill/...); navigation and snapshots still run')
   .option('--upload', 'Upload results to Azure DevOps after the run')
   .option('--probe-session', 'Before running tests, verify the saved D365 session with one HTTP probe and fail fast if it is expired')
+  .option('--replay-first', 'Start each case from its passing recording with no model; the agent takes over only at the first step the recording cannot do or check')
   .option('--preflight <mode>', 'Unresolved placeholders (TBC) for existing data: block = end the case blocked before it runs (default), partial = run only the other steps, off = no check')
   .action(async (opts: {
     plan?: string;
@@ -246,11 +247,13 @@ program
     upload?: boolean;
     probeSession?: boolean;
     preflight?: string;
+    replayFirst?: boolean;
   }) => {
     const cfg = loadConfig();
     const runStartedAt = new Date().toISOString();
     const warnings: string[] = [];
     if (opts.dryRun) cfg.AGENT_DRY_RUN = true;
+    if (opts.replayFirst) cfg.AGENT_REPLAY_FIRST = true;
     if (opts.preflight !== undefined) {
       const mode = opts.preflight.trim().toLowerCase();
       if (mode !== 'block' && mode !== 'partial' && mode !== 'off') {
