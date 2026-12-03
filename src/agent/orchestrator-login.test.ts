@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -110,13 +110,15 @@ describe('automatic sign-in', () => {
           if (code.includes("field: 'password'") || code.includes('"field":"password"')) { signedIn = true; return { content: 'ok ' + SECRET_PASS, isError: false }; }
           return { content: 'refused', isError: true };
         }
-        if (tool === 'browser_navigate') return { content: loginPage, isError: false };
+        if (tool === 'browser_navigate') return { content: "### Ran Playwright code\n```js\nawait page.goto('https://x.sandbox.operations.dynamics.com/?cmp=USMF&mi=PurchTableListPage');\n```\n" + loginPage, isError: false };
         if (tool === 'browser_snapshot') return { content: signedIn ? fnoPage : loginPage, isError: false };
         return { content: '', isError: false };
       },
     };
     const res = await new AgentOrchestrator({ cfg: config(dir), llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.equal(res.outcome, 'passed');
+    // The navigation is still recorded although the sign-in replaced its result: replay needs it.
+    assert.match(await readFile(res.specFile!, 'utf8'), /await page\.goto\('\.\/\?cmp=USMF&mi=PurchTableListPage'\);/);
     assert.equal(codes.length, 1);
     assert.ok(codes[0].includes(SECRET_PASS));
     const toModel = sent.join('\n');
