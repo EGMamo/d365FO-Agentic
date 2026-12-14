@@ -1221,7 +1221,7 @@ function renderRun() {
   chip.className = 'chip ' + (running ? 'running' : r.status === 'passed' ? 'passed' : r.status === 'stopped' ? 'warn' : 'failed');
   let title = `${kind} · ${r.profile || 'no environment'}`;
   if (p && running && p.current) title += ` · ${p.current}`;
-  if (p && p.total !== undefined) title += ` · ${p.finished} of ${p.total} done`;
+  if (p && p.total !== undefined) title += ` · ${p.finished} of ${p.total} iterations done`;
   $('runTitle').textContent = title;
   $('runEta').textContent = running && p?.remainingSeconds ? `about ${duration(p.remainingSeconds * 1000)} left` : !running && r.finishedAt ? `took ${duration(new Date(r.finishedAt) - new Date(r.startedAt))}` : '';
   const bar = $('runProgress');

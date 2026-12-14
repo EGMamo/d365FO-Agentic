@@ -5,22 +5,36 @@ import { compareResults, MAX_WAIT_SECONDS, nextStep, runProgress, summarizeResul
 
 describe('runProgress', () => {
   it('follows each case of a run from its log, with the time left', () => {
-    const lines = ['$ d365fo-agent run --local cases', 'Running 3 test case(s).', '', '▶ Running [TC-1] Create vendor', '[agent] → browser_click {}', '  → passed (1 attempt) in 12.0s', '', '▶ Running [TC-2] Post invoice'];
+    const lines = ['$ d365fo-agent run --local cases', 'Running 3 test case(s), 4 iteration(s).', '', '▶ Running [TC-1] Create vendor', '[agent] → browser_click {}', '  → passed (1 attempt) in 12.0s', '', '▶ Running [TC-2] Post invoice'];
     assert.deepEqual(runProgress(lines), {
       finished: 1,
-      total: 3,
+      total: 4,
       current: 'TC-2 Post invoice',
-      remainingSeconds: 24,
+      remainingSeconds: 36,
       cases: [{ id: 'TC-1', title: 'Create vendor', outcome: 'passed' }, { id: 'TC-2', title: 'Post invoice' }],
     });
     assert.deepEqual(runProgress([]), { finished: 0, cases: [] });
+  });
+
+  it('counts outcomes after display-log lines have been discarded', () => {
+    const progressLines = [
+      'Running 1 test case(s), 1 iteration(s).',
+      '▶ Running [TC-1] Create vendor',
+      '  → passed (1 attempt) in 1.0s',
+    ];
+    assert.deepEqual(runProgress(progressLines), {
+      finished: 1,
+      total: 1,
+      remainingSeconds: 0,
+      cases: [{ id: 'TC-1', title: 'Create vendor', outcome: 'passed' }],
+    });
   });
 });
 
 describe('nextStep', () => {
   it('asks for another wait while a job runs, and says what to report once it has ended', () => {
     const running = nextStep({ kind: 'run', status: 'running' }, { finished: 1, total: 3, remainingSeconds: 300, cases: [] });
-    assert.match(running, /1 of 3 case\(s\) finished, about 5 min left/);
+    assert.match(running, /1 of 3 iteration\(s\) finished, about 5 min left/);
     assert.match(running, new RegExp(`call get_run again with waitSeconds ${MAX_WAIT_SECONDS}`));
     assert.match(nextStep({ kind: 'run', status: 'failed' }, undefined, true), /results are included/);
     assert.match(nextStep({ kind: 'run', status: 'failed' }), /without results.*check_setup/);
