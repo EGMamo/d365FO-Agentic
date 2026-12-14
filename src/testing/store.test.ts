@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { TestCaseFileError, TestCaseFiles } from './store.js';
+import { loadLocalTestCases } from './loader.js';
 
 describe('test-case file containment', () => {
   let dir: string;
@@ -30,6 +31,32 @@ describe('test-case file containment', () => {
     assert.equal((await files.list('new/nested'))[0].title, 'Edited');
     await files.delete('new/nested', saved.file);
     assert.deepEqual(await files.list('new/nested'), []);
+  });
+
+  it('rejects whitespace-only required fields before writing a case', async () => {
+    await assert.rejects(files.save('.', { ...draft, title: '  ' }), /Title is required/);
+    await assert.rejects(files.save('.', { ...draft, steps: [{ action: '\n ' }] }), /Step 1 action is required/);
+    assert.deepEqual(await files.list('.'), []);
+  });
+
+  it('lists malformed and ambiguous files as unavailable and only runs the valid selection', async () => {
+    await writeFile(join(root, 'broken.json'), '{');
+    await writeFile(join(root, 'empty.json'), JSON.stringify({ ...draft, steps: [] }));
+    await writeFile(join(root, 'one.json'), JSON.stringify(draft));
+    await writeFile(join(root, 'two.json'), JSON.stringify(draft));
+    await writeFile(join(root, 'ok.json'), JSON.stringify({ title: 'Ready', steps: [{ index: 3, action: 'Check' }] }));
+    const list = await files.list('.');
+    assert.deepEqual(list.filter((item) => !item.error).map((item) => item.id), ['ok']);
+    assert.equal(list.filter((item) => item.error?.includes('Duplicate ID')).length, 2);
+    const cases = await loadLocalTestCases(root);
+    assert.deepEqual(cases.map((c) => [c.id, c.steps[0].index]), [['ok', 3]]);
+  });
+
+  it('uses the filename consistently when a hand-written case has a blank ID', async () => {
+    await writeFile(join(root, 'ready.json'), JSON.stringify({ ...draft, id: '   ' }));
+    assert.equal((await files.list('.'))[0].id, 'ready');
+    assert.equal((await files.read('.', 'ready.json')).id, 'ready');
+    assert.equal((await loadLocalTestCases(root))[0].id, 'ready');
   });
 
   it('rejects a linked directory for listing, reading, saving and deleting, before creating children', async () => {

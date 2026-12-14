@@ -1,0 +1,286 @@
+import { $, api, busy, confirmAction, duration, el, fail, menuAction, plural, promptText, toast } from './ui.js';
+
+export function createResultsPage({ state, run, showTab, startJob }) {
+  const OUTCOME_ICON = { passed: '✓', failed: '✕', blocked: '!', skipped: '–' };
+  const when = (iso) => {
+    const d = new Date(iso);
+    const today = new Date();
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (d.toDateString() === today.toDateString()) return `Today ${time}`;
+    const y = new Date(today);
+    y.setDate(today.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return `Yesterday ${time}`;
+    return `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time}`;
+  };
+
+  /* ---------- Results ---------- */
+
+  const results = { selected: '', history: [], request: 0 };
+
+  async function loadResults() {
+    const request = ++results.request;
+    const history = await api('/api/history');
+    if (request !== results.request) return;
+    results.history = history;
+    if (!results.history.some((m) => m.id === results.selected)) results.selected = results.history[0]?.id || '';
+    renderRunList();
+    await renderResults();
+  }
+  function totalsChips({ totals: t, status }) {
+    if (!t?.total) {
+      const stopped = status === 'stopped';
+      return [el('span', { class: stopped ? 'chip warn' : 'chip bad' }, stopped ? 'Stopped' : 'No results')];
+    }
+    return [
+      t.passed ? el('span', { class: 'chip passed' }, `${t.passed} passed`) : null,
+      t.failed ? el('span', { class: 'chip failed' }, `${t.failed} failed`) : null,
+      t.blocked ? el('span', { class: 'chip blocked' }, `${t.blocked} blocked`) : null,
+      t.skipped ? el('span', { class: 'chip' }, `${t.skipped} skipped`) : null,
+    ];
+  }
+  function renderRunList() {
+    const list = $('runList');
+    list.hidden = !results.history.length;
+    list.replaceChildren(
+      ...results.history.map((m) =>
+        el(
+          'button',
+          {
+            class: 'run-item',
+            'aria-current': m.id === results.selected ? 'true' : undefined,
+            onclick: () => {
+              results.selected = m.id;
+              renderRunList();
+              renderResults().catch(fail);
+            },
+          },
+          el('div', { class: 'when' }, when(m.startedAt)),
+          el('div', { class: 'sub' }, [m.profile || 'No environment', m.mode === 'dry-run' ? 'diagnostic' : null, m.origin === 'cli' ? 'terminal' : null].filter(Boolean).join(' · ')),
+          el('div', { class: 'chips' }, ...totalsChips(m),
+            m.upload ? el('span', { class: 'chip accent', title: 'Uploaded to Azure DevOps' }, 'Uploaded') : null,
+          ),
+        ),
+      ),
+    );
+  }
+
+  async function renderResults() {
+    const box = $('resultDetail');
+    const request = ++results.request;
+    const meta = results.history.find((m) => m.id === results.selected);
+    const q = results.selected ? '?run=' + encodeURIComponent(results.selected) : '';
+    if (!meta && results.history.length) return void box.replaceChildren();
+    box.replaceChildren(el('div', { class: 'empty' }, el('span', { class: 'spinner' }), ' Loading…'));
+    let detail;
+    try {
+      detail = meta ? await api('/api/history/' + meta.id) : { rows: await api('/api/results') || [] };
+    } catch (e) {
+      if (request === results.request) box.replaceChildren(el('p', { class: 'bad', role: 'alert' }, e.message + ' Choose Refresh to try again.'));
+      return;
+    }
+    if (request !== results.request) return;
+    const { rows, source, rerun, suggestions = [] } = detail;
+    if (!meta && !rows.length) {
+      const running = run.current?.kind === 'run' && !run.current.settled;
+      box.replaceChildren(el('div', { class: 'empty' },
+        el('strong', {}, running ? 'Run in progress' : 'No runs yet'),
+        el('p', {}, running ? 'Results will appear here when the run finishes.' : 'Run a test case to see outcomes, steps and reports here.'),
+        !running && el('button', { class: 'primary', onclick: () => showTab('cases') }, 'Choose tests'),
+      ));
+      return;
+    }
+    const owner = meta?.profileId ? state.profiles.find((p) => p.id === meta.profileId)?.name : meta?.profile;
+    const missingOwner = meta?.profileId && !owner;
+    const ownerNotice = missingOwner
+      ? el('div', { class: 'callout info' }, 'The original environment was deleted. You can still review the reports. Uploads and parameter saves are unavailable.')
+      : null;
+    const destination = owner || state.active || 'the current settings';
+    const head = el('div', {},
+      el('h2', { style: 'margin:0' }, meta ? new Date(meta.startedAt).toLocaleString() : 'Latest results'),
+      meta ? el('div', { class: 'muted' }, [
+        meta.profile || 'No environment',
+        meta.mode === 'dry-run' ? 'Diagnostic run' : 'Live run',
+        meta.finishedAt ? `took ${duration(new Date(meta.finishedAt) - new Date(meta.startedAt))}` : null,
+      ].filter(Boolean).join(' · ')) : null,
+    );
+    const failedCount = rerun?.cases.length ?? 0;
+    const actions = el(
+      'div',
+      { class: 'actions' },
+      failedCount ? el('button', { class: 'primary', onclick: (e) => busy(e.currentTarget, () => rerunFailed(meta, rerun)) }, `Rerun ${plural(failedCount, 'case')}`) : null,
+      meta && rows.length ? el('button', { onclick: (e) => busy(e.currentTarget, () => compareRun(meta)) }, 'Compare with previous') : null,
+      meta && !missingOwner && rows.some((r) => !r.interrupted)
+        ? el('button', { onclick: (e) => busy(e.currentTarget, () => uploadRun(meta, destination, source?.plan)) }, meta.upload ? 'Upload again' : 'Upload to Azure DevOps')
+        : null,
+      el('span', { class: 'spacer' }),
+      rows.length ? el('a', { href: '/report' + q, target: '_blank', rel: 'noopener' }, 'HTML report') : null,
+      rows.length ? el('a', { href: '/download/results.json' + q }, 'JSON') : null,
+      rows.length ? el('a', { href: '/download/results.junit.xml' + q }, 'JUnit') : null,
+      meta
+        ? el(
+            'details',
+            { class: 'menu' },
+            el('summary', { 'aria-label': 'More actions', title: 'More' }, '⋯'),
+            el('div', {}, el('button', { class: 'danger', onclick: (e) => menuAction(e, () => deleteRun(meta)) }, 'Delete run')),
+          )
+        : null,
+    );
+    const upload = meta?.upload?.url ? el('div', { class: 'callout info' },
+      'Uploaded to Azure DevOps ',
+      el('a', { href: meta.upload.url, target: '_blank', rel: 'noopener' }, meta.upload.runId ? `run #${meta.upload.runId}` : 'run'),
+      ` on ${new Date(meta.upload.at).toLocaleString()}.`,
+    ) : null;
+    const params = !missingOwner && suggestions.length
+      ? el(
+          'div',
+          { class: 'callout info' },
+          el('strong', {}, 'Suggested parameters from passing cases'),
+          el('div', {}, 'Only empty fields in the first data row will be filled.'),
+          ...suggestions.map((s) => el('div', { class: 'muted' }, suggestionText(s))),
+          el('div', { style: 'margin-top:8px' }, el('button', { onclick: (e) => busy(e.currentTarget, () => saveParameters(meta, destination, suggestions)) }, 'Save to test case parameters…')),
+        )
+      : null;
+    if (!rows.length) {
+      box.replaceChildren(head, actions, el('div', { class: 'empty' }, el('strong', {}, 'No test results in this run'), meta?.status === 'stopped' ? 'It was stopped before a case finished.' : 'It ended before a case finished; the run log has the reason.'));
+      return;
+    }
+    const counts = {};
+    for (const r of rows) counts[r.outcome] = (counts[r.outcome] || 0) + 1;
+    const list = el('div', { id: 'caseResults' });
+    const order = { failed: 0, blocked: 1, skipped: 3, passed: 4 };
+    rows.sort((a, b) => (order[a.outcome] ?? 2) - (order[b.outcome] ?? 2));
+    function filterRows(key) {
+      for (const b of filters.children) b.setAttribute('aria-pressed', String(b.dataset.outcome === key));
+      const shown = rows.filter((r) => key === 'all' || r.outcome === key);
+      list.replaceChildren(...shown.map((r) => caseResult(r, shown.length <= 12)));
+    }
+    const filters = el(
+      'div',
+      { class: 'row tight', role: 'group', 'aria-label': 'Filter by outcome', style: 'margin:14px 0 4px' },
+      ...[['all', `All ${rows.length}`], ...['failed', 'blocked', 'passed', 'skipped'].filter((o) => counts[o]).map((o) => [o, `${counts[o]} ${o}`])].map(([key, label]) =>
+        el(
+          'button',
+          {
+            class: 'chip ' + (key === 'all' ? '' : key),
+            'data-outcome': key,
+            onclick: () => filterRows(key),
+          },
+          label,
+        ),
+      ),
+    );
+    const diagnostic = meta?.mode === 'dry-run' ? el('div', { class: 'callout info' }, 'Diagnostic only. Clicks and typing were skipped, so these results do not verify the business workflow.') : null;
+    box.replaceChildren(...[head, actions, diagnostic, ownerNotice, upload, params, el('div', { id: 'comparison' }), filters, list].filter(Boolean));
+    filterRows('all');
+  }
+  function usageSummary({ turns = 0, inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0 }) {
+    const input = inputTokens + cacheReadTokens + cacheWriteTokens;
+    const cached = cacheReadTokens ? ` · ${Math.round(100 * cacheReadTokens / input)}% cached` : '';
+    return `${plural(turns, 'model turn')} · ${Math.round(input / 1000)}k tokens in, ${Math.round(outputTokens / 1000)}k out${cached}`;
+  }
+
+  function caseResult(r, expandFailures) {
+    const bad = r.outcome !== 'passed' && r.outcome !== 'skipped';
+    const hint = r.failureCategory && bad ? state.categoryHints?.[r.failureCategory] : '';
+    const usage = r.usage;
+    return el(
+      'details',
+      { class: 'result-case', open: bad && expandFailures },
+      el(
+        'summary',
+        {},
+        el('span', { class: 'icon-status ' + r.outcome, 'aria-label': r.outcome }, OUTCOME_ICON[r.outcome] || '?'),
+        el('span', { class: 'grow' }, el('strong', {}, r.testCaseId), ' ', r.title,
+          r.iteration?.count > 1 ? el('span', { class: 'muted' }, ` · Row ${r.iteration.row} of ${r.iteration.count}`) : null),
+        r.interrupted ? el('span', { class: 'chip warn' }, 'interrupted') : null,
+        r.failureCategory && bad ? el('span', { class: 'chip' }, r.failureCategory.replace(/_/g, ' ')) : null,
+        el('span', { class: 'muted' }, duration(r.durationMs)),
+      ),
+      el(
+        'div',
+        { class: 'body' },
+        r.errorMessage && bad ? el('div', { class: 'callout' }, r.errorMessage, hint ? el('div', { class: 'help', style: 'margin-top:4px' }, 'What to do: ', hint) : null) : null,
+        ...(r.steps || []).map((s) =>
+          el(
+            'div',
+            { class: 'result-step' },
+            el('span', { class: 'icon-status ' + s.status, 'aria-label': s.status }, OUTCOME_ICON[s.status] || '?'),
+            el('span', { class: 'n' }, `#${s.index}`),
+            el(
+              'div',
+              {},
+              s.observed ? el('div', {}, s.observed) : null,
+              s.errorMessage ? el('div', { class: 'bad' }, s.errorMessage) : null,
+              s.status === 'passed' && s.verified === false ? el('div', { class: 'help' }, 'Expected result not verified.') : null,
+              !s.observed && !s.errorMessage ? el('div', { class: 'muted' }, s.status) : null,
+            ),
+          ),
+        ),
+        r.data && Object.keys(r.data).length ? el('div', { style: 'margin-top:10px' }, el('h3', {}, 'Recorded values'), el('dl', { class: 'kv' }, ...Object.entries(r.data).flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]))) : null,
+        r.policyBlocks?.length ? el('details', { class: 'section' }, el('summary', {}, plural(r.policyBlocks.length, 'action') + ' refused by the guardrails'), el('pre', {}, r.policyBlocks.join('\n'))) : null,
+        r.timeouts?.length ? el('details', { class: 'section' }, el('summary', {}, plural(r.timeouts.length, 'timeout')), el('pre', {}, r.timeouts.join('\n'))) : null,
+        el(
+          'div',
+          { class: 'stats', style: 'margin-top:10px' },
+          el('span', {}, `${r.steps?.length ?? 0} steps reported`),
+          r.artifacts?.length ? el('span', {}, plural(r.artifacts.length, 'evidence file') + ' (in the HTML report)') : null,
+          usage ? el('span', { title: 'Model turns and tokens used' }, usageSummary(usage)) : null,
+        ),
+      ),
+    );
+  }
+
+  async function rerunFailed(meta, { cases, caseRows }) {
+    if (!state.active) throw new Error('Choose an environment in Settings first.');
+    const profileId = state.activeId;
+    const dryRun = meta.mode === 'dry-run';
+    const mode = dryRun ? 'Repeat diagnostics for' : 'Rerun';
+    const list = cases.map((id) => {
+      const rows = caseRows.filter((entry) => entry.startsWith(id + ':')).map((entry) => entry.split(':')[1]);
+      return rows.length ? `${id} (row${rows.length === 1 ? '' : 's'} ${rows.join(', ')})` : id;
+    });
+    if (!(await confirmAction(`${mode} ${plural(cases.length, 'case')} in ${state.active}?\nFailed, blocked or interrupted only.\n\n${list.join(', ')}`, dryRun ? 'Run diagnostics' : 'Rerun'))) return;
+    await startJob('/api/history/' + meta.id + '/rerun', { dryRun, profileId });
+  }
+  async function compareRun(meta) {
+    const comparison = $('comparison');
+    const c = await api('/api/history/' + meta.id + '/compare');
+    const prev = results.history.find((m) => m.id === c.previous);
+    const line = (label, ids, cls) => (ids.length ? el('div', {}, el('span', { class: 'chip ' + cls }, `${ids.length} ${label}`), ' ', ids.join(', ')) : null);
+    comparison.replaceChildren(
+      el(
+        'div',
+        { class: 'callout info' },
+        el('strong', {}, 'Compared with ', prev ? when(prev.startedAt) : c.previous),
+        line('fixed', c.fixed, 'passed'),
+        line('regressed', c.regressed, 'failed'),
+        line('still failing', c.stillFailing, 'blocked'),
+        line('new', c.added, 'accent'),
+        c.unchanged ? el('div', { class: 'muted' }, `${c.unchanged} unchanged`) : null,
+      ),
+    );
+  }
+  async function uploadRun(meta, destination, originalPlan = '') {
+    const warning = meta.mode === 'dry-run' ? 'These diagnostic results do not verify the workflow.\n\n' : '';
+    const plan = await promptText(`${warning}Upload to Azure DevOps using ${destination}?\n\nTest plan ID`, originalPlan, 'Upload');
+    if (!plan) return;
+    if (!/^\d+$/.test(plan)) throw new Error('Enter a numeric test plan ID.');
+    await startJob('/api/history/' + meta.id + '/upload', { plan });
+  }
+  const suggestionText = (s) => `Case ${s.caseId}: ` + s.values.map((p) => `@${p.name} = ${p.value}`).join(', ');
+  async function saveParameters(meta, destination, suggested) {
+    const list = suggested.map(suggestionText).join('\n');
+    if (!(await confirmAction(`Save these values to Azure DevOps (${destination})? Only empty fields in the first row are filled.\n\n${list}`, 'Save parameters'))) return;
+    await startJob('/api/history/' + meta.id + '/parameters', {});
+  }
+  async function deleteRun(meta) {
+    if (!(await confirmAction('Delete this run and its reports?', 'Delete run'))) return;
+    await api('/api/history/' + meta.id, 'DELETE');
+    results.selected = '';
+    await loadResults();
+    toast('Run deleted.');
+  }
+  $('refreshResults').onclick = () => busy($('refreshResults'), loadResults);
+
+  return { show: loadResults, select: (id) => { results.selected = id; } };
+}

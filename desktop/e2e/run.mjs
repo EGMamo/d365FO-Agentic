@@ -207,6 +207,7 @@ try {
       await settings.waitForFunction(() => document.querySelector('#profileStatus').textContent === 'Saved');
       await settings.reload();
       await settings.evaluate(() => showTab('settings'));
+      if (await settings.locator('header nav').isVisible()) throw new Error('The desktop shows duplicate navigation after reload.');
       await settings.click('[data-edit="e2e"]');
       await settings.waitForFunction((value) => document.querySelector('#f_D365_COMPANY')?.value === value, sentinel);
       // Restore the configured entity before any sandbox diagnostic runs.

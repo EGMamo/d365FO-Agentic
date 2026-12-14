@@ -18,6 +18,7 @@ describe('parameter suggestions', () => {
       result({ testCaseId: '41', interrupted: true }),
       result({ testCaseId: '42', suggestedParameters: [] }),
       result({ testCaseId: '43', suggestedParameters: undefined }),
+      result({ testCaseId: '44', iteration: { row: 2, count: 2 } }),
     ]);
     assert.deepEqual(list.map((s) => s.caseId), ['38']);
   });

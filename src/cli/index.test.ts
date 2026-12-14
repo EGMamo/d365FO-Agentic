@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +25,26 @@ describe('d365fo-agent CLI', () => {
     const res = spawnSync(process.execPath, [cli, '--version'], { encoding: 'utf8', timeout: 30_000 });
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout.trim(), /^\d+\.\d+\.\d+$/);
+  });
+
+  it('reports an unavailable data row without a stack trace or a new report', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'd365-selection-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await writeFile(join(root, 'case.json'), JSON.stringify({ id: 'A', title: 'Read', steps: [{ action: 'Read a list' }] }));
+    const res = spawnSync(process.execPath, [cli, 'run', '--local', '.', '--case', 'A', '--case-row', 'A:2', '--dry-run'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 30_000,
+      env: {
+        PATH: process.env.PATH, HOME: root, D365FO_AGENT_HOME: join(root, 'home'), D365FO_PROFILE: 'none',
+        D365_BASE_URL: 'https://demo.sandbox.operations.dynamics.com', D365_USERNAME: 'test@example.com',
+        D365_PASSWORD: 'fixture-password', ANTHROPIC_API_KEY: 'fixture-key', ANTHROPIC_BASE_URL: 'http://127.0.0.1:1',
+      },
+    });
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /Case A, row 2 is unavailable/);
+    assert.doesNotMatch(res.stderr, /^\s+at /m);
+    assert.equal(existsSync(join(root, 'reports', 'results.json')), false);
   });
 
   it('forgets a data-access sign-in when the client id is not a GUID', async () => {

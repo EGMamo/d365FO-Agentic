@@ -34,7 +34,7 @@ flowchart LR
     API --> Ops
 ```
 
-The Electron shell owns packaging, navigation, and native confirmation dialogs. It contains no model or F&O execution logic. Chat, Tests, Results, and Settings share one browser page and one local authenticated Node service. The runner remains in a child process because it owns browsers/MCP servers and benefits from independent cancellation and cleanup.
+The Electron shell owns packaging, the navigation rail and native confirmation dialogs. Chat, Tests, Results and Settings share one browser page and one local authenticated Node service. The page selects the initial tab and keeps the rail in sync. The runner uses a child process so cancellation can stop its browsers and MCP servers independently.
 
 ## Module ownership
 
@@ -46,7 +46,7 @@ The Electron shell owns packaging, navigation, and native confirmation dialogs. 
 - `src/ui/tools.ts`: the operation schemas and run/result presentations shared by Chat and the optional OpenAPI adapter.
 - `src/ui/server.ts`: composition root and application-operation executor. Live run/upload policy stays in the existing reserved-job path.
 - `src/core/runner.ts` and `src/agent/`: test discovery, execution, verification, guardrails, and evidence; unchanged by the Chat architecture.
-- `web/`: dependency-free local web UI. `chat.js` is scoped behind the `createChatPage` lifecycle used by `app.js`.
+- `web/app.js` coordinates navigation, the desktop bridge and live run updates. The Chat, Tests, Results and Settings pages each own their controls and data loading in `chat.js`, `tests.js`, `results.js` and `settings.js`. Shared DOM, request, dialog and feedback helpers live in `ui.js`.
 - `desktop/shell/main.mjs`: one web view plus the native rail and approval UI.
 
 The design uses **dependency inversion**, **ports and adapters**, and **controller–service–repository** only where these reduce coupling. No abstract service hierarchy or generic framework is required.
@@ -82,4 +82,4 @@ Run progress is tracked incrementally from runner log markers, independently of 
 - Existing tool API tests continue to prove reservation, approval, progress, results, and comparison invariants.
 - Packaged desktop smoke covers conversation CRUD/reload and all four pages, without a model key; `E2E_MODEL=true` adds a real model check when an E2E Anthropic key is supplied.
 
-Run `npm run lint`, `npm test`, `cd desktop && npm run stage`, and package/smoke on each native target before a release.
+Run `npm run lint`, `npm test`, `npm run test:ui` and `npm --prefix desktop run stage`, then package and smoke-test on each native target before a release. The browser checks use the local UI server and a temporary workspace. See [development setup](../README.md#development) for Chromium options.

@@ -68,7 +68,7 @@ export class RunHistory {
     let full: RunMeta = { ...meta, id };
     for (const f of REPORT_FILES) {
       try {
-        if ((await stat(join(src, f))).mtimeMs + 1000 < started) continue;
+        if (Math.ceil((await stat(join(src, f))).mtimeMs) < started) continue;
         await copyFile(join(src, f), join(dest, f));
         if (f === 'results.json') full = { ...full, totals: totals(JSON.parse(await readFile(join(dest, f), 'utf8')) as TestResult[]) };
       } catch {
