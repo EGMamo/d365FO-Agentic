@@ -15,7 +15,7 @@ import { AiSettings, isAllowedApiUrl } from '../profiles/ai.js';
 import { discoverTestCases } from '../core/runner.js';
 import { resolveCaseDir, TestCaseFileError, TestCaseFiles } from '../testing/store.js';
 import { HistoryIndex, REPORT_FILES, RunHistory, type ReportFile } from './history.js';
-import { compareResults, failedCaseIds, MAX_WAIT_SECONDS, nextStep, openApiSpec, runProgress, runSource, summarizeResults, TOOLS_PREFIX } from './tools.js';
+import { compareResults, failedCaseIds, MAX_WAIT_SECONDS, nextStep, openApiSpec, RunProgressTracker, runSource, summarizeResults, TOOLS_PREFIX } from './tools.js';
 import { AzureDevOpsClient } from '../devops/client.js';
 import { environmentForChild } from '../config/load-env.js';
 import { parseConfig, type AppConfig } from '../config/index.js';
@@ -75,6 +75,7 @@ interface RunState {
   finishedAt?: string;
   exitCode?: number | null;
   lines: string[];
+  progress: RunProgressTracker;
   /** Absolute number of the first line kept in `lines` (older lines are dropped past MAX_LINES). */
   base: number;
   child?: ChildProcess;
@@ -339,7 +340,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   /** Claim the slot before the first await, including source lookup and native approval. */
   async function reservedJob(kind: RunState['kind'], action: (state: RunState) => Promise<StartResult>): Promise<StartResult> {
     if (jobBusy()) return { error: 'A run is already in progress', busy: true };
-    const state: RunState = { id: ++runSeq, kind, status: 'running', phase: 'starting', args: [], startedAt: new Date().toISOString(), lines: [], base: 0 };
+    const state: RunState = { id: ++runSeq, kind, status: 'running', phase: 'starting', args: [], startedAt: new Date().toISOString(), lines: [], progress: new RunProgressTracker(), base: 0 };
     run = state;
     broadcast('status', publicRun(state));
     try {
@@ -361,7 +362,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     const from = since === undefined || since < r.base || since > total ? r.base : since;
     return {
       ...publicRun(r),
-      ...(r.kind === 'run' ? { progress: runProgress(r.lines) } : {}),
+      ...(r.kind === 'run' ? { progress: r.progress.snapshot() } : {}),
       settled: Boolean(r.settled),
       savedAs: savedRunId(r),
       lineCount: total,
@@ -525,6 +526,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       let clean = line;
       for (const s of secrets) clean = clean.split(s).join('***');
       state.lines.push(clean);
+      const progressLine = /^(?:Running \d+ test case\(s\)|▶ Running \[|→ (?:passed|failed|blocked|skipped)\b)/.test(clean.trim());
+      if (progressLine) state.progress.addLine(clean);
       if (state.lines.length > MAX_LINES) {
         const drop = state.lines.length - MAX_LINES;
         state.lines.splice(0, drop);
@@ -532,7 +535,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       }
       broadcast('line', { id: state.id, line: clean, n: state.base + state.lines.length - 1 });
       // Case boundaries change the progress the page shows; other lines only extend the log.
-      if (/^(?:▶ Running \[|→ |Running \d+ test case)/.test(clean.trim())) broadcast('progress', { id: state.id, progress: runProgress(state.lines) });
+      if (progressLine) broadcast('progress', { id: state.id, progress: state.progress.snapshot() });
     };
     push(`$ d365fo-agent ${args.join(' ')}`);
     const child = runCli(args, active);
@@ -785,7 +788,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   }
   async function runView(tail: number): Promise<Record<string, unknown>> {
     if (!run) return { run: null, next: nextStep(null) };
-    const progress = run.kind === 'run' ? runProgress(run.lines) : undefined;
+    const progress = run.kind === 'run' ? run.progress.snapshot() : undefined;
     const results = await settledResults(run);
     return {
       run: { ...publicRun(run), ...(progress ? { progress } : {}), log: tail ? run.lines.slice(-tail) : [], appUrl: `http://127.0.0.1:${port}/` },

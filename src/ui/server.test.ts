@@ -199,6 +199,12 @@ describe('run management', () => {
     "console.log('PROFILE ' + (process.env.D365FO_PROFILE ?? 'none'));",
     "console.log('DRY ' + process.env.AGENT_DRY_RUN);",
     "if (args.includes('--case') && args[args.indexOf('--case') + 1] === 'slow') await sleep(60000);",
+    "else if (args.includes('--case') && args[args.indexOf('--case') + 1] === 'progress') {",
+    "  console.log('Running 1 test case(s), 1 iteration(s).');",
+    "  console.log('▶ Running [TC-1] Case');",
+    "  for (let i = 0; i < 5100; i++) console.log('noise');",
+    "  console.log('  → passed (1 attempt) in 1.0s');",
+    "}",
     "else process.exitCode = args.includes('--dry-run') ? 0 : 3;",
   ].join('\n');
 
@@ -285,6 +291,15 @@ describe('run management', () => {
     assert.equal(bogus.from, 0, 'an unknown position starts over');
   });
 
+  it('keeps accurate progress after the displayed log is truncated', async () => {
+    const started = await rcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases', caseId: 'progress', dryRun: true }) });
+    assert.equal(started.status, 200);
+    const r = await pollStatus('passed');
+    assert.equal(r.lines.length, 5000);
+    assert.ok(r.lineCount > r.lines.length);
+    assert.deepEqual([r.progress.total, r.progress.finished, r.progress.cases[0].outcome], [1, 1, 'passed']);
+  });
+
   it('refuses a second run while busy and can stop the first', async () => {
     const first = await rcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'devops', plan: '8', suite: '9', caseId: 'slow' }) });
     assert.equal(first.status, 200);
@@ -327,7 +342,7 @@ describe('test-case editor, run history and upload', () => {
   before(async () => {
     dir = await mkdtemp(join(tmpdir(), 'd365ui-hist-'));
     await writeFile(join(dir, 'cli.mjs'), FAKE_CLI);
-    hui = await startUiServer({ home: join(dir, 'home'), port: 0, cliPath: join(dir, 'cli.mjs'), root: dir });
+    hui = await startUiServer({ home: join(dir, 'home'), port: 0, cliPath: join(dir, 'cli.mjs'), root: dir, childEnv: () => ({}) });
     hcall = (path, init = {}) => {
       const method = (init.method ?? 'GET').toUpperCase();
       const headers: Record<string, string> = { cookie: `d365fo_ui=${hui.token}` };

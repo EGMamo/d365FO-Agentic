@@ -181,41 +181,56 @@ export interface RunProgress {
   cases: Array<{ id: string; title: string; outcome?: string }>;
 }
 
-/** Per-case progress of a run, read from its log ("Running N test case(s).", "▶ Running [id] title", "→ outcome … in 12.0s"). */
-export function runProgress(lines: readonly string[]): RunProgress {
-  const cases: Array<{ id: string; title: string; outcome?: string }> = [];
-  let total: number | undefined;
-  const seconds: number[] = [];
-  for (const line of lines) {
-    const t = line.trim();
-    const count = /^Running (\d+) test case\(s\)\.$/.exec(t);
+/** Tracks progress independently of the bounded display log. */
+export class RunProgressTracker {
+  private readonly cases: RunProgress['cases'] = [];
+  private total: number | undefined;
+  private finished = 0;
+  private elapsedSeconds = 0;
+  private timedCases = 0;
+
+  addLine(line: string): void {
+    const text = line.trim();
+    const count = /^Running (\d+) test case\(s\)(?:, (\d+) iteration\(s\))?\.$/.exec(text);
     if (count) {
-      total = Number(count[1]);
-      continue;
+      this.total = Number(count[2] ?? count[1]);
+      return;
     }
-    const start = /^▶ Running \[(.+?)\] (.*)$/.exec(t);
+    const start = /^▶ Running \[(.+?)\] (.*)$/.exec(text);
     if (start) {
-      cases.push({ id: start[1], title: start[2] });
-      continue;
+      this.cases.push({ id: start[1], title: start[2] });
+      return;
     }
-    const done = /^→ (passed|failed|blocked|skipped)\b(?:.* in ([\d.]+)s$)?/.exec(t);
-    const last = cases.at(-1);
-    if (done && last && !last.outcome) {
-      last.outcome = done[1];
-      if (done[2]) seconds.push(Number(done[2]));
+    const done = /^→ (passed|failed|blocked|skipped)\b(?:.* in ([\d.]+)s$)?/.exec(text);
+    const current = this.cases.at(-1);
+    if (!done || !current || current.outcome) return;
+    current.outcome = done[1];
+    this.finished++;
+    if (done[2]) {
+      this.elapsedSeconds += Number(done[2]);
+      this.timedCases++;
     }
   }
-  const current = cases.at(-1);
-  const finished = cases.filter((c) => c.outcome).length;
-  const left = total !== undefined ? total - finished : undefined;
-  const average = seconds.length ? seconds.reduce((a, b) => a + b, 0) / seconds.length : undefined;
-  return {
-    finished,
-    ...(total !== undefined ? { total } : {}),
-    ...(current && !current.outcome ? { current: `${current.id} ${current.title}` } : {}),
-    ...(left !== undefined && average !== undefined ? { remainingSeconds: Math.round(left * average) } : {}),
-    cases,
-  };
+
+  snapshot(): RunProgress {
+    const current = this.cases.at(-1);
+    const left = this.total === undefined ? undefined : this.total - this.finished;
+    const average = this.timedCases ? this.elapsedSeconds / this.timedCases : undefined;
+    return {
+      finished: this.finished,
+      ...(this.total !== undefined ? { total: this.total } : {}),
+      ...(current && !current.outcome ? { current: `${current.id} ${current.title}` } : {}),
+      ...(left !== undefined && average !== undefined ? { remainingSeconds: Math.round(left * average) } : {}),
+      cases: this.cases.map((testCase) => ({ ...testCase })),
+    };
+  }
+}
+
+/** Per-case progress of a run, read from its log (including the runner's optional iteration count). */
+export function runProgress(lines: readonly string[]): RunProgress {
+  const tracker = new RunProgressTracker();
+  for (const line of lines) tracker.addLine(line);
+  return tracker.snapshot();
 }
 
 /**
@@ -225,7 +240,7 @@ export function runProgress(lines: readonly string[]): RunProgress {
 export function nextStep(job: { kind: 'run' | 'upload'; status: string } | null, progress?: RunProgress, hasResults = false): string {
   if (!job) return 'Nothing has run yet. Call start_run to start one.';
   if (job.status === 'running') {
-    const done = progress ? `${progress.finished}${progress.total !== undefined ? ` of ${progress.total}` : ''} case(s) finished` : 'still uploading';
+    const done = progress ? `${progress.finished}${progress.total !== undefined ? ` of ${progress.total}` : ''} iteration(s) finished` : 'still uploading';
     const eta = progress?.remainingSeconds !== undefined ? `, about ${Math.max(1, Math.round(progress.remainingSeconds / 60))} min left` : '';
     return `Still running (${done}${eta}). Tell the user the progress in one line, then call get_run again with waitSeconds ${MAX_WAIT_SECONDS}; do not stop following it until it has finished. The run carries on even if the chat stops.`;
   }
