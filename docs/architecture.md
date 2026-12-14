@@ -72,6 +72,8 @@ The optional `/tools` endpoint is a thin OpenAPI adapter for integration clients
 
 A chat message is capped at 32,000 characters, a conversation at 500 persisted messages, a serialized tool result at 30,000 characters, and a response at 16 consecutive model turns by default. Recent history is trimmed from the provider prompt at 240,000 characters, always starting at a user turn so tool calls stay paired with their results; the complete conversation remains persisted. Chat can be cancelled without deleting history, and a stopped tool batch is closed with explicit cancellation results so the next turn stays valid. Provider failures retain the user message but do not fabricate an assistant answer. Tool failures are returned to the model with progress events rather than crashing the conversation.
 
+Run progress is tracked incrementally from runner log markers, independently of the bounded 5,000-line UI log. This preserves totals and completed iterations during verbose runs without retaining or reparsing the entire output.
+
 ## Verification strategy
 
 - Repository tests cover reload durability, concurrent appends, and damaged-file isolation.
