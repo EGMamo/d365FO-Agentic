@@ -1,15 +1,15 @@
 # d365FO-Agentic
 
-A desktop assistant for testing Microsoft Dynamics 365 Finance & Operations sandboxes. The app-owned Chat and Claude execute test cases through Playwright and check expected results against the F&O pages. There is no Python runtime, Docker requirement, or first-launch Chat installation.
+A desktop assistant for testing Microsoft Dynamics 365 Finance & Operations sandboxes. The assistant runs test cases through Playwright and checks expected results against the F&O pages. Chat and Tests share a single AI connection.
 
 ## The workflow
 
-The app has four destinations:
+The app has four pages.
 
-- **Chat:** check setup, choose an environment and cases, follow runs, explain results, and upload a selected result. App-owned conversations persist locally and include model/tool activity and cancellation.
-- **Tests:** edit local test-case files or load cases from an Azure DevOps plan and suite. Select cases and run them in order. Progress and Stop are available in a shared execution panel.
-- **Results:** current and previous runs, step observations, failure reasons, evidence, HTML/JSON/JUnit downloads, and Azure DevOps upload.
-- **Settings:** environment profiles, one shared Claude connection, and optional Azure DevOps sign-in.
+- **Chat** can check setup, help choose cases, follow a run and explain its results. Conversations are saved locally.
+- **Tests** lets you edit local cases or load an Azure DevOps plan and suite. You can follow progress and stop a run from any page.
+- **Results** shows step observations, failures and evidence. You can download HTML, JSON and JUnit reports or upload a run to Azure DevOps.
+- **Settings** manages environment profiles, the AI connection, and optional Azure DevOps sign-in.
 
 Chat, Tests, Results, and Settings are pages of one local application rather than separate runtimes. Essential test and result actions can be driven directly from their pages without asking Chat.
 
@@ -17,11 +17,11 @@ Chat, Tests, Results, and Settings are pages of one local application rather tha
 
 Use the desktop installer, or build it as described in [desktop/README.md](desktop/README.md).
 
-1. In **Settings**, create an environment with its F&O sandbox URL, sign-in, and legal entity. Use a saved session for accounts requiring MFA, or a test username/password.
-2. Enter your Claude API key in **Shared AI connection** and press **Test connection**. Chat and all test runs use this connection; there is no second model to configure. Model name, gateway address and API format (Claude Messages or OpenAI-compatible) are under Advanced; see [docs/providers.md](docs/providers.md) for company gateways, proxies and certificates.
-3. Choose **Use this environment**, then **Check setup**.
-4. In **Tests**, load local cases or an Azure DevOps plan/suite, select cases, and run them. Real runs ask for confirmation.
-5. Review the evidence in **Results**. Upload a selected run explicitly when needed.
+1. Follow the first-run wizard or choose **Settings → Add environment**. Enter your F&O sandbox URL, sign-in and legal entity. Use a saved browser session for accounts requiring MFA.
+2. For Claude, enter your API key and choose **Save and check**. For a local model or company gateway, leave the key blank, choose **Save environment → Set up AI**, then configure **AI connection**. Choose **Save** and **Test connection**. See [provider settings](docs/providers.md) for gateways, proxies and certificates.
+3. Look for **In use** on the environment card. Choose **Use** to switch environments and **Check** to verify setup.
+4. In **Tests**, load a local folder or an Azure DevOps plan and suite. Filtering keeps existing selections. Choose **Select only shown** to run just the filtered list. Review the count and confirm the run.
+5. In **Results**, review the evidence and rerun failed or blocked cases if needed. A rerun targets the affected data rows. Upload a selected run explicitly when needed.
 
 Azure DevOps supports Microsoft-account sign-in through the Azure CLI, or a PAT under Advanced. See [docs/azure-devops.md](docs/azure-devops.md).
 
@@ -33,15 +33,15 @@ Azure DevOps supports Microsoft-account sign-in through the Azure CLI, or a PAT 
 - A small local map of learned forms and controls, including UK vendor/supplier aliases.
 - Values recorded within a case, bounded execution, cancellation, screenshots, and failure traces.
 - Preflight placeholder classification with `block`, `partial`, and `off` modes; batch step verdicts and dependency-aware blocked-versus-failed results.
-- Azure DevOps nested shared steps and all local/shared parameter rows (first row by default, optional all iterations). A value recorded in one case is not copied into another.
+- Azure DevOps nested shared steps and local and shared parameter rows. Runs use the first row by default.
 - Optional read-only F&O OData lookups, including browser/PKCE, password, and Azure CLI sign-in, to fill suitable unresolved existing-data parameters.
 - Explicit, confirmed save-back of agent-chosen values to empty Azure DevOps parameters only, with readback verification and rollback; best-effort discard of unsaved F&O changes after unsuccessful cases.
 - Optional standalone Playwright recording from successful allowlisted MCP calls, safe dynamic D365 value capture, and AI-free CLI replay with fresh-result upload protection.
 - Production, host, tool, legal-entity, and destructive-action restrictions; secret masking.
 
-Cases run in the selected order without sharing browser state. Each case keeps only the values it created. Nothing is copied into a later case, between runs, or from one parameter row into another. Prepare other shared prerequisites explicitly. Rerun a selected case manually when appropriate; there are no automatic case reloops. Standalone replay is an explicit CLI operation documented in [docs/replay.md](docs/replay.md).
+Cases run in the selected order with separate browser state. If a case explicitly names a prerequisite such as `TC-123`, the agent can see values recorded by that earlier passing case in the same run and data row. The runner leaves the written steps and parameters intact. A rerun starts fresh, so include any prerequisites it needs. See [F&O test data](docs/d365fo.md) and [standalone replay](docs/replay.md).
 
-The Advanced diagnostic skips mutating browser actions. It does not demonstrate that sign-in or a business workflow succeeds.
+Choose **Diagnostic only** in Tests to skip clicks and typing. A diagnostic run can check setup but cannot verify a business workflow.
 
 ## Development
 
@@ -51,9 +51,10 @@ Node.js 20 or later:
 npm ci
 npm run lint
 npm test
-npm run build
 npm run ui -- --no-open
 ```
+
+To run the browser checks, use `npx playwright install chromium` once and then `npm run test:ui`. To use an installed browser, set `CHROMIUM_EXECUTABLE_PATH` to its executable. The checks use temporary local data and a simulated runner. They require no credentials.
 
 Playwright is pinned to the exact `1.64.0-alpha` build that the bundled `@playwright/mcp` (see `desktop/package.json` → `bundle.playwrightMcp`) depends on, so the whole stack runs one Playwright. Bump both together, or `npm audit`/install will resolve two conflicting copies.
 
@@ -66,6 +67,7 @@ node dist/cli/index.js doctor
 node dist/cli/index.js discover --local examples/testcases
 node dist/cli/index.js run --local examples/testcases --case TC-SMOKE-LOGIN --fail-on failed,blocked
 node dist/cli/index.js run --plan 1234 --suite 5678 --all-iterations --fail-on failed,blocked
+node dist/cli/index.js run --plan 1234 --suite 5678 --case 42 --case-row 42:2
 node dist/cli/index.js replay 'tests/TC-1234-*.spec.ts'
 node dist/cli/index.js upload --input reports/results.json --plan 1234
 node dist/cli/index.js session-login
@@ -73,7 +75,9 @@ node dist/cli/index.js d365-data-login
 node dist/cli/index.js save-parameters --input reports/results.json
 ```
 
-An explicit `--profile` selects an environment by name or permanent ID. The shared AI connection still applies. Genuine process environment variables override saved settings; the setup check reports overrides. Without an active profile, the CLI can read `.env` (see [.env.example](.env.example)).
+With `--case`, repeat `--case-row ID:ROW` to select specific rows, numbered from 1. Selected cases without a row option use row 1. Use `--all-iterations` on its own to include every row of each selected case.
+
+An explicit `--profile` selects an environment by name or permanent ID. The shared AI connection still applies. Process environment variables override saved settings. The setup check reports overrides. Without an active profile, the CLI can read `.env` (see [.env.example](.env.example)).
 
 ## Existing installations
 
@@ -88,7 +92,7 @@ The application no longer exposes Docker studio, the Python/Open WebUI runtime, 
 - [Desktop builds and smoke tests](desktop/README.md)
 - [Architecture and extension points](docs/architecture.md)
 - [Chat behavior and storage](docs/chat.md)
-- [Claude configuration](docs/providers.md)
+- [AI connection and gateways](docs/providers.md)
 - [F&O sign-in, evidence, and safety](docs/d365fo.md)
 - [Standalone recording and replay](docs/replay.md)
 - [Learned form map](docs/self-learning.md)

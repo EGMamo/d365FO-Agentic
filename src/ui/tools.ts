@@ -141,7 +141,7 @@ export function openApiSpec(serverUrl: string): Record<string, unknown> {
         post: {
           operationId: 'rerun_failed',
           summary:
-            'Start a new run of only the failed and blocked cases of a run from the history, from the same source, in the environment in use, after the user confirms a real run. Then follow it with get_run.',
+            'Repeat only failed, blocked or interrupted cases and data rows from a saved run, using the same source in the active environment. Live runs need user approval. Follow with get_run.',
           parameters: [{ name: 'id', in: 'path', required: true, description: 'Run id from list_runs.', schema: str }],
           requestBody: { required: false, content: { 'application/json': { schema: obj({ dryRun: { ...bool, description: 'Diagnostic only.' } }) } } },
           responses: ok('The run that started'),
@@ -189,32 +189,35 @@ export class RunProgressTracker {
   private elapsedSeconds = 0;
   private timedCases = 0;
 
-  addLine(line: string): void {
+  /** Returns true when this line changes the progress shown in the app. */
+  addLine(line: string): boolean {
     const text = line.trim();
     const count = /^Running (\d+) test case\(s\)(?:, (\d+) iteration\(s\))?\.$/.exec(text);
     if (count) {
       this.total = Number(count[2] ?? count[1]);
-      return;
+      return true;
     }
     const start = /^▶ Running \[(.+?)\] (.*)$/.exec(text);
     if (start) {
       this.cases.push({ id: start[1], title: start[2] });
-      return;
+      return true;
     }
-    const done = /^→ (passed|failed|blocked|skipped)\b(?:.* in ([\d.]+)s$)?/.exec(text);
+    const done = /^→ (passed|failed|blocked|skipped|interrupted)\b(?:.* in (\d+(?:\.\d+)?)s$)?/.exec(text);
     const current = this.cases.at(-1);
-    if (!done || !current || current.outcome) return;
+    if (!done || !current || current.outcome) return false;
     current.outcome = done[1];
+    if (current.outcome === 'interrupted') return true;
     this.finished++;
     if (done[2]) {
       this.elapsedSeconds += Number(done[2]);
       this.timedCases++;
     }
+    return true;
   }
 
   snapshot(): RunProgress {
     const current = this.cases.at(-1);
-    const left = this.total === undefined ? undefined : this.total - this.finished;
+    const left = this.total === undefined || current?.outcome === 'interrupted' ? undefined : Math.max(0, this.total - this.finished);
     const average = this.timedCases ? this.elapsedSeconds / this.timedCases : undefined;
     return {
       finished: this.finished,
@@ -241,7 +244,7 @@ export function nextStep(job: { kind: 'run' | 'upload'; status: string } | null,
   if (!job) return 'Nothing has run yet. Call start_run to start one.';
   if (job.status === 'running') {
     const done = progress ? `${progress.finished}${progress.total !== undefined ? ` of ${progress.total}` : ''} iteration(s) finished` : 'still uploading';
-    const eta = progress?.remainingSeconds !== undefined ? `, about ${Math.max(1, Math.round(progress.remainingSeconds / 60))} min left` : '';
+    const eta = progress?.remainingSeconds ? `, about ${Math.max(1, Math.round(progress.remainingSeconds / 60))} min left` : '';
     return `Still running (${done}${eta}). Tell the user the progress in one line, then call get_run again with waitSeconds ${MAX_WAIT_SECONDS}; do not stop following it until it has finished. The run carries on even if the chat stops.`;
   }
   if (job.kind === 'upload') return job.status === 'passed' ? 'The upload finished. Give the user the Azure DevOps link from the log.' : 'The upload did not finish. Tell the user why from the log.';
@@ -265,6 +268,8 @@ export function summarizeResults(results: TestResult[]): Record<string, unknown>
       return {
         id: r.testCaseId,
         title: r.title,
+        ...(r.iteration && r.iteration.count > 1 ? { iteration: r.iteration } : {}),
+        ...(r.interrupted ? { interrupted: true } : {}),
         outcome: r.outcome,
         durationMs: r.durationMs,
         ...(r.attemptCount && r.attemptCount > 1 ? { attempts: r.attemptCount } : {}),
@@ -293,23 +298,28 @@ export interface RunComparison {
 
 /** How a run's outcomes changed against an earlier run. Skipped and interrupted cases establish no verdict. */
 export function compareResults(current: TestResult[], previous: TestResult[], previousId: string): RunComparison {
-  const before = new Map(previous.filter((r) => !r.interrupted && r.outcome !== 'skipped').map((r) => [r.testCaseId, r.outcome]));
+  const key = (r: TestResult) => `${r.testCaseId}:${r.iteration?.row ?? 1}`;
+  const before = new Map(previous.filter((r) => !r.interrupted && r.outcome !== 'skipped').map((r) => [key(r), r.outcome]));
   const out: RunComparison = { previous: previousId, fixed: [], regressed: [], stillFailing: [], added: [], unchanged: 0 };
   for (const r of current) {
     if (r.interrupted || r.outcome === 'skipped') continue;
-    const was = before.get(r.testCaseId);
-    if (was === undefined) out.added.push(r.testCaseId);
-    else if (was !== 'passed' && r.outcome === 'passed') out.fixed.push(r.testCaseId);
-    else if (was === 'passed' && r.outcome !== 'passed') out.regressed.push(r.testCaseId);
-    else if (r.outcome !== 'passed') out.stillFailing.push(r.testCaseId);
+    const was = before.get(key(r));
+    const label = r.iteration && r.iteration.count > 1 ? `${r.testCaseId} (row ${r.iteration.row})` : r.testCaseId;
+    if (was === undefined) out.added.push(label);
+    else if (was !== 'passed' && r.outcome === 'passed') out.fixed.push(label);
+    else if (was === 'passed' && r.outcome !== 'passed') out.regressed.push(label);
+    else if (r.outcome !== 'passed') out.stillFailing.push(label);
     else out.unchanged++;
   }
   return out;
 }
 
-/** The ids of the cases a run should repeat: the failed and blocked ones, interrupted cases included. */
-export function failedCaseIds(results: TestResult[]): string[] {
-  return [...new Set(results.filter((r) => r.interrupted || (r.outcome !== 'passed' && r.outcome !== 'skipped')).map((r) => r.testCaseId))];
+/** Derive the entire rerun selection from the saved results, never from tool-supplied arguments. */
+export function rerunSelection(results: TestResult[]) {
+  const failed = results.filter((r) => r.interrupted || r.outcome === 'failed' || r.outcome === 'blocked');
+  const cases = [...new Set(failed.map((r) => r.testCaseId))];
+  const caseRows = [...new Set(failed.flatMap((r) => r.iteration && r.iteration.count > 1 ? [`${r.testCaseId}:${r.iteration.row}`] : []))];
+  return { cases, caseRows };
 }
 
 /** The source a recorded run read its cases from, as start_run takes it, from the run's command-line arguments. */

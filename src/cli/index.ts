@@ -13,6 +13,7 @@ import { BrowserTokenSource, dataClientId, fnoOrigin, odataAuthMode, signInFile 
 import { writeReports } from '../reporting/reporters.js';
 import type { TestCase, TestResult } from '../testing/types.js';
 import { discoverTestCases, executeTestRun } from '../core/runner.js';
+import { CaseSelectionError } from '../core/iterations.js';
 import { checkSession, probeBlocksRun, probeSession, DEFAULT_SESSION_FILE, interactiveSessionLogin } from '../d365fo/session.js';
 import { checkPlaywrightBrowser } from '../mcp/playwright-browser.js';
 import { ANTHROPIC_DEFAULT_BASE_URL, checkAnthropicEndpoint, normalizeAnthropicBaseUrl } from '../llm/endpoint.js';
@@ -226,6 +227,7 @@ program
   .option('--max-priority <n>', 'Only cases with this priority or more urgent (1 = highest)', intArg)
   .option('--sort-by-priority', 'Run the most urgent cases first instead of in suite or file order')
   .option('--all-iterations', 'Run every Azure DevOps parameter row (default: only the first row)')
+  .option('--case-row <id:row>', 'Restrict a case selected by --case to a data row (1-based, repeatable)', collect, [] as string[])
   .option('--fail-on <outcomes>', 'Exit with code 2 when any case ends with one of these outcomes (comma-separated, e.g. failed,blocked)')
   .option('--dry-run', 'Skip state-changing browser actions (click/type/fill/...); navigation and snapshots still run')
   .option('--upload', 'Upload results to Azure DevOps after the run')
@@ -242,6 +244,7 @@ program
     maxPriority?: number;
     sortByPriority?: boolean;
     allIterations?: boolean;
+    caseRow: string[];
     failOn?: string;
     dryRun?: boolean;
     upload?: boolean;
@@ -312,6 +315,7 @@ program
         maxPriority: opts.maxPriority,
         sortByPriority: opts.sortByPriority,
         allIterations: opts.allIterations,
+        caseRows: opts.caseRow,
         signal: interrupt.signal,
         dryRun: cfg.AGENT_DRY_RUN,
         upload: opts.upload,
@@ -546,6 +550,6 @@ program
   });
 
 program.parseAsync(process.argv).catch((e) => {
-  console.error(e);
+  console.error(e instanceof CaseSelectionError ? e.message : e);
   process.exit(1);
 });

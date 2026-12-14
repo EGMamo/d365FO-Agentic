@@ -3,7 +3,7 @@ import { decodeEntities } from './entities.js';
 /**
  * Azure DevOps test-case parameters. Steps refer to a value as `@Name`; the values live in the test case's
  * "Parameter values" table (`Microsoft.VSTS.TCM.LocalDataSource`) or in shared parameter sets linked to it. Each
- * row of the table is one iteration. The agent runs the first row, so the steps it reads already carry the values.
+ * row of the table is one iteration. The first row is the default. The runner can select other rows explicitly.
  *
  * Both fields use the same format: `Parameters` lists the names (`<parameters><param name="Vendor" bind="default"/></parameters>`),
  * `LocalDataSource` is an ADO.NET data set with one `<Table1>` element per row and one child element per name.
@@ -100,7 +100,7 @@ export function mapSharedParameterData(data: ParameterData, mapping: SharedParam
 export function valuesForRow(sources: ParameterData[], row = 0): Record<string, string> {
   const values: Record<string, string> = {};
   for (const s of sources) {
-    for (const [k, v] of Object.entries(s.rows[row] ?? s.rows[0] ?? {})) if (v.trim() && !(k in values)) values[k] = v;
+    for (const [k, v] of Object.entries(s.rows[row] ?? {})) if (v.trim() && !(k in values)) values[k] = v;
   }
   return values;
 }

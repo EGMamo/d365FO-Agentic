@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { runCases, selectCases, unknownCaseIds } from './runner.js';
+import { executeTestRun, runCases, selectCases, unknownCaseIds } from './runner.js';
+import { parseConfig } from '../config/index.js';
 import type { TestCase, TestResult } from '../testing/types.js';
 
 const tc = (id: string, over: Partial<TestCase> = {}): TestCase => ({ id, source: 'local', title: id, steps: [], ...over });
@@ -32,6 +33,10 @@ describe('selectCases', () => {
     assert.deepEqual(selectCases(cases, { caseId: '3, 1,9' }).map((c) => c.id), ['3', '1']);
   });
 
+  it('never treats an explicit empty case list as permission to run the whole suite', () => {
+    for (const caseId of ['', '  ', ', ,']) assert.throws(() => selectCases(cases, { caseId }), /at least one case ID/);
+  });
+
   it('runs an id listed twice once, and reports ids that match nothing', () => {
     assert.deepEqual(selectCases(cases, { caseId: '1,1,3' }).map((c) => c.id), ['1', '3']);
     assert.deepEqual(unknownCaseIds(cases, '3, 9,9,TC-X'), ['9', 'TC-X']);
@@ -40,6 +45,14 @@ describe('selectCases', () => {
 });
 
 describe('runCases', () => {
+  it('checks row availability before requiring a model or preparing a browser', async () => {
+    const cfg = parseConfig({ D365_BASE_URL: 'https://demo.sandbox.operations.dynamics.com' });
+    await assert.rejects(executeTestRun(cfg, {
+      local: 'examples/testcases', caseId: 'TC-SMOKE-LOGIN', caseRows: ['TC-SMOKE-LOGIN:2'], dryRun: true,
+    }), /row 2 is unavailable/);
+    assert.equal(cfg.AGENT_DRY_RUN, false);
+  });
+
   const result = (t: TestCase, outcome: TestResult['outcome']): TestResult => ({
     testCaseId: t.id, title: t.title, outcome, runState: outcome === 'passed' ? 'completed' : 'failed', startedAt: '', finishedAt: '', durationMs: 0, steps: [], artifacts: [],
     ...(outcome === 'failed' ? { failureCategory: 'assertion' as const, errorMessage: 'x' } : {}),

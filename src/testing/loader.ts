@@ -1,6 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join, extname } from 'node:path';
 import type { TestCase } from './types.js';
+import { duplicateCaseIds, parseCaseFile, TestCaseFileError } from './store.js';
 
 /**
  * Load a directory of local test-case JSON files. Each file must match the
@@ -12,24 +13,14 @@ export async function loadLocalTestCases(dir: string): Promise<TestCase[]> {
   for (const e of entries) {
     if (!e.isFile() || extname(e.name).toLowerCase() !== '.json') continue;
     const raw = await readFile(join(dir, e.name), 'utf8');
-    const parsed = JSON.parse(raw) as Partial<TestCase>;
-    if (!parsed.title || !Array.isArray(parsed.steps)) continue;
-    cases.push({
-      id: parsed.id ?? e.name.replace(/\.json$/i, ''),
-      source: 'local',
-      title: parsed.title,
-      area: parsed.area,
-      module: parsed.module,
-      priority: parsed.priority,
-      tags: parsed.tags ?? [],
-      preconditions: parsed.preconditions,
-      steps: parsed.steps.map((s, i) => ({
-        index: s.index ?? i + 1,
-        action: s.action,
-        expected: s.expected,
-      })),
-      legalEntity: parsed.legalEntity,
-    });
+    try {
+      cases.push({ ...parseCaseFile(e.name, raw), source: 'local' });
+    } catch (e2) {
+      if (!(e2 instanceof TestCaseFileError)) throw e2;
+      console.warn(`Skipping ${e.name}: ${e2.message}`);
+    }
   }
-  return cases;
+  const duplicates = duplicateCaseIds(cases);
+  for (const id of duplicates) console.warn(`Skipping duplicate case ID ${id}. Give each case a unique ID.`);
+  return cases.filter((c) => !duplicates.has(c.id));
 }

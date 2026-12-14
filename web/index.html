@@ -41,11 +41,11 @@
       </section>
 
       <!-- Tests -->
-      <section id="tab-cases">
+      <section id="tab-cases" hidden>
         <div class="page-head">
           <div>
             <h1>Tests</h1>
-            <p class="muted">Pick test cases and run them in the environment in use.</p>
+            <p class="muted">Select cases to run in order. Open a title to review its steps.</p>
           </div>
           <div class="segmented" role="group" aria-label="Case source">
             <button data-source="local" aria-pressed="true">Local files</button
@@ -54,7 +54,7 @@
         </div>
         <div class="card">
           <div class="row" id="localSource">
-            <input id="caseDir" class="grow" aria-label="Test-case folder" value="examples/testcases" />
+            <input id="caseDir" class="grow" aria-label="Test-case folder" placeholder="Test-case folder" value="examples/testcases" />
             <button id="loadCases" class="primary">Load cases</button>
             <button id="newCase">New case</button>
           </div>
@@ -64,17 +64,23 @@
             <input id="suite" list="suiteList" placeholder="Suite ID" aria-label="Test suite" inputmode="numeric" />
             <datalist id="suiteList"></datalist>
             <button id="loadDevops" class="primary">Load cases</button>
-            <span id="devopsHint" class="help"></span>
+            <span id="devopsHint" class="help" role="status"></span>
           </div>
           <div class="row" id="caseTools" hidden style="margin-top: 14px">
             <input id="caseSearch" type="search" class="grow" placeholder="Filter by ID or title" aria-label="Filter cases" />
-            <span id="caseCount" class="muted"></span>
+            <span id="caseCount" class="muted" role="status"></span>
           </div>
           <div id="caseList"></div>
+          <div id="runSetup" class="row" hidden>
+            <span id="runHint"></span>
+            <button id="runSettings" class="link">Open Settings</button>
+          </div>
           <div class="sticky-actions row" id="runActions" hidden>
-            <span id="selectedCount" class="muted"></span>
+            <span id="selectedCount" class="muted" role="status"></span>
+            <button id="onlyShown" class="link" hidden>Select only shown</button>
+            <button id="clearSelection" class="link">Clear selection</button>
             <span class="spacer"></span>
-            <label class="help" title="Run each local/shared Azure DevOps parameter row independently. Default: first row only."
+            <label id="iterationOption" class="help" title="Run each Azure DevOps parameter row independently. Default: first row only."
               ><input type="checkbox" id="allIterations" /> All data rows</label
             >
             <label class="help" title="Skips clicks and typing. It does not validate the business workflow."
@@ -90,7 +96,7 @@
         <div class="page-head">
           <div>
             <h1>Results</h1>
-            <p class="muted">Each run with the evidence behind every outcome.</p>
+            <p class="muted">Review outcomes, inspect steps and download reports.</p>
           </div>
           <button id="refreshResults" class="ghost">Refresh</button>
         </div>
@@ -105,7 +111,7 @@
         <div class="page-head">
           <div>
             <h1>Settings</h1>
-            <p class="muted">Your F&amp;O environments and the Claude connection used by chat and every run.</p>
+            <p class="muted">Manage your F&amp;O environments and the AI connection shared by Chat and Tests.</p>
           </div>
         </div>
         <div class="card">
@@ -146,23 +152,24 @@
       </section>
     </main>
 
-    <div id="drawerBackdrop" hidden></div>
-    <aside id="drawer" hidden aria-label="Test case" role="dialog" aria-modal="true"></aside>
+    <dialog id="drawer" aria-labelledby="caseHeading"></dialog>
 
-    <dialog id="question">
+    <dialog id="question" aria-labelledby="questionText">
       <form method="dialog">
         <p id="questionText"></p>
-        <input id="questionInput" aria-label="Answer" style="width: 100%" />
+        <input id="questionInput" aria-labelledby="questionText" style="width: 100%" />
         <div class="actions" style="justify-content: flex-end">
-          <button value="cancel">Cancel</button><button class="primary" value="ok" id="questionOk">Continue</button>
+          <button value="cancel" type="button" id="questionCancel">Cancel</button><button class="primary" value="ok" id="questionOk">Continue</button>
         </div>
       </form>
     </dialog>
 
     <dialog id="wizard" aria-labelledby="wizardTitle">
       <h2 id="wizardTitle">Set up an environment</h2>
-      <div class="wizard-steps" id="wizardSteps"></div>
+      <p class="help" id="wizardProgress" role="status"></p>
+      <div class="wizard-steps" id="wizardSteps" aria-hidden="true"></div>
       <div class="wizard-page" id="wizardPage"></div>
+      <p id="wizardError" class="bad" role="alert"></p>
       <div class="actions" style="justify-content: flex-end">
         <button type="button" id="wizardCancel" class="ghost">Cancel</button>
         <button type="button" id="wizardBack">Back</button>
@@ -171,11 +178,8 @@
     </dialog>
 
     <div id="toasts" aria-live="polite"></div>
-    <script src="/app.js"></script>
     <script src="/markdown.js"></script>
     <script src="/chat.js"></script>
-    <script>
-      window.chatPage = window.createChatPage({ root: $('chatRoot'), notify: () => appChanged() });
-    </script>
+    <script type="module" src="/app.js"></script>
   </body>
 </html>
