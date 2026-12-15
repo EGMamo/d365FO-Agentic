@@ -4,7 +4,7 @@ import { OpenAiCompatibleProvider } from './openai.js';
 import type { LlmProvider } from './types.js';
 
 export function createLlmProvider(cfg: AppConfig): LlmProvider {
-  if (!cfg.ANTHROPIC_API_KEY && !cfg.ANTHROPIC_AUTH_TOKEN) throw new Error('Add your Claude API key in Settings.');
+  if (!cfg.ANTHROPIC_API_KEY && !cfg.ANTHROPIC_AUTH_TOKEN) throw new Error('Enter an API key or token under Settings → AI connection.');
   if (cfg.LLM_API_FORMAT === 'openai') {
     if (!cfg.ANTHROPIC_BASE_URL) throw new Error('The OpenAI-compatible format needs the gateway address in Settings (API URL).');
     return new OpenAiCompatibleProvider({

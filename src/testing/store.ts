@@ -13,7 +13,7 @@ export class TestCaseFileError extends Error {
   }
 }
 
-const FILE = /^[\w.-]{1,80}\.json$/i;
+const FILE = /^(?!\.)[\w.-]{1,80}\.json$/i;
 const MAX_STEPS = 200;
 const MAX_TEXT = 4000;
 
@@ -39,8 +39,14 @@ export function resolveCaseDir(root: string, dir: string): string {
 }
 
 function checkFile(file: string): string {
-  if (!FILE.test(file) || file.startsWith('.')) throw new TestCaseFileError('File names use letters, digits, dots, dashes and underscores and end in .json.');
+  if (!FILE.test(file)) throw new TestCaseFileError('File names use letters, digits, dots, dashes and underscores and end in .json.');
   return file;
+}
+
+/** The picker and the runner must check duplicate IDs in the same set of files. */
+export async function caseFileNames(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  return entries.filter((e) => e.isFile() && FILE.test(e.name)).map((e) => e.name).sort();
 }
 
 /** A file name derived from the case id or title, e.g. "TC-VENDOR-001" -> "tc-vendor-001.json". */
@@ -54,13 +60,13 @@ export function fileNameFor(idOrTitle: string): string {
 }
 
 const text = (v: unknown, field: string, required = false): string | undefined => {
-  if (v === undefined || v === null || v === '') {
+  if (v === undefined || v === null || (typeof v === 'string' && !v.trim())) {
     if (required) throw new TestCaseFileError(`${field} is required.`);
     return undefined;
   }
   if (typeof v !== 'string') throw new TestCaseFileError(`${field} must be text.`);
   if (v.length > MAX_TEXT) throw new TestCaseFileError(`${field} is too long.`);
-  return v.trim() || undefined;
+  return v.trim();
 };
 
 /** Validates a draft sent by the browser and normalises it to what `loadLocalTestCases` reads. */
@@ -78,7 +84,7 @@ export function validateDraft(raw: unknown): TestCaseDraft {
     const expected = text(step.expected, `Step ${i + 1} expected result`);
     return { index: i + 1, action, ...(expected ? { expected } : {}) };
   });
-  const tags = Array.isArray(r.tags) ? r.tags.filter((t): t is string => typeof t === 'string' && !!t.trim()).map((t) => t.trim()).slice(0, 20) : [];
+  const tags = Array.isArray(r.tags) ? r.tags.filter((t): t is string => typeof t === 'string' && !!t.trim()).map((t) => t.trim()) : [];
   const priority = r.priority === undefined || r.priority === '' || r.priority === null ? undefined : Number(r.priority);
   if (priority !== undefined && (!Number.isInteger(priority) || priority < 1 || priority > 4)) throw new TestCaseFileError('Priority is 1-4.');
   const draft: TestCaseDraft = { id, title, steps, tags };
@@ -94,6 +100,46 @@ export function validateDraft(raw: unknown): TestCaseDraft {
   }
   if (priority !== undefined) draft.priority = priority;
   return draft;
+}
+
+/** Use the same ID for discovery, editing and execution, even in hand-written files. */
+function fileCaseId(file: string, id: string | undefined): string {
+  if (typeof id === 'string') id = id.trim();
+  return id || file.replace(/\.json$/i, '');
+}
+
+/** Use the same validation for discovery and execution. A file without an ID uses its filename. */
+export function parseCaseFile(file: string, contents: string): TestCaseDraft {
+  let raw: Partial<TestCase> | null;
+  try {
+    raw = JSON.parse(contents);
+  } catch {
+    throw new TestCaseFileError('The file is not valid JSON.');
+  }
+  const draft = validateDraft({ ...raw, id: fileCaseId(file, raw?.id) });
+  // Hand-authored files can use explicit step numbers. Editing still renumbers in display order.
+  const seen = new Set<number>();
+  for (const [i, step] of draft.steps.entries()) {
+    const index = raw?.steps?.[i]?.index ?? step.index;
+    if (!Number.isSafeInteger(index) || index < 1 || seen.has(index)) {
+      throw new TestCaseFileError('Step numbers must be unique positive integers.');
+    }
+    seen.add(index);
+    step.index = index;
+  }
+  return draft;
+}
+
+/** A run selects by ID. It cannot choose between two files with the same ID. */
+export function duplicateCaseIds(cases: { id: string; error?: string }[]): Set<string> {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const c of cases) {
+    if (c.error) continue;
+    if (seen.has(c.id)) duplicates.add(c.id);
+    seen.add(c.id);
+  }
+  return duplicates;
 }
 
 export class TestCaseFiles {
@@ -142,29 +188,33 @@ export class TestCaseFiles {
     resolveCaseDir(this.root, dir);
     let names: string[];
     try {
-      names = (await readdir(await this.directory(dir), { withFileTypes: true })).filter((e) => e.isFile() && FILE.test(e.name)).map((e) => e.name);
+      names = await caseFileNames(await this.directory(dir));
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw e;
     }
     const out: TestCaseFileSummary[] = [];
-    for (const file of names.sort()) {
+    for (const file of names) {
+      const contents = await this.readFile(dir, file);
       try {
-        const p = JSON.parse(await this.readFile(dir, file)) as Partial<TestCase>;
+        const p = parseCaseFile(file, contents);
         out.push({
           file,
-          id: p.id ?? file.replace(/\.json$/i, ''),
-          title: p.title ?? '(no title)',
-          steps: Array.isArray(p.steps) ? p.steps.length : 0,
+          id: p.id,
+          title: p.title,
+          steps: p.steps.length,
           module: p.module,
           legalEntity: p.legalEntity,
           tags: p.tags ?? [],
-          ...(!p.title || !Array.isArray(p.steps) ? { error: 'Not a test case: needs a title and steps; runs skip it.' } : {}),
         });
       } catch (e) {
-        if (e instanceof TestCaseFileError) throw e;
-        out.push({ file, id: file.replace(/\.json$/i, ''), title: '(unreadable)', steps: 0, tags: [], error: 'The file is not valid JSON; runs skip it.' });
+        if (!(e instanceof TestCaseFileError)) throw e;
+        out.push({ file, id: file.replace(/\.json$/i, ''), title: file, steps: 0, tags: [], error: e.message });
       }
+    }
+    const duplicates = duplicateCaseIds(out);
+    for (const c of out) {
+      if (!c.error && duplicates.has(c.id)) c.error = `Duplicate ID in ${c.file}. Give each case a unique ID.`;
     }
     return out;
   }
@@ -174,7 +224,10 @@ export class TestCaseFiles {
     checkFile(file);
     try {
       const p = JSON.parse(await this.readFile(dir, file)) as TestCase;
-      return { ...p, id: p.id ?? file.replace(/\.json$/i, ''), steps: p.steps ?? [], tags: p.tags ?? [] };
+      if (!p || typeof p !== 'object' || Array.isArray(p) || !Array.isArray(p.steps)) {
+        throw new TestCaseFileError('This file does not contain a test case with a list of steps.');
+      }
+      return { ...p, id: fileCaseId(file, p.id), tags: p.tags ?? [] };
     } catch (e) {
       if (e instanceof TestCaseFileError) throw e;
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new TestCaseFileError('Test case not found.', 404);

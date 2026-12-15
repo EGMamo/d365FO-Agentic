@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { environmentForChild } from './load-env.js';
+import { environmentForChild, selectProfile } from './load-env.js';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AiSettings, DEFAULT_MODEL } from '../profiles/ai.js';
@@ -28,11 +28,6 @@ test('environmentForChild drops what was read from a settings file and keeps the
 });
 
 test('a profile can be named by its permanent id, and an AI model by id or name', async () => {
-  const { mkdtemp } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const { ProfileStore } = await import('../profiles/store.js');
-  const { selectProfile } = await import('./load-env.js');
   const home = await mkdtemp(join(tmpdir(), 'ids-'));
   const profiles = new ProfileStore(home);
   await profiles.write('Sandbox UAT', [], 'create');
@@ -46,13 +41,9 @@ test('a profile can be named by its permanent id, and an AI model by id or name'
 
 });
 
-test('upload picks the profile the saved run belongs to, unless --profile is given', async () => {
-  const { mkdir, mkdtemp, writeFile } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const { ProfileStore } = await import('../profiles/store.js');
-  const { selectProfile } = await import('./load-env.js');
+test('both saved-result commands use permanent IDs even across renames and name reuse', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'up-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
   const profiles = new ProfileStore(home);
   await profiles.write('A', [], 'create');
   await profiles.write('B', [], 'create');
@@ -60,10 +51,27 @@ test('upload picks the profile the saved run belongs to, unless --profile is giv
   const dir = join(home, 'reports', 'x', 'history', '20260101-000000-1');
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'results.json'), '[]');
-  await writeFile(join(dir, 'meta.json'), JSON.stringify({ profile: 'Old name', profileId: await profiles.idOf('A') }));
-  const env = { D365FO_AGENT_HOME: home } as NodeJS.ProcessEnv;
-  const argv = ['upload', '--input', join(dir, 'results.json')];
-  assert.deepEqual(selectProfile(env, argv), { name: 'A', source: 'run' });
-  assert.equal(selectProfile(env, [...argv, '--profile', 'B']).name, 'B');
+  const id = await profiles.idOf('A');
+  const metadata = join(dir, 'meta.json');
+  await writeFile(metadata, JSON.stringify({ profile: 'A', profileId: id }));
+  await profiles.rename('A', 'Renamed');
+  await profiles.write('A', [], 'create');
+  await profiles.write(id, [], 'create');
+  const env = { D365FO_AGENT_HOME: home };
+  const input = join(dir, 'results.json');
+  const commands = [['upload', '--input', input], ['save-parameters', '--input=' + input]];
+  for (const argv of commands) {
+    assert.deepEqual(selectProfile(env, argv), { name: 'Renamed', source: 'run' });
+    assert.equal(selectProfile({ ...env, D365FO_PROFILE: 'B' }, argv).name, 'Renamed');
+    assert.equal(selectProfile(env, [...argv, '--profile', 'B']).name, 'B');
+  }
+  await profiles.delete('Renamed');
+  for (const argv of commands) assert.deepEqual(selectProfile(env, argv), { source: 'run', missing: id });
+  await writeFile(metadata, JSON.stringify({ profile: 'A' }));
+  for (const argv of commands) assert.equal(selectProfile(env, argv).name, 'A');
+  await writeFile(metadata, '{');
+  for (const argv of commands) assert.match(selectProfile(env, argv).error!, /meta.json/);
+  await writeFile(metadata, JSON.stringify({ profile: null, profileId: null }));
+  for (const argv of commands) assert.equal(selectProfile(env, argv).name, 'B');
   assert.equal(selectProfile(env, ['run']).name, 'B', 'other commands keep using the profile picked in the app');
 });

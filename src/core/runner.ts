@@ -13,9 +13,9 @@ import type { TestCase, TestResult } from '../testing/types.js';
 import { AzureDevOpsClient } from '../devops/client.js';
 import { LlmUnavailableError } from '../llm/errors.js';
 import { FAILURE_CATEGORY_HINTS, summarizeFailures } from '../testing/triage.js';
-import { iterationCount, iterationIndexes, testCaseForIteration } from './iterations.js';
+import { CaseSelectionError, iterationCount, iterationPlan, testCaseForIteration, type IterationOptions } from './iterations.js';
 
-export interface RunExecutionOptions {
+export interface RunExecutionOptions extends IterationOptions {
   plan?: string;
   suite?: string;
   local?: string;
@@ -33,12 +33,12 @@ export interface RunExecutionOptions {
   signal?: AbortSignal;
   dryRun?: boolean;
   upload?: boolean;
-  /** Execute every local/shared parameter row, in source order. Default: only the first row. */
-  allIterations?: boolean;
-
 }
 
+export type RunSource = { source: 'local'; local: string } | { source: 'devops'; plan: string; suite: string };
+
 export interface RunExecutionResult {
+  source: RunSource;
   cases: TestCase[];
   results: TestResult[];
   reportPaths: { html: string; json: string; junit: string };
@@ -49,30 +49,48 @@ export interface RunExecutionResult {
   interrupted?: boolean;
 }
 
-export async function discoverTestCases(cfg: AppConfig, opts: Pick<RunExecutionOptions, 'plan' | 'suite' | 'local'>): Promise<TestCase[]> {
-  if (opts.local) {
-    return loadLocalTestCases(resolve(opts.local));
-  }
-  const planId = opts.plan ?? cfg.AZDO_TEST_PLAN_ID;
-  const suiteId = opts.suite ?? cfg.AZDO_TEST_SUITE_ID;
-  if (!planId || !suiteId) {
+type SourceOptions = Pick<RunExecutionOptions, 'plan' | 'suite' | 'local'>;
+
+/** Resolve defaults once so history records the exact suite that was read. */
+export function resolveRunSource(cfg: AppConfig, opts: SourceOptions): RunSource {
+  if (opts.local) return { source: 'local', local: resolve(opts.local) };
+  const plan = opts.plan ?? cfg.AZDO_TEST_PLAN_ID;
+  const suite = opts.suite ?? cfg.AZDO_TEST_SUITE_ID;
+  if (!plan || !suite) {
     throw new Error('Either --local, or --plan+--suite (or AZDO_TEST_PLAN_ID+AZDO_TEST_SUITE_ID) must be provided');
   }
-  const client = new AzureDevOpsClient(cfg);
-  return client.listTestCases(planId, suiteId);
+  return { source: 'devops', plan, suite };
+}
+
+function loadCases(cfg: AppConfig, source: RunSource, onInvalid?: (reason: string) => void): Promise<TestCase[]> {
+  if (source.source === 'local') return loadLocalTestCases(source.local, onInvalid);
+  return new AzureDevOpsClient(cfg).listTestCases(source.plan, source.suite);
+}
+
+export async function discoverTestCases(cfg: AppConfig, opts: SourceOptions): Promise<TestCase[]> {
+  return loadCases(cfg, resolveRunSource(cfg, opts));
 }
 
 export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions): Promise<RunExecutionResult> {
-  if (opts.dryRun) cfg.AGENT_DRY_RUN = true;
+  if (opts.dryRun) cfg = { ...cfg, AGENT_DRY_RUN: true };
+  if (opts.caseRows?.length && !splitList(opts.caseId).length) throw new CaseSelectionError('--case-row requires --case to select the cases to run.');
 
   assertSafeEnvironment(cfg);
 
-  const cases = await discoverTestCases(cfg, opts);
-  const filtered = selectCases(cases, opts);
+  const source = resolveRunSource(cfg, opts);
+  // A directory run cannot prove coverage if any candidate is invalid. Explicit selections
+  // may still run valid cases in that directory, provided every requested ID is available.
+  const cases = await loadCases(cfg, source, opts.caseId === undefined ? (reason) => {
+    throw new CaseSelectionError(`Cannot run the folder because of ${reason} Fix the file or select valid cases with --case.`);
+  } : undefined);
   const unknown = unknownCaseIds(cases, opts.caseId);
-  if (unknown.length) console.warn(`warning: no test case with id ${unknown.join(', ')} was found; check --case.`);
+  if (unknown.length) throw new CaseSelectionError(`Unavailable case IDs: ${unknown.join(', ')}. Check --case and the source. Nothing was run.`);
+  const filtered = selectCases(cases, opts);
+  // Validate requested rows before provider setup, browser downloads or report writes.
+  const plan = iterationPlan(filtered, opts);
   if (filtered.length === 0) {
     return {
+      source,
       cases: filtered,
       results: [],
       reportPaths: await writeReports(cfg.REPORT_DIR, []),
@@ -90,14 +108,14 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
     mcpServers: ['playwright', 'learn', ...(mcp.has('d365') ? ['d365'] : [])],
   });
 
-  let results: TestResult[] = [];
-  let aborted: string | undefined;
+  let execution: Awaited<ReturnType<typeof runPlan>>;
   try {
-    ({ results, aborted } = await runCases(orchestrator, filtered, console.log, opts.signal, { allIterations: opts.allIterations }));
+    execution = await runPlan(orchestrator, plan, console.log, opts.signal);
   } finally {
     await mcp.closeAll();
   }
 
+  const { results, aborted } = execution;
   const reportPaths = await writeReports(cfg.REPORT_DIR, results);
 
   let upload: { runId: number; url: string } | undefined;
@@ -114,20 +132,19 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
     upload = await client.publishResults(planId, results);
   }
 
-  const expectedResults = filtered.reduce((n, tc) => n + (opts.allIterations ? iterationCount(tc) : 1), 0);
-  return { cases: filtered, results, reportPaths, upload, aborted, interrupted: (opts.signal?.aborted && (results.length < expectedResults || results.some((r) => r.interrupted))) || undefined };
+  return { source, cases: filtered, ...execution, reportPaths, upload };
 }
 
 /**
- * Applies the run filters (ids, tags, modules, priority). Cases keep their discovered order, because a suite may
- * depend on it; with `sortByPriority` the most urgent run first, keeping the original order among equal priorities.
+ * Apply filters in discovered order unless explicit IDs or priority ordering are requested.
  */
 export function selectCases(cases: TestCase[], opts: Pick<RunExecutionOptions, 'caseId' | 'tags' | 'modules' | 'maxPriority' | 'sortByPriority'>): TestCase[] {
-  const ids = [...new Set(splitList(opts.caseId))];
+  const ids = new Set(splitList(opts.caseId));
+  if (opts.caseId !== undefined && !ids.size) throw new CaseSelectionError('Choose at least one case ID with --case.');
   const tags = (opts.tags ?? []).flatMap((t) => splitList(t)).map((t) => t.toLowerCase());
   const modules = (opts.modules ?? []).flatMap((m) => splitList(m)).map((m) => m.toLowerCase());
   const selected = cases.filter((c) => {
-    if (ids.length && !ids.includes(c.id)) return false;
+    if (ids.size && !ids.has(c.id)) return false;
     if (tags.length && !(c.tags ?? []).some((t) => tags.includes(t.toLowerCase()))) return false;
     if (modules.length) {
       const where = `${c.module ?? ''} ${c.area ?? ''}`.toLowerCase();
@@ -136,12 +153,12 @@ export function selectCases(cases: TestCase[], opts: Pick<RunExecutionOptions, '
     if (opts.maxPriority !== undefined && c.priority !== undefined && c.priority > opts.maxPriority) return false;
     return true;
   });
-  if (ids.length) return ids.flatMap((id) => selected.filter((c) => c.id === id));
-  if (!opts.sortByPriority) return selected;
-  return selected
-    .map((c, i) => ({ c, i }))
-    .sort((a, b) => (a.c.priority ?? 99) - (b.c.priority ?? 99) || a.i - b.i)
-    .map((x) => x.c);
+  if (ids.size) {
+    const byId = new Map(selected.map((tc) => [tc.id, tc]));
+    return [...ids].flatMap((id) => byId.get(id) ?? []);
+  }
+  if (opts.sortByPriority) selected.sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
+  return selected;
 }
 
 /** Ids asked for with `caseId` that no discovered case has. */
@@ -163,30 +180,31 @@ export async function runCases(
   cases: TestCase[],
   log: (line: string) => void = console.log,
   signal?: AbortSignal,
-  options: { allIterations?: boolean } = {},
-): Promise<{ results: TestResult[]; aborted?: string }> {
+  options: IterationOptions = {},
+): ReturnType<typeof runPlan> {
+  return runPlan(orchestrator, iterationPlan(cases, options), log, signal);
+}
+
+async function runPlan(
+  orchestrator: Pick<AgentOrchestrator, 'runTestCase'>,
+  plan: ReturnType<typeof iterationPlan>,
+  log: (line: string) => void,
+  signal?: AbortSignal,
+): Promise<Pick<RunExecutionResult, 'results' | 'aborted' | 'interrupted'>> {
   const results: TestResult[] = [];
-  // A case that names an earlier case of this run ("the purchase order assigned in TC-S2P-083") is shown the values that case
-  // recorded, when it passed. Nothing is substituted into the steps, and one data row never enters another.
-  const total = cases.reduce((n, tc) => n + (options.allIterations ? iterationCount(tc) : 1), 0);
-  log(`Running ${cases.length} test case(s), ${total} iteration(s).`);
-  for (const [i, original] of cases.entries()) {
-    if (signal?.aborted) {
-      const reason = 'Run interrupted';
-      log(`\n${reason}: ${cases.length - i} case(s) were not run.`);
-      logTriage(results, log);
-      return { results, aborted: reason };
-    }
-    const rows = iterationIndexes(original, options.allIterations);
+  const total = plan.reduce((n, entry) => n + entry.rows.length, 0);
+  const unit = total > plan.length ? 'iteration(s)' : 'case(s)';
+  const remaining = () => `${total - results.length} further ${unit} were not run`;
+  log(`Running ${plan.length} test case(s), ${total} iteration(s).`);
+  for (const { tc: original, rows } of plan) {
     for (const row of rows) {
       if (signal?.aborted) {
-        const reason = 'Run interrupted';
-        log(`\n${reason}: the remaining iterations were not run.`);
+        log(`\nRun interrupted: ${total - results.length} ${unit} were not run.`);
         logTriage(results, log);
-        return { results, aborted: reason };
+        return { results, aborted: 'Run interrupted', interrupted: true };
       }
       const base = testCaseForIteration(original, row);
-      const prior = priorValuesFor(base, results);
+      const prior = priorValuesFor(base, results, row + 1);
       const tc = prior.length ? { ...base, priorValues: prior } : base;
       const iteration = { row: row + 1, count: iterationCount(original) };
       log(`\n▶ Running [${tc.id}] ${tc.title}${iteration.count > 1 ? ` (row ${iteration.row}/${iteration.count})` : ''}`);
@@ -195,11 +213,10 @@ export async function runCases(
         result.iteration = iteration;
         results.push(result);
         if (result.interrupted) {
-          const reason = 'Run interrupted';
           log(`  → interrupted before it finished; recorded as not a test result`);
-          log(`\n${reason}: ${options.allIterations ? 'the remaining iterations were not run' : `${cases.length - i - 1} further case(s) were not run`}.`);
+          log(`\nRun interrupted: ${remaining()}.`);
           logTriage(results.filter((r) => !r.interrupted), log);
-          return { results, aborted: reason };
+          return { results, aborted: 'Run interrupted', interrupted: true };
         }
         const attempts = result.attemptCount ?? 1;
         log(`  → ${result.outcome} (${attempts} attempt${attempts > 1 ? 's' : ''}) in ${(result.durationMs / 1000).toFixed(1)}s`);
@@ -227,7 +244,7 @@ export async function runCases(
           failureCategory: 'infrastructure',
         });
         log(`  ✖ ${e.message}`);
-        log(`\nRun aborted: ${options.allIterations ? 'the remaining iterations were not run' : `${cases.length - i - 1} further case(s) were not run`}.`);
+        log(`\nRun aborted: ${remaining()}.`);
         return { results, aborted: e.message };
       }
     }

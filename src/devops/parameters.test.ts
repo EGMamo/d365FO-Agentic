@@ -27,6 +27,7 @@ describe('parameter data', () => {
     const shared1: ParameterData = { names: ['A'], rows: [{ A: 'shared-a' }] };
     const shared2: ParameterData = { names: ['A', 'C'], rows: [{ A: 'other', C: 'c' }] };
     assert.deepEqual(valuesForRow([local, shared1, shared2]), { B: 'local-b', A: 'shared-a', C: 'c' });
+    assert.deepEqual(valuesForRow([local, { names: ['A'], rows: [{ A: 'first' }, { A: 'second' }] }], 1), { A: 'second' });
   });
 });
 

@@ -1,11 +1,25 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { HistoryIndex, RunHistory } from './history.js';
 
 describe('run history across profiles', () => {
+  it('does not attach the previous report to a run that failed just after it', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'hist-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const history = new RunHistory(async () => root);
+    const report = join(root, 'results.json');
+    const started = Date.now();
+    const previous = new Date(started - 500);
+    await writeFile(report, '[{"outcome":"passed"}]');
+    await utimes(report, previous, previous);
+    const meta = await history.record({ status: 'failed', args: ['run'], startedAt: new Date(started).toISOString() }, 1);
+    assert.equal(meta.totals, undefined);
+    assert.equal(await history.file(meta.id, 'results.json'), undefined);
+  });
+
   it('lists the runs of every report folder together and finds each by id', async () => {
     const root = await mkdtemp(join(tmpdir(), 'hist-'));
     const a = join(root, 'a');

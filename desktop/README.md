@@ -1,6 +1,6 @@
 # D365FO Agent desktop
 
-One Electron window with four destinations: **Chat**, **Tests**, **Results**, and **Settings**. They are pages of one app-owned local web application, backed by one Node service. One Claude connection serves Chat and test execution. Environments contain F&O and optional Azure DevOps settings; Results includes previous runs.
+One Electron window contains **Chat**, **Tests**, **Results** and **Settings**. One local Node service powers all four pages. Chat and Tests share the [AI connection](../docs/providers.md). Each environment stores its own F&O and optional Azure DevOps settings.
 
 ## Building
 
@@ -29,7 +29,14 @@ The `desktop` workflow runs on relevant main pushes and pull requests, tags, and
 
 `npm run smoke` exercises the packaged app on a native build host. `desktop/e2e/run.mjs` starts an installed/unpacked app, attaches through Chromium debugging, creates/renames/reloads a Chat conversation, changes a legal entity to a distinct sentinel through the actual form, reloads it, and restores the configured entity. Its settings, workspace, and desktop data are isolated under the evidence folder. With configured credentials it checks the shared AI connection and runs a sample diagnostic, verifying that the requested case produced structured results. `E2E_MODEL=true` additionally sends a real Chat request when `E2E_ANTHROPIC_API_KEY` is supplied. It does not claim the diagnostic proves live sign-in or a business pass. Screenshots/logs are uploaded without the private data folders.
 
-Supported checks need the actual target machine. Linux has a development AppImage target but is not a published/tested installer target. No new platforms are added by this change.
+Linux x64 development builds can run the same smoke checks against the unpacked app. From `desktop/`, after installing the dependencies and building the root project, run the following commands.
+
+```bash
+npm run dist -- --dir
+npm run smoke
+```
+
+The release workflow still tests and publishes installers on macOS and Windows only.
 
 ## Release and upgrade
 

@@ -1,6 +1,6 @@
 'use strict';
 
-/* App-owned chat page. Plain browser JavaScript; loaded after app.js. */
+/* App-owned chat page. Initialized by app.js. */
 (() => {
   let instanceNumber = 0;
 
@@ -16,7 +16,7 @@
 
   const errorMessage = (error) => error?.message || asText(error) || 'Something went wrong.';
 
-  window.createChatPage = function createChatPage({ root, notify }) {
+  window.createChatPage = function createChatPage({ root, notify, node }) {
     if (!root) throw new Error('Chat needs a root element.');
 
     const idPrefix = `chat-${++instanceNumber}`;
@@ -37,22 +37,6 @@
     let renaming = false;
     let listError = '';
     let problem = null;
-
-    function node(tag, props = {}, ...children) {
-      const element = document.createElement(tag);
-      for (const [key, value] of Object.entries(props)) {
-        if (value === undefined || value === null || value === false) continue;
-        if (key.startsWith('on') && typeof value === 'function') element.addEventListener(key.slice(2), value);
-        else if (key === 'class') element.className = value;
-        else if (['hidden', 'disabled', 'value', 'open', 'checked'].includes(key)) element[key] = value;
-        else element.setAttribute(key, value === true ? '' : String(value));
-      }
-      for (const child of children.flat()) {
-        if (child === undefined || child === null || child === false) continue;
-        element.append(child.nodeType ? child : document.createTextNode(String(child)));
-      }
-      return element;
-    }
 
     const spinner = () => node('span', { class: 'chat-spinner', 'aria-hidden': 'true' });
     const subtitle = (text) => node('span', { class: 'chat-muted' }, text);

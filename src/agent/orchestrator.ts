@@ -23,7 +23,7 @@ import { planBudget, type CaseBudget } from './budget.js';
 import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, forgetLast, forgetPage, malformedQuery, isBrowserScreenshot, isBrowserFind, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
-import { replayProjectConfig, writeSpec } from '../replay/spec.js';
+import { needsLookup, replayProjectConfig, writeSpec, type DataRow } from '../replay/spec.js';
 import { loadReplayPlan, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
 import { valuesForRow } from '../devops/parameters.js';
 import { iterationCount } from '../core/iterations.js';
@@ -270,6 +270,8 @@ export class AgentOrchestrator {
   private toolCache = new Map<string, McpToolDescriptor[]>();
   /** The control each snapshot ref named, so an action on a ref F&O re-rendered can find the control again. */
   private seenRefs = new Map<string, string>();
+  /** Keep earlier captures when a later iteration rewrites the same case's data file. */
+  private lastRecording?: { id: string; recordedRow: number; rows: DataRow[] };
 
   constructor(opts: RunOptions) {
     this.cfg = opts.cfg;
@@ -840,13 +842,18 @@ export class AgentOrchestrator {
     if (!interrupted && !this.cfg.AGENT_DRY_RUN && this.cfg.AGENT_RECORD_TESTS !== false && (recording.setup.length || recording.steps.some((s) => s.code.length))) {
       try {
         const recordedRow = Math.max(0, (tc.parameters?.row ?? 1) - 1);
-        const rows = Array.from({ length: iterationCount(tc) }, (_, row) => valuesForRow(tc.parameterData ?? [], row));
+        const count = iterationCount(tc);
+        const last = this.lastRecording;
+        const previous = last?.id === tc.id && last.recordedRow < recordedRow && last.rows.length === count ? last.rows : undefined;
+        const rows = Array.from({ length: count }, (_, row) =>
+          previous && row < recordedRow ? previous[row] : valuesForRow(tc.parameterData ?? [], row));
         for (const [key, value] of Object.entries(data)) {
           const name = key.replace(/^@/, '');
           const isParameter = (tc.parameters?.filled ?? []).some((p) => p.toLowerCase() === name.toLowerCase())
             || (tc.parameters?.unresolved ?? []).some((p) => p.toLowerCase() === name.toLowerCase())
             || rows.some((row) => name in row);
-          if (isParameter) for (const row of rows) if (!row[name]) row[name] = value;
+          // A lookup or capture belongs only to the row that produced it.
+          if (isParameter && needsLookup(rows[recordedRow][name])) rows[recordedRow][name] = value;
         }
         const sensitive = rows.some((row) => Object.entries(row).some(([name, value]) =>
           /(?:password|passwd|secret|credential|access.?token|api.?key)/i.test(name) || redactSecrets(this.cfg, value) !== value));
@@ -854,10 +861,11 @@ export class AgentOrchestrator {
           console.warn('[agent] standalone recording was not saved because a parameter row contains secret-shaped data');
         } else {
           generated = writeSpec({
-            cfg: replayProjectConfig(this.cfg), testCase: tc, rows: rows.length ? rows : [{}], recordedRow,
+            cfg: replayProjectConfig(this.cfg), testCase: tc, rows, recordedRow,
             setup: recording.setup, steps: recording.steps, vars: recording.vars,
             result: { outcome, summary: overallError ?? learnings.at(-1) ?? `Recording finished ${outcome}.` },
           });
+          this.lastRecording = { id: tc.id, recordedRow, rows };
           artifacts.push(generated.specFile, generated.dataFile);
         }
       } catch (e) {
