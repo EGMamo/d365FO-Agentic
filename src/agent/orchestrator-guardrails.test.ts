@@ -279,6 +279,11 @@ describe('redactSecrets', () => {
     assert.equal(out, 'a *** b *** c *** d ***');
   });
 
+  it('scrubs a D365 F&O MCP API key that is not shaped like sk-', () => {
+    const key = 'fno-live-secret-9f3c';
+    assert.equal(redactSecrets({ D365_FNO_MCP_API_KEY: key }, `the call sent ${key}`), 'the call sent ***');
+  });
+
   it('scrubs token shapes that are not configured, and leaves ordinary text alone', () => {
     const cfg = {};
     assert.equal(redactSecrets(cfg, 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345'), 'Authorization: ***');

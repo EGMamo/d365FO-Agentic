@@ -295,4 +295,51 @@ describe('D365 F&O MCP server', () => {
       console.warn = warn;
     }
   });
+
+  it('stops a case when a tool call is refused, without handing the body to the model', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'fno-call-'));
+    for (const status of [401, 403] as const) {
+      let calls = 0;
+      const logs: string[] = [];
+      const warn = console.warn;
+      console.warn = (...args: unknown[]) => { logs.push(args.map(String).join(' ')); };
+      try {
+        const tc: TestCase = { id: 'T1', source: 'local', title: 'Ping', steps: [{ index: 1, action: 'Open' }] };
+        const mcp = {
+          async listTools(server: string) {
+            return [{ server, name: 'ping', description: 'ping', inputSchema: { type: 'object', properties: {} } }];
+          },
+          async callTool() {
+            const err = new Error(`unauthorized body ${SECRET}`) as Error & { code?: number };
+            err.code = status;
+            throw err;
+          },
+        };
+        const config = cfg({ REPORT_DIR: dir, AGENT_PREFLIGHT: 'off', AGENT_DRY_RUN: 'true', AGENT_VERBOSE: 'false' });
+        await assert.rejects(
+          new AgentOrchestrator({
+            cfg: config,
+            llm: {
+              name: 'fake',
+              async complete() {
+                calls += 1;
+                return { text: '', stopReason: 'tool_use', toolCalls: [{ id: '1', name: 'd365-fno__ping', arguments: {} }] };
+              },
+            },
+            mcp,
+            mcpServers: ['d365-fno'],
+          } as never).runTestCase(tc),
+          (e: Error) => {
+            assert.match(e.message, status === 401 ? /refused the sign-in \(401\)/ : /refused access \(403\)/);
+            assert.equal(e.message.includes(SECRET), false);
+            return true;
+          },
+        );
+        assert.equal(calls, 1);
+        assert.equal(logs.join('\n').includes(SECRET), false);
+      } finally {
+        console.warn = warn;
+      }
+    }
+  });
 });

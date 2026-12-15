@@ -125,6 +125,7 @@ const SECRET_KEYS = [
   'GITHUB_COPILOT_TOKEN',
   'AZDO_PAT',
   'D365_CLIENT_SECRET',
+  'D365_FNO_MCP_API_KEY',
 ] as const;
 
 // Token shapes that can show up in page text or errors even when they are not configured values.

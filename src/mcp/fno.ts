@@ -17,6 +17,15 @@ export function fnoAuthFailure(status: number): string {
   return status === 403 ? FNO_AUTH_FAILURE[403] : FNO_AUTH_FAILURE[401];
 }
 
+/** 401 or 403 from a thrown MCP error. The body is not returned. */
+export function fnoAuthStatus(error: unknown): 401 | 403 | undefined {
+  const code = typeof error === 'object' && error && 'code' in error && typeof (error as { code: unknown }).code === 'number' ? (error as { code: number }).code : undefined;
+  const message = error instanceof Error ? error.message : String(error);
+  if (code === 403 || (code !== 401 && /\b403\b/.test(message) && !/\b401\b/.test(message))) return 403;
+  if (code === 401 || /\b401\b/.test(message)) return 401;
+  return undefined;
+}
+
 export type FnoMode = 'gateway' | 'hosted';
 
 type FnoCfg = Pick<AppConfig, 'D365_FNO_MCP_MODE' | 'D365_FNO_MCP_URL' | 'D365_FNO_MCP_PORT' | 'D365_FNO_MCP_TOKEN_FILE' | 'D365_FNO_MCP_API_KEY'>;

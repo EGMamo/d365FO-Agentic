@@ -43,6 +43,17 @@ describe('ProfileStore', () => {
     assert.deepEqual((await s.list()).map((p) => p.name), ['Other']);
   });
 
+  it('shows a token file path and still hides the API key', async () => {
+    const s = await fresh();
+    await s.write('A', [
+      { key: 'D365_FNO_MCP_TOKEN_FILE', value: '/tmp/gateway-token' },
+      { key: 'D365_FNO_MCP_API_KEY', value: 'fno-live-key' },
+    ], 'create');
+    const masked = JSON.stringify(await s.read('A'));
+    assert.match(masked, /\/tmp\/gateway-token/);
+    assert.equal(masked.includes('fno-live-key'), false);
+  });
+
   it('stores files readable only by the user and never leaks secrets when masked', async () => {
     const s = await fresh();
     await s.write('A', [{ key: 'ANTHROPIC_API_KEY', value: 'sk-secret' }], 'create');

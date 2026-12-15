@@ -36,7 +36,9 @@ export function createSettingsPage({ state, run, showTab, refreshState, useEnvir
     if (spec.key === 'LLM_MODEL') props.list = 'modelOptions';
     const labels = spec.key === 'LLM_API_FORMAT'
       ? { '': 'Claude (Anthropic)', openai: 'Local or OpenAI-compatible' }
-      : { '': 'Default', 'azure-cli': 'Microsoft account', pat: 'Personal access token' };
+      : spec.key === 'D365_FNO_MCP_MODE'
+        ? { '': 'Off' }
+        : { '': 'Default', 'azure-cli': 'Microsoft account', pat: 'Personal access token' };
     const input = spec.options
       ? el('select', props, spec.options.map((o) => el('option', { value: o }, labels[o] || o)))
       : el('input', {

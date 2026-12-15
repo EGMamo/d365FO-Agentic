@@ -17,6 +17,11 @@ describe('field catalog', () => {
 
   it('marks every credential-shaped field secret, so the UI masks it', () => {
     for (const f of FIELD_CATALOG) {
+      // A *_TOKEN_FILE value is the path of a 0600 file, not the token. The token stays on disk.
+      if (/_TOKEN_FILE$/.test(f.key)) {
+        assert.notEqual(f.secret, true, `${f.key} is a path, not a secret`);
+        continue;
+      }
       if (/PASSWORD|API_KEY|TOKEN|PAT/.test(f.key)) assert.equal(f.secret, true, `${f.key} must be secret`);
     }
   });

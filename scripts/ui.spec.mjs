@@ -349,3 +349,15 @@ test('shows the selected run even when the previous request arrives late', async
   await expect(app.locator('#questionInput')).toHaveValue('');
   await app.click('#questionCancel');
 });
+
+test('shows an unset D365 F&O MCP mode as Off and the token file as a path', async ({ app }) => {
+  await setup(app, 'fixture-key');
+  await app.click('[data-tab=settings]');
+  await app.click('[data-edit="demo"]');
+  const mode = app.locator('#f_D365_FNO_MCP_MODE');
+  await app.locator('#profileFields details').filter({ has: mode }).locator('summary').click();
+  await expect(mode.locator('option[value=""]')).toHaveText('Off');
+  await expect(mode).toHaveValue('');
+  await expect(app.locator('#f_D365_FNO_MCP_TOKEN_FILE')).toHaveAttribute('type', 'text');
+  await expect(app.locator('#f_D365_FNO_MCP_API_KEY')).toHaveAttribute('type', 'password');
+});

@@ -2,7 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { fileURLToPath } from 'node:url';
-import { fnoAuthFailure } from './fno.js';
+import { fnoAuthFailure, fnoAuthStatus } from './fno.js';
 
 /**
  * Declarative description of an MCP server. Servers are launched lazily by the
@@ -40,11 +40,7 @@ export interface McpToolDescriptor {
  * starts servers directly.
  */
 function authStatus(error: unknown): 401 | 403 | undefined {
-  const code = typeof error === 'object' && error && 'code' in error && typeof (error as { code: unknown }).code === 'number' ? (error as { code: number }).code : undefined;
-  const message = error instanceof Error ? error.message : String(error);
-  if (code === 403 || (code !== 401 && /\b403\b/.test(message) && !/\b401\b/.test(message))) return 403;
-  if (code === 401 || /\b401\b/.test(message)) return 401;
-  return undefined;
+  return fnoAuthStatus(error);
 }
 
 /** Replaces an auth failure before it can be logged. Other errors are returned unchanged. */

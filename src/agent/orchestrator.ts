@@ -3,7 +3,7 @@ import { finishTrace, snapshotFiles, traceOutputDir, tracingEnabled } from '../m
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AppConfig } from '../config/index.js';
-import { fnoAuthFailure } from '../mcp/fno.js';
+import { FNO_AUTH_FAILURE, fnoAuthFailure, fnoAuthStatus } from '../mcp/fno.js';
 import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
@@ -466,9 +466,7 @@ export class AgentOrchestrator {
       } catch (e) {
         signal?.throwIfAborted();
         if (server === 'd365-fno') {
-          const code = typeof e === 'object' && e && 'code' in e && typeof (e as { code: unknown }).code === 'number' ? (e as { code: number }).code : undefined;
-          const raw = e instanceof Error ? e.message : String(e);
-          const status = code === 401 || code === 403 ? code : /\b403\b/.test(raw) && !/\b401\b/.test(raw) ? 403 : /\b401\b/.test(raw) ? 401 : undefined;
+          const status = fnoAuthStatus(e);
           // A refused sign-in stops the run with a fixed message. The server is not dropped, and the body is not logged.
           if (status) throw new Error(fnoAuthFailure(status));
         }
@@ -790,6 +788,7 @@ export class AgentOrchestrator {
         overallError = `Agent stopped: the test used all ${maxTurns} model turns (AGENT_MAX_STEPS) before it finished${left.length ? `; step ${left.join(', ')} ${left.length > 1 ? 'were' : 'was'} not reported` : ''}. Raise AGENT_MAX_STEPS for long cases, or split the case.`;
       }
     } catch (e) {
+      if (e instanceof Error && (e.message === FNO_AUTH_FAILURE[401] || e.message === FNO_AUTH_FAILURE[403])) throw e;
       const unavailable = signal?.aborted ? undefined : toUnavailable(e);
       if (unavailable) throw unavailable;
       outcome = 'blocked';
@@ -1191,6 +1190,11 @@ export class AgentOrchestrator {
       return { content, ...(res.isError && server !== 'd365' ? { errored: true } : {}) };
     } catch (e) {
       ctx.signal?.throwIfAborted();
+      if (server === 'd365-fno') {
+        const status = fnoAuthStatus(e);
+        // Same stop as tool discovery. The body is not handed back to the model.
+        if (status) throw new Error(fnoAuthFailure(status));
+      }
       if (server === 'd365') {
         return { content: redactSecrets(this.cfg, JSON.stringify({ error: `The F&O MCP server did not answer: ${(e as Error).message}. Use ${ODATA_TOOL_NAME} or the browser instead.` })) };
       }

@@ -117,7 +117,6 @@ export const FIELD_CATALOG: FieldSpec[] = [
     group: 'Dynamics 365 F&O',
     key: 'D365_FNO_MCP_TOKEN_FILE',
     label: 'D365 F&O MCP token file',
-    secret: true,
     advanced: true,
     help: 'Gateway only. The path of the gateway token file (mode 0600), not the token. The file is read on each request, so a rotated token is picked up without a restart. The token is never copied into settings or logs.',
   },

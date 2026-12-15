@@ -37,7 +37,8 @@ export interface ProfileSummary {
   active: boolean;
 }
 
-export const isSecretKey = (key: string): boolean => SECRET_NAME.test(key);
+/** A token-file setting names a path. The token stays in that file, so the path is shown in Settings. */
+export const isSecretKey = (key: string): boolean => SECRET_NAME.test(key) && !/_TOKEN_FILE$/i.test(key);
 
 export function validateName(name: unknown): string {
   if (typeof name !== 'string' || !NAME.test(name) || /[. ]$/.test(name)) {
