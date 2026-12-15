@@ -18,6 +18,7 @@
     "ui": "npm run build && node dist/cli/index.js ui",
     "lint": "tsc -p tsconfig.json --noEmit --noUnusedLocals --noUnusedParameters",
     "test": "npm run build && node scripts/run-tests.mjs",
+    "test:ui": "npm run build && playwright test scripts/ui.spec.mjs --workers=1 --output=screenshots/ui-tests",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "engines": {

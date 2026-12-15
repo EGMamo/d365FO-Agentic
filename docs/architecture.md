@@ -34,7 +34,7 @@ flowchart LR
     API --> Ops
 ```
 
-The Electron shell owns packaging, navigation, and native confirmation dialogs. It contains no model or F&O execution logic. Chat, Tests, Results, and Settings share one browser page and one local authenticated Node service. The runner remains in a child process because it owns browsers/MCP servers and benefits from independent cancellation and cleanup.
+The Electron shell owns packaging, the navigation rail and native confirmation dialogs. Chat, Tests, Results and Settings share one browser page and one local authenticated Node service. The page selects the initial tab and keeps the rail in sync. The runner uses a child process so cancellation can stop its browsers and MCP servers independently.
 
 ## Module ownership
 
@@ -46,7 +46,7 @@ The Electron shell owns packaging, navigation, and native confirmation dialogs. 
 - `src/ui/tools.ts`: the operation schemas and run/result presentations shared by Chat and the optional OpenAPI adapter.
 - `src/ui/server.ts`: composition root and application-operation executor. Live run/upload policy stays in the existing reserved-job path.
 - `src/core/runner.ts` and `src/agent/`: test discovery, execution, verification, guardrails, and evidence; unchanged by the Chat architecture.
-- `web/`: dependency-free local web UI. `chat.js` is scoped behind the `createChatPage` lifecycle used by `app.js`.
+- `web/app.js` coordinates navigation, the desktop bridge and live run updates. The Chat, Tests, Results and Settings pages each own their controls and data loading in `chat.js`, `tests.js`, `results.js` and `settings.js`. Shared DOM, request, dialog and feedback helpers live in `ui.js`.
 - `desktop/shell/main.mjs`: one web view plus the native rail and approval UI.
 
 The design uses **dependency inversion**, **ports and adapters**, and **controller–service–repository** only where these reduce coupling. No abstract service hierarchy or generic framework is required.
@@ -72,6 +72,8 @@ The optional `/tools` endpoint is a thin OpenAPI adapter for integration clients
 
 A chat message is capped at 32,000 characters, a conversation at 500 persisted messages, a serialized tool result at 30,000 characters, and a response at 16 consecutive model turns by default. Recent history is trimmed from the provider prompt at 240,000 characters, always starting at a user turn so tool calls stay paired with their results; the complete conversation remains persisted. Chat can be cancelled without deleting history, and a stopped tool batch is closed with explicit cancellation results so the next turn stays valid. Provider failures retain the user message but do not fabricate an assistant answer. Tool failures are returned to the model with progress events rather than crashing the conversation.
 
+Run progress is tracked incrementally from runner log markers, independently of the bounded 5,000-line UI log. This preserves totals and completed iterations during verbose runs without retaining or reparsing the entire output.
+
 ## Verification strategy
 
 - Repository tests cover reload durability, concurrent appends, and damaged-file isolation.
@@ -80,4 +82,4 @@ A chat message is capped at 32,000 characters, a conversation at 500 persisted m
 - Existing tool API tests continue to prove reservation, approval, progress, results, and comparison invariants.
 - Packaged desktop smoke covers conversation CRUD/reload and all four pages, without a model key; `E2E_MODEL=true` adds a real model check when an E2E Anthropic key is supplied.
 
-Run `npm run lint`, `npm test`, `cd desktop && npm run stage`, and package/smoke on each native target before a release.
+Run `npm run lint`, `npm test`, `npm run test:ui` and `npm --prefix desktop run stage`, then package and smoke-test on each native target before a release. The browser checks use the local UI server and a temporary workspace. See [development setup](../README.md#development) for Chromium options.

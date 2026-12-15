@@ -17,7 +17,6 @@ export interface SpecInput {
   rows: DataRow[];
   /** Index of the row the recording used; its values are turned into data references. */
   recordedRow: number;
-  executedRows?: number[];
   setup: string[];
   steps: RecordedStep[];
   vars: CapturedVar[];
@@ -32,7 +31,11 @@ export function replayProjectConfig(cfg: AppConfig): ReplayProjectConfig & { tes
   return { ...cfg, testsDir: replayDir(cfg) };
 }
 
-const needsLookup = (value: string | undefined): boolean => value === undefined || !value.trim() || value.trim() === '?' || /^(?:mcp|lookup|data|find)\s*:/i.test(value) || /^\{\{.*\}\}$/.test(value) || /^<\s*(?:auto|lookup|any)[^>]*>$/i.test(value);
+export function needsLookup(value: unknown): boolean {
+  if (typeof value !== 'string') return true;
+  const text = value.trim();
+  return !text || text === '?' || /^(?:mcp|lookup|data|find)\s*:/i.test(text) || /^\{\{.*\}\}$/.test(text) || /^<\s*(?:auto|lookup|any)[^>]*>$/i.test(text);
+}
 const findParamRefs = parameterTokens;
 
 export function slug(s: string): string {
@@ -295,6 +298,20 @@ export function transformLines(lines: string[], subs: Sub[], cfg: Pick<ReplayPro
 const indent = (lines: string[], n: number) => lines.map(l => indentBlock(l, n));
 const comment = (s: string) => s.replace(/\*\//g, '*\\/').replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
 
+/** Read only the data references emitted by ref(), ignoring comments and quoted text. */
+export function replayDataKeys(code: string): string[] {
+  const keys = new Set<string>();
+  const regions = scan(code);
+  for (const [i, region] of regions.entries()) {
+    if (region.kind !== 'code') continue;
+    const text = code.slice(region.start, region.end);
+    for (const match of text.matchAll(/\bdata\.([\w$]+)/g)) keys.add(match[1]);
+    const key = regions[i + 1];
+    if (/\bdata\[$/.test(text) && key?.kind === 'str') keys.add(unescapeJs(code.slice(key.start + 1, key.end - 1)));
+  }
+  return [...keys];
+}
+
 export function renderSpec(input: SpecInput): string {
   const { cfg, testCase: tc, steps, vars, setup, result } = input;
   const row = input.rows[input.recordedRow] ?? {};
@@ -369,12 +386,14 @@ import { test, expect } from '@playwright/test';
 import { loadData, waitForD365 } from '../support/helpers';
 
 const rows = loadData('${fileId}');
+const required: string[] = ${JSON.stringify(replayDataKeys(body.join('\n')))};
 
 for (const [i, data] of rows.entries()) {
   ${testFn}(\`TC ${escTpl(tc.id)}: ${escTpl(tc.title)}\${rows.length > 1 ? \` [row \${i + 1}]\` : ''}\`, {
     tag: [${tc.source === 'devops' ? `'@ado', '@ado-${tc.id}'` : `'@local'`}],
     annotation: [...${JSON.stringify(annotations)}, { type: 'iteration', description: String(i + 1) }, { type: 'iteration-count', description: String(rows.length) }],
   }, async ({ page }) => {
+    test.skip(required.some(key => !data[key]?.trim()), 'This row is missing a recorded parameter.');
     void expect; void data;
 ${indent(body, 4).join('\n')}
   });
@@ -386,18 +405,9 @@ export function specFileName(tc: TestCase): string {
   return `TC-${slug(tc.id)}-${slug(tc.title)}.spec.ts`;
 }
 
-/**
- * The rows saved to data/TC-<id>.json: every row whose values are all resolved (only those can be replayed without the
- * agent) plus the rows executed in this run. A value the agent added to the recorded row (set_parameter during the
- * run) is copied into rows that do not have it, so every replayed row has the data the recorded code reads.
- */
-export function dataRows(input: Pick<SpecInput, 'rows' | 'recordedRow' | 'executedRows'>): DataRow[] {
-  const executed = new Set(input.executedRows ?? [input.recordedRow]);
-  const recorded = input.rows[input.recordedRow] ?? {};
-  const kept = input.rows.filter((r, i) => executed.has(i) || Object.values(r).every(v => !needsLookup(v)));
-  return kept.length
-    ? kept.map(r => ({ ...r, ...Object.fromEntries(Object.entries(recorded).filter(([k]) => !(k in r))) }))
-    : [{}];
+/** Keep row positions stable. An incomplete row must never shift another row into its place. */
+export function dataRows({ rows }: Pick<SpecInput, 'rows'>): DataRow[] {
+  return rows.map(row => Object.fromEntries(Object.entries(row).filter(([, value]) => !needsLookup(value))));
 }
 
 export function dataFileFor(cfg: ReplayProjectConfig & { testsDir: string }, tc: TestCase): string {

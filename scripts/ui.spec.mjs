@@ -1,0 +1,351 @@
+// Browser checks against the real local server. All files live in a temporary workspace and
+// the only child command is a local fixture, so these tests never contact F&O, AI or Azure.
+import { expect, test as base } from '@playwright/test';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { startUiServer } from '../dist/ui/server.js';
+import { RunHistory } from '../dist/ui/history.js';
+import { TestCaseFiles } from '../dist/testing/store.js';
+
+const test = base.extend({
+  workspace: async ({}, use) => {
+    const root = await mkdtemp(join(tmpdir(), 'd365-browser-'));
+    try {
+      await use(root);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  app: async ({ page, workspace: root }, use) => {
+    const cliPath = join(root, 'fixture.mjs');
+    await writeFile(cliPath, `
+      console.log('fixture ' + process.argv.slice(2).join(' '));
+      if (process.argv[2] === 'run') {
+        console.log('Running 1 test case(s), 1 iteration(s).');
+        console.log('▶ Running [B] Buy');
+        console.log('  → passed (1 attempt) in 1.0s');
+      }
+    `);
+    const files = new TestCaseFiles(root);
+    for (const [id, title] of [['A', 'Add'], ['B', 'Buy']]) {
+      await files.save('examples/testcases', { id, title, steps: [{ action: 'Check the page' }] });
+    }
+    const ui = await startUiServer({ root, home: join(root, 'home'), port: 0, cliPath, childEnv: () => ({}) });
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    try {
+      await page.goto(ui.openUrl);
+      await expect(page.locator('#wizard')).toBeVisible();
+      await use(page);
+      expect(errors).toEqual([]);
+    } finally {
+      await page.close();
+      await ui.close();
+    }
+  },
+});
+test.use({ launchOptions: { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } });
+
+async function setup(app, key = '') {
+  await app.fill('#w_url', 'https://demo.sandbox.operations.dynamics.com');
+  await app.click('#wizardNext');
+  await app.check('[name=wizardMethod][value=password]');
+  await app.fill('#w_username', 'test@example.com');
+  await app.fill('#w_password', 'fixture-password');
+  await app.click('#wizardNext');
+  await app.fill('#w_company', 'USMF');
+  await app.click('#wizardNext');
+  const needsConnection = await app.locator('#w_apiKey').isVisible();
+  if (needsConnection) {
+    if (key) await app.fill('#w_apiKey', key);
+    await app.click('#wizardNext');
+  }
+  await expect(app.locator('#wizardNext')).toHaveText(needsConnection && !key ? 'Set up AI' : 'Go to Tests');
+  await app.click('#wizardNext');
+}
+
+test('keeps validation inside the wizard and lets users connect a model later', async ({ app }) => {
+  await app.click('#wizardNext');
+  await expect(app.locator('#wizard [role=alert]')).toContainText('HTTPS');
+  await expect(app.locator('#w_url')).toBeFocused();
+  await setup(app);
+  await expect(app.locator('#f_LLM_API_FORMAT')).toBeFocused();
+  await app.fill('#f_ANTHROPIC_API_KEY', 'fixture-key');
+  await app.click('#saveAi');
+  await expect(app.locator('#aiBadge')).toContainText('Configured');
+  await expect(app.locator('#saveAi')).toBeDisabled();
+  await expect(app.locator('#f_ANTHROPIC_API_KEY')).not.toHaveValue('fixture-key');
+  await app.click('[data-edit="demo"]');
+  await app.fill('#f_D365_COMPANY', 'GBSI');
+  await app.click('[data-edit="demo"]');
+  await expect(app.locator('#f_D365_COMPANY')).toHaveValue('GBSI');
+  await app.click('#saveProfile');
+  await expect(app.locator('#profileStatus')).toHaveText('Saved');
+  await expect(app.locator('#saveProfile')).toBeDisabled();
+});
+
+test('preserves edits made while browser sign-in finishes', async ({ app }) => {
+  await setup(app, 'fixture-key');
+  await app.click('[data-tab=settings]');
+  await app.click('[data-edit="demo"]');
+  await app.check('[name=signInMethod][value=session]');
+  let finish;
+  const complete = new Promise((resolve) => { finish = resolve; });
+  const path = '**/api/profiles/demo/session-login';
+  await app.route(path, async (route) => {
+    await complete;
+    await route.fulfill({ json: { saved: 'session.json' } });
+  });
+  const signingIn = app.waitForRequest(path);
+  await app.click('#sessionLogin');
+  await signingIn;
+  await app.fill('#f_D365_COMPANY', 'GBSI');
+  finish();
+  await expect(app.locator('#f_D365_STORAGE_STATE')).toHaveValue('session.json');
+  await expect(app.locator('#saveProfile')).toBeEnabled();
+  await app.fill('#f_D365_COMPANY', 'USMF');
+  await expect(app.locator('#saveProfile')).toBeDisabled();
+});
+
+test('keeps unsent Chat drafts with the right conversation across page switches', async ({ app }) => {
+  await app.click('#wizardCancel');
+  await app.click('[data-tab=chat]');
+  const create = app.getByRole('button', { name: 'New chat', exact: true });
+  const composer = app.locator('.chat-composer-input');
+  await create.click();
+  await app.getByRole('button', { name: 'Rename', exact: true }).click();
+  await app.fill('.chat-rename-input', 'First chat');
+  await app.press('.chat-rename-input', 'Enter');
+  await expect(app.locator('.chat-heading-wrap h2')).toHaveText('First chat');
+  await composer.fill('Draft for the first conversation');
+  await expect(app.locator('.chat-send')).toBeEnabled();
+  await create.click();
+  await expect(composer).toHaveValue('');
+  await app.click('[data-tab=cases]');
+  await app.click('[data-tab=chat]');
+  await app.getByRole('button', { name: 'Open First chat' }).click();
+  await expect(composer).toHaveValue('Draft for the first conversation');
+});
+
+test('counts only selected data rows and clears stale suites when changing plans', async ({ app }) => {
+  await setup(app, 'fixture-key');
+  await app.route('**/api/devops/plans', (route) => route.fulfill({ json: {
+    plans: [{ id: '100', name: 'Finance', rootSuiteId: '101' }, { id: '200', name: 'Sales', rootSuiteId: '201' }],
+  } }));
+  await app.route('**/api/devops/plans/*/suites', (route) => route.fulfill({ json: { suites: [] } }));
+  await app.route('**/api/cases?plan=*', (route) => route.fulfill({ json: [
+    { id: '1', title: 'Order', steps: [], parameters: { rows: 3 } },
+    { id: '2', title: 'Approve', steps: [] },
+  ] }));
+  await app.click('[data-source=devops]');
+  await app.fill('#plan', '100');
+  await app.press('#plan', 'Tab');
+  await expect(app.locator('#suite')).toHaveValue('101');
+  await app.click('#loadDevops');
+  await app.check('#allIterations');
+  await app.click('#runSelected');
+  await expect(app.locator('#questionText')).toContainText('2 cases, 4 iterations');
+  await app.click('#questionCancel');
+  await app.uncheck('[aria-label="Select 1"]');
+  await expect(app.locator('#iterationOption')).toBeHidden();
+  await app.click('#runSelected');
+  await expect(app.locator('#questionText')).toContainText('Run 1 case in demo');
+  await app.click('#questionCancel');
+  await app.fill('#plan', '200');
+  await expect(app.locator('#suite')).toHaveValue('');
+  await expect(app.locator('#runActions')).toBeHidden();
+  await app.press('#plan', 'Tab');
+  await expect(app.locator('#suite')).toHaveValue('201');
+});
+
+test('binds selections to the loaded folder and runs only the confirmed cases', async ({ app }) => {
+  await setup(app, 'fixture-key');
+  await app.uncheck('[aria-label="Select A"]');
+  await expect(app.locator('.head input')).toHaveJSProperty('indeterminate', true);
+  await app.click('#clearSelection');
+  await app.click('#loadCases');
+  await expect(app.locator('.case-row')).toHaveCount(3);
+  await expect(app.locator('#runSelected')).toBeDisabled();
+  await app.check('.head input');
+  await app.fill('#caseSearch', 'Buy');
+  await expect(app.locator('#selectedCount')).toContainText('1 hidden');
+  await app.click('#onlyShown');
+  await app.click('#runSelected');
+  await expect(app.locator('#questionText')).toContainText('1 case in demo');
+  await app.click('#questionOk');
+  await expect(app.locator('#runChip')).toHaveText('Finished');
+  await expect(app.locator('#runTitle')).toContainText('1 of 1');
+  await app.click('#toggleLog');
+  await expect(app.locator('#runLog')).toContainText('--case B --fail-on');
+  await app.fill('#caseDir', 'another-folder');
+  await expect(app.locator('#runSelected')).toBeHidden();
+  await expect(app.locator('.case-row')).toHaveCount(0);
+});
+
+test('reorders steps, saves with the keyboard and selects just the newly created case', async ({ app }) => {
+  await app.click('#wizardCancel');
+  await app.click('[data-tab=cases]');
+  await app.click('#clearSelection');
+  await app.click('#newCase');
+  await app.fill('#caseId', 'C');
+  await app.fill('#caseTitle', 'Check an order');
+  await app.fill('[data-action]', 'Check');
+  await app.getByRole('button', { name: 'Add step' }).click();
+  await app.locator('[data-action]').last().fill('Open');
+  await expect(app.locator('[data-up]').first()).toBeDisabled();
+  await expect(app.locator('[data-down]').last()).toBeDisabled();
+  await app.locator('[data-up]').last().click();
+  await expect(app.locator('[data-action]').first()).toHaveValue('Open');
+  await app.keyboard.press('Control+s');
+  await expect(app.locator('#caseStatus')).toContainText('saved');
+  await app.keyboard.press('Escape');
+  await expect(app.locator('#selectedCount')).toHaveText('1 case selected');
+  await expect(app.locator('[aria-label="Select C"]')).toBeChecked();
+  await app.getByRole('button', { name: 'Check an order' }).click();
+  await expect(app.locator('[data-action]').first()).toHaveValue('Open');
+  await expect(app.locator('[data-action]').last()).toHaveValue('Check');
+});
+
+test('does not let a failed duplicate redirect a later save to another file', async ({ app }) => {
+  await app.click('#wizardCancel');
+  await app.click('[data-tab=cases]');
+  await app.getByRole('button', { name: 'Add', exact: true }).click();
+  await app.fill('#caseTitle', 'Edited');
+  await app.getByRole('button', { name: 'Duplicate' }).click();
+  await app.fill('#questionInput', 'B');
+  await app.press('#questionInput', 'Enter');
+  await expect(app.locator('#caseStatus')).toContainText('already uses');
+  await expect(app.locator('#caseId')).toHaveValue('A');
+  await app.click('#saveCase');
+  await expect(app.locator('#caseStatus')).toContainText('saved');
+  await app.keyboard.press('Escape');
+  await expect(app.locator('#drawer')).toBeHidden();
+  await expect(app.locator('.case-row .title')).toHaveText(['Edited', 'Buy']);
+});
+
+test('keeps late responses from restoring the old source', async ({ app }) => {
+  await app.click('#wizardCancel');
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  await app.route('**/api/cases?*', async (route) => {
+    await gate;
+    await route.fulfill({ json: [{ id: 'old', title: 'Stale', steps: 1 }] });
+  });
+  await app.click('[data-tab=cases]');
+  await expect(app.locator('#caseList')).toContainText('Loading cases');
+  await app.click('[data-source=devops]');
+  const loaded = app.waitForResponse('**/api/cases?*');
+  release();
+  await loaded;
+  await expect(app.locator('#caseList')).toContainText('Choose an environment');
+  await expect(app.locator('#runActions')).toBeHidden();
+});
+
+test('shows a single empty state and readable IDs on a narrow screen', async ({ app }) => {
+  await app.setViewportSize({ width: 375, height: 740 });
+  await app.click('#wizardCancel');
+  await app.click('[data-tab=results]');
+  await expect(app.locator('#tab-results .empty')).toHaveCount(1);
+  await app.getByRole('button', { name: 'Choose tests' }).click();
+  await expect(app.locator('.case-row:not(.head) .id').first()).toBeVisible();
+  expect(await app.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('rejects an environment change while confirming writes for an ownerless CLI run', async ({ app, workspace }) => {
+  await setup(app, 'fixture-key');
+  const post = async (path, data) => {
+    const reply = await app.request.post(new URL(path, app.url()).href, { headers: { 'x-requested-with': 'd365fo-ui' }, data });
+    expect(reply.ok()).toBe(true);
+  };
+  const { activeId } = await (await app.request.get(new URL('/api/state', app.url()).href)).json();
+  await post('/api/profiles', { name: 'Beta', entries: [] });
+  const dir = join(workspace, 'reports');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'results.json'), JSON.stringify([
+    { testCaseId: '11', title: 'Purchase order', steps: [], outcome: 'passed', suggestedParameters: [{ name: 'Company', value: 'USMF' }] },
+  ]));
+  const meta = await new RunHistory(async () => dir).record({
+    profileId: null, profile: null, origin: 'cli', mode: 'live', args: ['run', '--case', '11'],
+    source: { source: 'devops', plan: '100', suite: '101' },
+    startedAt: new Date(Date.now() - 10000).toISOString(), status: 'passed',
+  }, 1);
+  await app.click('[data-tab=results]');
+  for (const [action, name] of [['upload', 'Upload to Azure DevOps'], ['parameters', 'Save to test case parameters…']]) {
+    await app.getByRole('button', { name }).click();
+    await expect(app.locator('#questionText')).toContainText('demo');
+    if (action === 'upload') await expect(app.locator('#questionInput')).toHaveValue('100');
+    await post('/api/active', { name: 'Beta' });
+    const submitted = app.waitForResponse(`**/api/history/${meta.id}/${action}`);
+    await app.click('#questionOk');
+    const reply = await submitted;
+    expect(reply.request().postDataJSON().profileId).toBe(activeId);
+    expect(reply.status()).toBe(409);
+    await post('/api/active', { name: 'demo' });
+  }
+});
+
+test('keeps the reports readable after deleting and reusing an environment name', async ({ app, workspace }) => {
+  await setup(app, 'fixture-key');
+  const state = await app.request.get(new URL('/api/state', app.url()).href);
+  const { activeId } = await state.json();
+  const dir = join(workspace, 'reports', activeId);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'results.json'), JSON.stringify([
+    { testCaseId: '11', title: 'Purchase order', steps: [], outcome: 'passed', suggestedParameters: [{ name: 'Company', value: 'USMF' }] },
+  ]));
+  await new RunHistory(async () => dir).record({
+    profileId: activeId, profile: 'demo', args: ['run', '--plan', '100', '--suite', '101'],
+    startedAt: new Date(Date.now() - 10000).toISOString(), status: 'passed',
+  }, 1);
+  await app.click('[data-tab=results]');
+  const upload = app.getByRole('button', { name: 'Upload to Azure DevOps' });
+  const save = app.getByRole('button', { name: /Save to test case parameters/ });
+  await expect(upload).toBeVisible();
+  await expect(save).toBeVisible();
+  await app.click('[data-tab=settings]');
+  await app.click('[aria-label="More actions for demo"]');
+  await app.getByRole('button', { name: 'Delete', exact: true }).click();
+  await app.click('#questionOk');
+  await expect(app.locator('[data-edit="demo"]')).toHaveCount(0);
+  await app.click('#addEnvironment');
+  await setup(app);
+  await app.click('[data-tab=results]');
+  await expect(app.locator('#resultDetail')).toContainText('original environment was deleted');
+  await expect(app.locator('.result-case')).toContainText('Purchase order');
+  await expect(upload).toHaveCount(0);
+  await expect(save).toHaveCount(0);
+});
+
+test('shows the selected run even when the previous request arrives late', async ({ app }) => {
+  await setup(app, 'fixture-key');
+  const history = ['old', 'new'].map((id) => ({ id, profile: 'demo', startedAt: '2026-04-01T01:00:00Z', mode: 'live' }));
+  await app.route('**/api/history', (route) => route.fulfill({ json: history }));
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  await app.route('**/api/history/old', async (route) => {
+    await gate;
+    await route.fulfill({ json: { rows: [{ testCaseId: 'old', title: 'Stale', outcome: 'passed' }] } });
+  });
+  await app.route('**/api/history/new', (route) => route.fulfill({ json: {
+    rows: [1, 2].map((row) => ({ testCaseId: '11', title: 'Purchase order', iteration: { row, count: 2 }, outcome: row === 1 ? 'passed' : 'blocked' })),
+    rerun: { cases: ['11'], caseRows: ['11:2'] },
+  } }));
+  const pending = app.waitForRequest('**/api/history/old');
+  await app.click('[data-tab=results]');
+  await pending;
+  await app.locator('.run-item').last().click();
+  await expect(app.locator('.result-case')).toHaveCount(2);
+  const loaded = app.waitForResponse('**/api/history/old');
+  release();
+  await loaded;
+  await app.click('[data-outcome=blocked]');
+  await expect(app.locator('.result-case')).toHaveCount(1);
+  await expect(app.locator('.result-case')).toContainText('Row 2 of 2');
+  await app.getByRole('button', { name: 'Rerun 1 case' }).click();
+  await expect(app.locator('#questionText')).toContainText('11 (row 2)');
+  await app.click('#questionCancel');
+  await app.getByRole('button', { name: 'Upload to Azure DevOps' }).click();
+  await expect(app.locator('#questionInput')).toHaveValue('');
+  await app.click('#questionCancel');
+});

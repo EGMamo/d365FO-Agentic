@@ -1,6 +1,8 @@
 import { FAILURE_CATEGORY_HINTS, type FailureCategory } from '../testing/triage.js';
 import type { TestResult } from '../testing/types.js';
-import { totals } from './history.js';
+import type { RunSource } from '../core/runner.js';
+import { argvValue } from '../utils/argv.js';
+import { totals, type RunMeta } from './history.js';
 
 /**
  * Optional OpenAPI integration endpoint: list profiles, read test cases, browse Azure DevOps test plans,
@@ -141,7 +143,7 @@ export function openApiSpec(serverUrl: string): Record<string, unknown> {
         post: {
           operationId: 'rerun_failed',
           summary:
-            'Start a new run of only the failed and blocked cases of a run from the history, from the same source, in the environment in use, after the user confirms a real run. Then follow it with get_run.',
+            'Repeat only failed, blocked or interrupted cases and data rows from a saved run, using the same source in the active environment. Live runs need user approval. Follow with get_run.',
           parameters: [{ name: 'id', in: 'path', required: true, description: 'Run id from list_runs.', schema: str }],
           requestBody: { required: false, content: { 'application/json': { schema: obj({ dryRun: { ...bool, description: 'Diagnostic only.' } }) } } },
           responses: ok('The run that started'),
@@ -181,41 +183,59 @@ export interface RunProgress {
   cases: Array<{ id: string; title: string; outcome?: string }>;
 }
 
-/** Per-case progress of a run, read from its log ("Running N test case(s).", "▶ Running [id] title", "→ outcome … in 12.0s"). */
-export function runProgress(lines: readonly string[]): RunProgress {
-  const cases: Array<{ id: string; title: string; outcome?: string }> = [];
-  let total: number | undefined;
-  const seconds: number[] = [];
-  for (const line of lines) {
-    const t = line.trim();
-    const count = /^Running (\d+) test case\(s\)\.$/.exec(t);
+/** Tracks progress independently of the bounded display log. */
+export class RunProgressTracker {
+  private readonly cases: RunProgress['cases'] = [];
+  private total: number | undefined;
+  private finished = 0;
+  private elapsedSeconds = 0;
+  private timedCases = 0;
+
+  /** Returns true when this line changes the progress shown in the app. */
+  addLine(line: string): boolean {
+    const text = line.trim();
+    const count = /^Running (\d+) test case\(s\)(?:, (\d+) iteration\(s\))?\.$/.exec(text);
     if (count) {
-      total = Number(count[1]);
-      continue;
+      this.total = Number(count[2] ?? count[1]);
+      return true;
     }
-    const start = /^▶ Running \[(.+?)\] (.*)$/.exec(t);
+    const start = /^▶ Running \[(.+?)\] (.*)$/.exec(text);
     if (start) {
-      cases.push({ id: start[1], title: start[2] });
-      continue;
+      this.cases.push({ id: start[1], title: start[2] });
+      return true;
     }
-    const done = /^→ (passed|failed|blocked|skipped)\b(?:.* in ([\d.]+)s$)?/.exec(t);
-    const last = cases.at(-1);
-    if (done && last && !last.outcome) {
-      last.outcome = done[1];
-      if (done[2]) seconds.push(Number(done[2]));
+    const done = /^→ (passed|failed|blocked|skipped|interrupted)\b(?:.* in (\d+(?:\.\d+)?)s$)?/.exec(text);
+    const current = this.cases.at(-1);
+    if (!done || !current || current.outcome) return false;
+    current.outcome = done[1];
+    if (current.outcome === 'interrupted') return true;
+    this.finished++;
+    if (done[2]) {
+      this.elapsedSeconds += Number(done[2]);
+      this.timedCases++;
     }
+    return true;
   }
-  const current = cases.at(-1);
-  const finished = cases.filter((c) => c.outcome).length;
-  const left = total !== undefined ? total - finished : undefined;
-  const average = seconds.length ? seconds.reduce((a, b) => a + b, 0) / seconds.length : undefined;
-  return {
-    finished,
-    ...(total !== undefined ? { total } : {}),
-    ...(current && !current.outcome ? { current: `${current.id} ${current.title}` } : {}),
-    ...(left !== undefined && average !== undefined ? { remainingSeconds: Math.round(left * average) } : {}),
-    cases,
-  };
+
+  snapshot(): RunProgress {
+    const current = this.cases.at(-1);
+    const left = this.total === undefined || current?.outcome === 'interrupted' ? undefined : Math.max(0, this.total - this.finished);
+    const average = this.timedCases ? this.elapsedSeconds / this.timedCases : undefined;
+    return {
+      finished: this.finished,
+      ...(this.total !== undefined ? { total: this.total } : {}),
+      ...(current && !current.outcome ? { current: `${current.id} ${current.title}` } : {}),
+      ...(left !== undefined && average !== undefined ? { remainingSeconds: Math.round(left * average) } : {}),
+      cases: this.cases.map((testCase) => ({ ...testCase })),
+    };
+  }
+}
+
+/** Per-case progress of a run, read from its log (including the runner's optional iteration count). */
+export function runProgress(lines: readonly string[]): RunProgress {
+  const tracker = new RunProgressTracker();
+  for (const line of lines) tracker.addLine(line);
+  return tracker.snapshot();
 }
 
 /**
@@ -225,8 +245,8 @@ export function runProgress(lines: readonly string[]): RunProgress {
 export function nextStep(job: { kind: 'run' | 'upload'; status: string } | null, progress?: RunProgress, hasResults = false): string {
   if (!job) return 'Nothing has run yet. Call start_run to start one.';
   if (job.status === 'running') {
-    const done = progress ? `${progress.finished}${progress.total !== undefined ? ` of ${progress.total}` : ''} case(s) finished` : 'still uploading';
-    const eta = progress?.remainingSeconds !== undefined ? `, about ${Math.max(1, Math.round(progress.remainingSeconds / 60))} min left` : '';
+    const done = progress ? `${progress.finished}${progress.total !== undefined ? ` of ${progress.total}` : ''} iteration(s) finished` : 'still uploading';
+    const eta = progress?.remainingSeconds ? `, about ${Math.max(1, Math.round(progress.remainingSeconds / 60))} min left` : '';
     return `Still running (${done}${eta}). Tell the user the progress in one line, then call get_run again with waitSeconds ${MAX_WAIT_SECONDS}; do not stop following it until it has finished. The run carries on even if the chat stops.`;
   }
   if (job.kind === 'upload') return job.status === 'passed' ? 'The upload finished. Give the user the Azure DevOps link from the log.' : 'The upload did not finish. Tell the user why from the log.';
@@ -250,6 +270,8 @@ export function summarizeResults(results: TestResult[]): Record<string, unknown>
       return {
         id: r.testCaseId,
         title: r.title,
+        ...(r.iteration && r.iteration.count > 1 ? { iteration: r.iteration } : {}),
+        ...(r.interrupted ? { interrupted: true } : {}),
         outcome: r.outcome,
         durationMs: r.durationMs,
         ...(r.attemptCount && r.attemptCount > 1 ? { attempts: r.attemptCount } : {}),
@@ -278,34 +300,42 @@ export interface RunComparison {
 
 /** How a run's outcomes changed against an earlier run. Skipped and interrupted cases establish no verdict. */
 export function compareResults(current: TestResult[], previous: TestResult[], previousId: string): RunComparison {
-  const before = new Map(previous.filter((r) => !r.interrupted && r.outcome !== 'skipped').map((r) => [r.testCaseId, r.outcome]));
+  const key = (r: TestResult) => `${r.testCaseId}:${r.iteration?.row ?? 1}`;
+  const before = new Map(previous.filter((r) => !r.interrupted && r.outcome !== 'skipped').map((r) => [key(r), r.outcome]));
   const out: RunComparison = { previous: previousId, fixed: [], regressed: [], stillFailing: [], added: [], unchanged: 0 };
   for (const r of current) {
     if (r.interrupted || r.outcome === 'skipped') continue;
-    const was = before.get(r.testCaseId);
-    if (was === undefined) out.added.push(r.testCaseId);
-    else if (was !== 'passed' && r.outcome === 'passed') out.fixed.push(r.testCaseId);
-    else if (was === 'passed' && r.outcome !== 'passed') out.regressed.push(r.testCaseId);
-    else if (r.outcome !== 'passed') out.stillFailing.push(r.testCaseId);
+    const was = before.get(key(r));
+    const label = r.iteration && r.iteration.count > 1 ? `${r.testCaseId} (row ${r.iteration.row})` : r.testCaseId;
+    if (was === undefined) out.added.push(label);
+    else if (was !== 'passed' && r.outcome === 'passed') out.fixed.push(label);
+    else if (was === 'passed' && r.outcome !== 'passed') out.regressed.push(label);
+    else if (r.outcome !== 'passed') out.stillFailing.push(label);
     else out.unchanged++;
   }
   return out;
 }
 
-/** The ids of the cases a run should repeat: the failed and blocked ones, interrupted cases included. */
-export function failedCaseIds(results: TestResult[]): string[] {
-  return [...new Set(results.filter((r) => r.interrupted || (r.outcome !== 'passed' && r.outcome !== 'skipped')).map((r) => r.testCaseId))];
+/** Derive the entire rerun selection from the saved results, never from tool-supplied arguments. */
+export function rerunSelection(results: TestResult[]) {
+  const failed = results.filter((r) => r.interrupted || r.outcome === 'failed' || r.outcome === 'blocked');
+  const cases = [...new Set(failed.map((r) => r.testCaseId))];
+  const caseRows = [...new Set(failed.flatMap((r) => r.iteration && r.iteration.count > 1 ? [`${r.testCaseId}:${r.iteration.row}`] : []))];
+  return { cases, caseRows };
 }
 
-/** The source a recorded run read its cases from, as start_run takes it, from the run's command-line arguments. */
-export function runSource(args: readonly string[]): { source: 'local'; local: string } | { source: 'devops'; plan?: string; suite?: string } | undefined {
-  const value = (flag: string): string | undefined => {
-    const i = args.indexOf(flag);
-    return i >= 0 && typeof args[i + 1] === 'string' && !args[i + 1].startsWith('--') ? args[i + 1] : undefined;
-  };
-  const local = value('--local');
+/** Recover flags from older reports, including Commander's --flag=value syntax. */
+export function runSource(args: readonly string[]): RunSource | undefined {
+  const local = argvValue(args, '--local');
   if (local) return { source: 'local', local };
-  const plan = value('--plan');
-  const suite = value('--suite');
-  return plan || suite ? { source: 'devops', ...(plan ? { plan } : {}), ...(suite ? { suite } : {}) } : undefined;
+  const plan = argvValue(args, '--plan');
+  const suite = argvValue(args, '--suite');
+  return plan && suite ? { source: 'devops', plan, suite } : undefined;
+}
+
+/** A legacy run without --local used Azure, but its old profile defaults cannot be reconstructed for a rerun. */
+export function savedRunSource({ source, args = [] }: Pick<RunMeta, 'source' | 'args'>) {
+  const resolved = source ?? runSource(args);
+  const devops = resolved ? resolved.source === 'devops' : args.includes('run') && !args.some((a) => a === '--local' || a.startsWith('--local='));
+  return { resolved, devops };
 }

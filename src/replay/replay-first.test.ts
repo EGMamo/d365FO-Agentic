@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { testCaseForIteration } from '../core/iterations.js';
+import { valuesForRow } from '../devops/parameters.js';
 import type { TestCase } from '../testing/types.js';
 import { loadReplayPlan, parseRecordedSpec, replayableStep, replayFirstSkipReason, replayRecordedSteps, replayStepCode } from './replay-first.js';
 import { renderSpec, writeSpec, type SpecInput } from './spec.js';
@@ -98,6 +100,42 @@ describe('replayStepCode', () => {
 });
 
 describe('replayRecordedSteps', () => {
+  it('does not use a saved value from another row when shared parameter sets have different lengths', async () => {
+    const input = specInput(await mkdtemp(path.join(tmpdir(), 'replay-first-')));
+    const original = {
+      ...tc, sourceSteps: tc.steps, parameterData: [
+        { names: ['Vendor'], rows: [{ Vendor: '1001' }] },
+        { names: ['Item'], rows: [{ Item: 'ABC' }, { Item: 'DEF' }] },
+      ],
+    };
+    input.testCase = testCaseForIteration(original, 0);
+    input.rows = [0, 1].map(i => valuesForRow(original.parameterData, i));
+    const { dataFile } = writeSpec(input);
+    assert.deepEqual(JSON.parse(fs.readFileSync(dataFile, 'utf8'))[1], { Item: 'DEF' });
+    const second = testCaseForIteration(original, 1);
+    assert.deepEqual(second.parameters?.unresolved, ['Vendor']);
+    // An older recording might already have copied row one's value into the second row.
+    fs.writeFileSync(dataFile, JSON.stringify([input.rows[0], { ...input.rows[1], Vendor: '1001' }]));
+    assert.ok('skip' in loadReplayPlan(input.cfg, second, input.rows[1]));
+  });
+
+  it('requires a matching data row and all its referenced values before replay', async () => {
+    const input = specInput(await mkdtemp(path.join(tmpdir(), 'replay-first-')));
+    input.rows.push({ Vendor: '2002' });
+    const second = testCaseForIteration({ ...tc, parameterData: [{ names: ['Vendor'], rows: input.rows }] }, 1);
+    const { dataFile } = writeSpec(input);
+    const loaded = loadReplayPlan(input.cfg, second);
+    assert.ok('plan' in loaded);
+    assert.equal(loaded.plan.data.Vendor, '2002');
+    assert.ok('skip' in loadReplayPlan(input.cfg, second, { Vendor: 'lookup: active' }));
+    for (const rows of [[input.rows[0]], [input.rows[0], {}], [input.rows[0], { Vendor: '  ' }]]) {
+      fs.writeFileSync(dataFile, JSON.stringify(rows));
+      assert.ok('skip' in loadReplayPlan(input.cfg, second));
+    }
+    fs.unlinkSync(dataFile);
+    assert.ok('skip' in loadReplayPlan(input.cfg, second));
+  });
+
   it('replays a passing recording end to end and reports each checked step as verified', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'replay-first-'));
     const input = specInput(dir);

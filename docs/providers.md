@@ -1,16 +1,14 @@
-# Claude connection
+# AI connection
 
-One shared connection serves Chat and all D365 test runs. Enter it in **Settings > AI connection**. There is no model catalog or per-run override.
+Chat and Tests share the connection under **Settings → AI connection**. You can skip the key in the first-run wizard and return here before starting a run.
 
-- **API key:** from Anthropic or your company gateway.
-- **Model name:** Advanced; defaults to `claude-opus-4-5-20251101`. Behind a gateway, use the exact name the gateway lists (for example `vertex_ai.anthropic.claude-sonnet-4`); `doctor` warns when the name is not in the gateway's model list.
-- **API URL:** Advanced; an HTTPS endpoint. Leave it empty for Anthropic.
-- **API format:** Advanced; how the endpoint is called.
-  - *Claude Messages API* (default): `POST <url>/v1/messages`, as Anthropic and Claude-compatible gateways serve. A pasted `/v1` or `/v1/messages` is normalized.
-  - *OpenAI-compatible (chat completions)*: `POST <url>/v1/chat/completions` with function calling, for gateways that only offer the OpenAI protocol in front of Claude (LiteLLM and most corporate GenAI services). A pasted `/v1` or `/v1/chat/completions` is normalized; an address without a version segment gets `/v1`. The key is sent as `Authorization: Bearer`.
-- **Gateway bearer token:** Advanced; for Claude-format gateways that expect `Authorization: Bearer` instead of `x-api-key`. With the OpenAI format it takes precedence over the API key.
+1. Choose **Claude (Anthropic)** for the Messages API or **Local or OpenAI-compatible** for a chat completions endpoint that supports function calling.
+2. Leave **API URL** empty for Anthropic. For a company gateway use HTTPS. A server running on your own computer can use HTTP on loopback, such as `http://127.0.0.1:11434/v1`.
+3. Enter the **API key or token** accepted by that endpoint. The app requires a value even for a local server with authentication turned off. In that case, enter `local`. Under **Advanced connection settings**, use **Gateway bearer token** for gateways that expect `Authorization: Bearer`. This token takes precedence over the API key with the OpenAI-compatible format.
+4. Choose **Discover models** or enter the exact **Model** name the endpoint provides. The default for Claude is `claude-opus-4-5-20251101`.
+5. Choose **Save**, then **Test connection** to send a real model request. Save errors preserve your entries.
 
-**Test connection** makes a real model request and reports failure even if the local HTTP request completed normally. Save errors preserve form entries. A successful save followed by a status reload failure is reported separately.
+The Claude format sends requests to `POST <url>/v1/messages`. The OpenAI-compatible format uses `POST <url>/v1/chat/completions` with a bearer token. You can paste a base address or the full endpoint for the selected format.
 
 The desktop stores the connection in `ai.env` in the agent's private settings folder. Secret values are masked when read by the settings page and redacted from Chat errors. Chat uses the same provider interface as the runner; it supports text and native function tools, not file/image/audio input. Responses are buffered until the model finishes, while status and tool progress stream to the page over SSE.
 

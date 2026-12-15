@@ -8,7 +8,7 @@ The app connects to Azure DevOps through its REST API (version 7.1) ([`src/devop
 ## Sign in with your Microsoft account
 
 1. Install the Azure CLI once. On Windows: `winget install -e --id Microsoft.AzureCLI`, then reopen the app.
-2. Leave **Personal access token** empty and press **Sign in to Azure DevOps** in the Settings (or run `d365fo-agent devops-login`). The Microsoft sign-in opens in your browser; MFA and company sign-in pages work as usual.
+2. In **Settings**, choose **Edit** on the environment card and expand **Azure DevOps**. Enter the organization URL and project. Leave **Personal access token** empty and choose **Sign in with Microsoft…** or run `d365fo-agent devops-login`. Finish the sign-in and any MFA prompts in your browser.
 3. **Check setup** (or `d365fo-agent doctor`) then shows `Azure DevOps: OK - … signed in as you@company.com, project … found`.
 
 The agent asks the Azure CLI for a short-lived token (`az account get-access-token`) when it needs one, so the sign-in lasts as long as the Azure CLI's (usually weeks). When it expires, the check says so and you press the button again. Your account needs access to the test plan in Azure DevOps; no Azure subscription is needed.
@@ -47,6 +47,14 @@ The case's **Parameter values** (`Microsoft.VSTS.TCM.Parameters` and `Microsoft.
 In app-owned Chat, `list_devops_plans` lists the project's test plans with their ids and root suites, and `list_devops_suites` the suites of one plan (read only). `d365fo-agent discover --plan <id> --suite <id>` lists what would run; `--output <file>` writes the parsed cases as JSON.
 
 ## Runs & results
+
+**Results** compares outcomes by case ID and data row. Rerunning failures uses the original source and the currently active environment. Check the destination in the confirmation dialog. To retry an individual row from the CLI, use `d365fo-agent run --plan 1234 --suite 5678 --case 42 --case-row 42:2`. Rows start at 1.
+
+Run history records the plan and suite used, including defaults from the profile. Changing those defaults later leaves the saved selection intact. Older CLI runs that omitted the IDs can still show parameter suggestions. To rerun one of those cases, select its plan and suite in **Tests**.
+
+Uploads and parameter saves use the environment that owns the saved run. Renaming that environment preserves the link. Deleting it makes these actions unavailable for runs linked by profile ID, even if a new environment has the same name. For runs without an owner, **Results** asks you to confirm the current destination. If the active environment changes before submission, reopen the run and confirm again.
+
+Both CLI commands read the owner from `meta.json` beside the `--input` file. An explicit `--profile` selects a different destination. Check the project before overriding the saved owner.
 
 `d365fo-agent run --upload` (after the run) or `d365fo-agent upload --input results.json` will:
 

@@ -10,9 +10,10 @@ export interface ParameterSuggestion {
   values: NonNullable<TestResult['suggestedParameters']>;
 }
 
-/** Cases that passed and chose values, with an Azure DevOps work item id (a local case has none to save to). */
+/** Save-back only writes the first data row. Never put a later row's choice into that row. */
 export function parameterSuggestions(results: TestResult[], onlyCases?: string[]): ParameterSuggestion[] {
   return results
+    .filter((r) => (r.iteration?.row ?? 1) === 1)
     .filter((r) => !r.interrupted && r.outcome === 'passed' && /^\d+$/.test(r.testCaseId) && r.suggestedParameters?.length)
     .filter((r) => !onlyCases?.length || onlyCases.includes(r.testCaseId))
     .map((r) => ({ caseId: r.testCaseId, title: r.title, values: r.suggestedParameters! }));
