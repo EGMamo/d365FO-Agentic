@@ -35,6 +35,7 @@ Azure DevOps supports Microsoft-account sign-in through the Azure CLI, or a PAT 
 - Preflight placeholder classification with `block`, `partial`, and `off` modes; batch step verdicts and dependency-aware blocked-versus-failed results.
 - Azure DevOps nested shared steps and all local/shared parameter rows (first row by default, optional all iterations). A value recorded in one case is not copied into another.
 - Optional read-only F&O OData lookups, including browser/PKCE, password, and Azure CLI sign-in, to fill suitable unresolved existing-data parameters.
+- Optional D365 F&O MCP server (`d365-fno`) over Streamable HTTP, separate from the Dynamics 365 ERP MCP server: a loopback gateway token file or a hosted API key, read on each request. See [docs/d365fo.md](docs/d365fo.md).
 - Explicit, confirmed save-back of agent-chosen values to empty Azure DevOps parameters only, with readback verification and rollback; best-effort discard of unsaved F&O changes after unsuccessful cases.
 - Optional standalone Playwright recording from successful allowlisted MCP calls, safe dynamic D365 value capture, and AI-free CLI replay with fresh-result upload protection.
 - Production, host, tool, legal-entity, and destructive-action restrictions; secret masking.

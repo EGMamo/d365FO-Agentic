@@ -3,6 +3,7 @@ import { finishTrace, snapshotFiles, traceOutputDir, tracingEnabled } from '../m
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AppConfig } from '../config/index.js';
+import { fnoAuthFailure } from '../mcp/fno.js';
 import type { LlmProvider } from '../llm/index.js';
 import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
@@ -462,7 +463,15 @@ export class AgentOrchestrator {
         mcpTools.push(...tools);
       } catch (e) {
         signal?.throwIfAborted();
-        console.warn(`[agent] failed to list tools for MCP server '${server}': ${(e as Error).message}${server === 'd365' ? ' The agent carries on without it (browser and OData). Is the sign-in client listed under Allowed MCP clients in F&O? See docs/d365fo.md.' : ''}`);
+        if (server === 'd365-fno') {
+          const code = typeof e === 'object' && e && 'code' in e && typeof (e as { code: unknown }).code === 'number' ? (e as { code: number }).code : undefined;
+          const raw = e instanceof Error ? e.message : String(e);
+          const status = code === 401 || code === 403 ? code : /\b403\b/.test(raw) && !/\b401\b/.test(raw) ? 403 : /\b401\b/.test(raw) ? 401 : undefined;
+          // A refused sign-in stops the run with a fixed message. The server is not dropped, and the body is not logged.
+          if (status) throw new Error(fnoAuthFailure(status));
+        }
+        const detail = server === 'd365-fno' ? (e instanceof Error ? e.message : String(e)).replace(/bearer\s+\S+/gi, 'Bearer [hidden]') : (e as Error).message;
+        console.warn(`[agent] failed to list tools for MCP server '${server}': ${detail}${server === 'd365' ? ' The agent carries on without it (browser and OData). Is the sign-in client listed under Allowed MCP clients in F&O? See docs/d365fo.md.' : ''}`);
         // An optional data source that is not reachable is not asked again for every case of the run.
         if (server === 'd365') this.toolCache.set(server, []);
       }

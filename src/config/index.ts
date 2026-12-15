@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { z } from 'zod';
 import { DEFAULT_MODEL } from '../profiles/ai.js';
 import { productionIssue } from '../d365fo/environment.js';
+import { fnoConnectionIssues } from '../mcp/fno.js';
 
 /**
  * Central configuration loaded from environment variables. All secrets and
@@ -97,6 +98,25 @@ const envSchema = z.object({
   D365_MCP_CLIENT_ID: z.string().transform((v) => v.trim() || undefined).optional(),
   // Only when the MCP server is not at <F&O address>/mcp.
   D365_MCP_URL: z.string().transform((v) => v.trim() || undefined).optional(),
+
+  // Mahmoud's D365 F&O MCP server (Streamable HTTP). Separate from AGENT_D365_MCP above, and off until a mode,
+  // a gateway token file, or a hosted API key is set. The mode is never guessed from the URL.
+  // gateway: http://127.0.0.1:<port>/mcp (or localhost / [::1]) and a 0600 token file read on each request.
+  // hosted: https://<host>/mcp and D365_FNO_MCP_API_KEY sent as a bearer token on each request.
+  D365_FNO_MCP_MODE: z.preprocess((v) => {
+    if (v == null) return undefined;
+    if (typeof v !== 'string') return '__invalid__';
+    const trimmed = v.trim().toLowerCase();
+    if (!trimmed) return undefined;
+    return trimmed === 'gateway' || trimmed === 'hosted' ? trimmed : '__invalid__';
+  }, z.enum(['gateway', 'hosted']).optional()),
+  D365_FNO_MCP_URL: z.string().transform((v) => v.trim() || undefined).optional(),
+  D365_FNO_MCP_PORT: z.preprocess(
+    (v) => (typeof v === 'string' && !v.trim() ? undefined : v),
+    z.coerce.number().int().min(1).max(65535).optional(),
+  ),
+  D365_FNO_MCP_TOKEN_FILE: z.string().transform((v) => v.trim() || undefined).optional(),
+  D365_FNO_MCP_API_KEY: z.string().transform((v) => v.trim() || undefined).optional(),
 
   PW_HEADLESS: z
     .string()
@@ -268,6 +288,7 @@ export function validateForRun(cfg: AppConfig): string[] {
       issues.push(`D365_STORAGE_STATE points at ${cfg.D365_STORAGE_STATE}, which does not exist. Run \`d365fo-agent session-login\` or set D365_USERNAME and D365_PASSWORD`);
     }
   }
+  issues.push(...fnoConnectionIssues(cfg));
   return issues;
 }
 

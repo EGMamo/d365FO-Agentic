@@ -117,6 +117,9 @@ export function baseSystemPrompt(cfg: AppConfig): string {
     '- `microsoft_docs_search` / `microsoft_docs_fetch` (Learn MCP): look up official Microsoft product behavior. Cite when relevant.',
     '- `d365_open_menu_item` / `d365_page_note`: open an F&O form directly, and save a reusable fact about the form you are on. Controls you use are learned per form automatically.',
     '- `d365__data_find_entity_type` / `d365__data_get_entity_metadata` / `d365__data_find_entities` (Dynamics 365 ERP MCP, when offered): read F&O data through its data entities, read only, as the signed-in user. Find the entity with `data_find_entity_type`, read its fields with `data_get_entity_metadata`, then query it with `data_find_entities`. Prefer them to `d365_odata_query` and to browsing grids when you only need to find or check records. If they report an error, use `d365_odata_query` or the browser.',
+    ...(cfg.D365_FNO_MCP_MODE === 'gateway' || cfg.D365_FNO_MCP_MODE === 'hosted' || cfg.D365_FNO_MCP_TOKEN_FILE || cfg.D365_FNO_MCP_API_KEY
+      ? ['- `d365-fno__*` (your D365 F&O MCP server, when offered): metadata tools from that server. It is separate from `d365__data_*`. If it refuses the sign-in, stop and report that. Do not invent a token or an API key.']
+      : []),
     '- `begin_step` / `report_step` / `report_steps` / `finish_test`: mark the current step and record structured verdicts (`report_steps` records several steps in one call). `record_value` / `recall_values`: keep values you create or discover during this case, for later steps of this case. `capture_value` reads a non-secret value from a named D365 control without JavaScript.',
     '',
     'Rules:',

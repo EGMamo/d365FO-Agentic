@@ -37,7 +37,6 @@ const DEFAULT_ALLOWED_TOOLS: Record<string, readonly string[]> = {
   // Dynamics 365 ERP MCP: the read-only data tools only. Creating, changing and deleting data, the form tools and the
   // action tools are not offered; the agent works the application through the browser.
   d365: ['data_find_entity_type', 'data_get_entity_metadata', 'data_find_entities', 'data_find_entities_sql'],
-  // Read-only queries of Microsoft's public release plans (FastTrack Release Planner MCP sample).
 };
 
 type GuardrailConfig = Pick<AppConfig, 'D365_BASE_URL' | 'D365_COMPANY'> &
@@ -54,6 +53,9 @@ export class Guardrails {
   }
 
   isToolAllowed(server: string, tool: string): boolean {
+    // Opt-in metadata server. Its tools are offered when the connection is on. The Dynamics 365 ERP server stays
+    // limited to the four read-only data tools above. A run that did not enable d365-fno never lists it.
+    if (server === 'd365-fno') return tool.length > 0;
     if (DEFAULT_ALLOWED_TOOLS[server]?.includes(tool)) return true;
     const name = `${server}__${tool}`;
     return this.extra.some((p) => (p.endsWith('*') ? name.startsWith(p.slice(0, -1)) : name === p));

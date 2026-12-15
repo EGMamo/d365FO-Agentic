@@ -20,6 +20,12 @@ describe('tool allowlist', () => {
     for (const t of ['data_create_entities', 'data_update_entities', 'data_delete_entities', 'form_click_control', 'api_invoke_action']) assert.equal(g.isToolAllowed('d365', t), false, t);
   });
 
+  it('offers the separate D365 F&O MCP server tools without opening the ERP server', () => {
+    assert.equal(g.isToolAllowed('d365-fno', 'search_symbols'), true);
+    assert.equal(g.isToolAllowed('d365-fno', ''), false);
+    assert.equal(g.isToolAllowed('d365', 'search_symbols'), false);
+  });
+
   it('denies tools that expose cookies, storage, scripts, files or network internals', () => {
     for (const t of [
       'browser_storage_state', 'browser_set_storage_state', 'browser_cookie_list', 'browser_cookie_get', 'browser_localstorage_get',

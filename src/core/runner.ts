@@ -87,7 +87,7 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
     cfg,
     llm,
     mcp,
-    mcpServers: ['playwright', 'learn', ...(mcp.has('d365') ? ['d365'] : [])],
+    mcpServers: ['playwright', 'learn', ...(mcp.has('d365') ? ['d365'] : []), ...(mcp.has('d365-fno') ? ['d365-fno'] : [])],
   });
 
   let results: TestResult[] = [];

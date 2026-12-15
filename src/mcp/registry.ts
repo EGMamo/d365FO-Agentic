@@ -3,6 +3,7 @@ import { McpManager, type McpServerSpec } from './manager.js';
 import { playwrightMcpCommand } from './playwright-browser.js';
 import { traceLaunchArgs } from './playwright-trace.js';
 import { createODataTokenSource, fnoOrigin } from '../d365fo/odata-auth.js';
+import { fnoConnectionIssues, fnoEndpoint, fnoMcpMode, readGatewayToken, readHostedApiKey } from './fno.js';
 
 /**
  * The Dynamics 365 ERP MCP server, at `<F&O address>/mcp`. It takes the same Microsoft Entra token as F&O's data
@@ -19,6 +20,26 @@ export function d365McpSpec(cfg: AppConfig): McpServerSpec | undefined {
     console.warn(`[agent] the F&O MCP server is off for this run: ${(e as Error).message}`);
     return undefined;
   }
+}
+
+/**
+ * Mahmoud's D365 F&O MCP server over Streamable HTTP. Independent of `D365_BASE_URL` and `AGENT_D365_MCP`.
+ * Gateway mode reads a 0600 token file on every request. Hosted mode sends the API key as a bearer token
+ * on every request. Neither secret is copied into headers, profile files, or error text.
+ * A bad address or a mix of the two modes throws: the server is not dropped quietly.
+ */
+export function d365FnoMcpSpec(cfg: AppConfig): McpServerSpec | undefined {
+  const issues = fnoConnectionIssues(cfg);
+  if (issues.length) throw new Error(issues[0]);
+  const mode = fnoMcpMode(cfg);
+  if (!mode) return undefined;
+  return {
+    name: 'd365-fno',
+    transport: 'http',
+    url: fnoEndpoint(cfg, mode),
+    redactAuthErrors: true,
+    token: (signal) => (mode === 'gateway' ? readGatewayToken(cfg.D365_FNO_MCP_TOKEN_FILE!, signal) : Promise.resolve(readHostedApiKey(cfg))),
+  };
 }
 
 /**
@@ -76,6 +97,9 @@ export function buildDefaultManager(cfg: AppConfig, sessionFile?: string): McpMa
 
   const d365 = d365McpSpec(cfg);
   if (d365) manager.register(d365);
+
+  const fno = d365FnoMcpSpec(cfg);
+  if (fno) manager.register(fno);
 
   return manager;
 }
