@@ -34,8 +34,9 @@ async function harness(turns: LlmCompleteResponse[], testCase = tc) {
     },
   };
   const llm = { name: 'fake', async complete() { return turns.shift() ?? call('finish_test', { outcome: 'blocked' }, 'fallback'); } };
-  const result = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(testCase);
-  return { result, reached, dir };
+  const orchestrator = new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never);
+  const result = await orchestrator.runTestCase(testCase);
+  return { result, reached, dir, orchestrator };
 }
 
 describe('safe standalone recording and capture', () => {
@@ -63,6 +64,25 @@ describe('safe standalone recording and capture', () => {
     assert.doesNotMatch(spec, /do-not-record|evil|browser_run_code/);
     assert.doesNotMatch(spec, /test\.fixme/);
     assert.ok(result.artifacts.includes(result.dataFile!));
+  });
+
+  it('keeps each discovery in its own replay row when later iterations rewrite the file', async () => {
+    const turns = (value: string) => [
+      call('record_value', { key: 'Vendor', value }),
+      call('playwright__browser_click', { target: 'New' }),
+      call('report_step', { index: 1, status: 'passed' }),
+      call('finish_test', { outcome: 'passed' }),
+    ];
+    const iteration = (row: number): TestCase => ({
+      ...tc,
+      parameterData: [{ names: ['Vendor'], rows: [{}, {}, {}] }],
+      parameters: { row, rows: 3, filled: [], unresolved: ['Vendor'] },
+    });
+    const { result, orchestrator } = await harness([...turns('V002'), ...turns('V003')], iteration(2));
+    const rows = async () => JSON.parse(await readFile(result.dataFile!, 'utf8'));
+    assert.deepEqual(await rows(), [{}, { Vendor: 'V002' }, {}]);
+    await orchestrator.runTestCase(iteration(3));
+    assert.deepEqual(await rows(), [{}, { Vendor: 'V002' }, { Vendor: 'V003' }]);
   });
 
   it('does not write specs or data for secret-bearing parameter rows', async () => {

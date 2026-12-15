@@ -56,4 +56,29 @@ describe('multi-row iterations', () => {
     assert.equal(out.results[1].outcome, 'failed');
     assert.ok(!seen.some(([, action]) => /SO-/.test(action)), 'a value from one row or case is not copied into another');
   });
+
+  it('reruns just the requested data rows, in source order and with their original metadata', async () => {
+    const cases = [parameterized('1'), parameterized('2')];
+    const seen: string[] = [];
+    const runner = {
+      async runTestCase(tc: TestCase) {
+        assert.equal(tc.steps[0].actionPath, '00000002');
+        seen.push(tc.steps[0].action);
+        return result(tc, 'passed');
+      },
+    };
+    const out = await runCases(runner, cases, () => {}, undefined, { caseRows: ['1:2', '1:2', '2:2', '2:1'] });
+    assert.deepEqual(seen, ['Use two and @Order', 'Use one and @Order', 'Use two and @Order']);
+    assert.deepEqual(out.results.map((r) => [r.testCaseId, r.iteration?.row]), [['1', 2], ['2', 1], ['2', 2]]);
+  });
+
+  it('rejects missing rows and conflicting flags before any case starts', async () => {
+    let calls = 0;
+    const runner = { async runTestCase(tc: TestCase) { calls++; return result(tc, 'passed'); } };
+    for (const pick of ['2:0', '2:3', '3:1', '1:x']) {
+      await assert.rejects(runCases(runner, [parameterized('1'), parameterized('2')], () => {}, undefined, { caseRows: [pick] }), /row/i);
+    }
+    await assert.rejects(runCases(runner, [parameterized('1')], () => {}, undefined, { caseRows: ['1:1'], allIterations: true }), /all-iterations/);
+    assert.equal(calls, 0);
+  });
 });

@@ -198,6 +198,14 @@ describe('run management', () => {
     "console.log('ARGS ' + args.join(' '));",
     "console.log('PROFILE ' + (process.env.D365FO_PROFILE ?? 'none'));",
     "console.log('DRY ' + process.env.AGENT_DRY_RUN);",
+    "if (args.includes('verbose')) {",
+    "  console.log('Running 1 test case(s), 2 iteration(s).');",
+    "  console.log('▶ Running [verbose] One');",
+    "  console.log('  → passed (1 attempt) in 1.0s');",
+    "  console.log('details\\n'.repeat(5100));",
+    "  console.log('▶ Running [verbose] Two');",
+    "  console.log('  → failed (1 attempt) in 1.0s');",
+    "}",
     "if (args.includes('--case') && args[args.indexOf('--case') + 1] === 'slow') await sleep(60000);",
     "else if (args.includes('--case') && args[args.indexOf('--case') + 1] === 'progress') {",
     "  console.log('Running 1 test case(s), 1 iteration(s).');",
@@ -249,6 +257,23 @@ describe('run management', () => {
     assert.equal((await rcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'devops', plan: '1; rm -rf /' }) })).status, 400);
     assert.equal((await rcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases', retries: 11 }) })).status, 400);
     assert.equal((await rcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'local', local: '' }) })).status, 400);
+    for (const invalid of [
+      { cases: [] }, { cases: ['  '] }, { cases: ['TC-1', null] }, { caseId: 123 }, { dryRun: 'true' },
+      { allIterations: 'false' }, { caseRows: ['TC-1:1'] }, { source: 'devops', plan: 123 },
+    ]) {
+      const response = await rcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases', ...invalid }) });
+      assert.equal(response.status, 400);
+    }
+    assert.equal(await (await rcall('/api/run')).text(), 'null');
+  });
+
+  it('rejects a selection from a different active environment before discovery or execution', async () => {
+    const source = { source: 'devops', plan: '10', suite: '11', profileId: 'previous', cases: ['12'] };
+    assert.equal((await rcall('/api/cases?plan=10&suite=11&profileId=previous')).status, 409);
+    const response = await rcall('/api/run', { method: 'POST', body: JSON.stringify(source) });
+    assert.equal(response.status, 409);
+    assert.match(await response.text(), /environment changed/);
+    assert.deepEqual((await (await rcall('/api/run')).json() as { lines: string[] }).lines, []);
   });
 
   it('starts a run with the chosen options and records its output', async () => {
@@ -286,6 +311,8 @@ describe('run management', () => {
     assert.deepEqual(later.lines, all.lines.slice(-1));
     assert.equal(later.from, all.lineCount - 1);
     const none = (await (await rcall('/api/run?since=' + all.lineCount)).json()) as any;
+    const switched = await (await rcall(`/api/run?id=${all.id - 1}&since=1`)).json() as any;
+    assert.deepEqual(switched.lines, all.lines, 'a new job needs its own log from the start');
     assert.deepEqual(none.lines, []);
     const bogus = (await (await rcall('/api/run?since=999999')).json()) as any;
     assert.equal(bogus.from, 0, 'an unknown position starts over');
@@ -300,6 +327,16 @@ describe('run management', () => {
     assert.deepEqual([r.progress.total, r.progress.finished, r.progress.cases[0].outcome], [1, 1, 'passed']);
   });
 
+  it('keeps iteration progress when the log rolls over', async () => {
+    const body = { source: 'local', local: 'cases', caseId: 'verbose', dryRun: true };
+    assert.equal((await rcall('/api/run', { method: 'POST', body: JSON.stringify(body) })).status, 200);
+    const r = await pollStatus('passed');
+    assert.ok(r.from > 0);
+    assert.equal(r.progress.total, 2);
+    assert.equal(r.progress.finished, 2);
+    assert.deepEqual(r.progress.cases.map((c: { outcome: string }) => c.outcome), ['passed', 'failed']);
+  });
+
   it('refuses a second run while busy and can stop the first', async () => {
     const first = await rcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'devops', plan: '8', suite: '9', caseId: 'slow' }) });
     assert.equal(first.status, 200);
@@ -307,6 +344,8 @@ describe('run management', () => {
     const switched = await rcall('/api/active', { method: 'POST', body: JSON.stringify({}) });
     assert.equal(switched.status, 409, 'the profile cannot change while a run is in progress');
     assert.match(((await switched.json()) as any).error, /run is in progress/);
+    const stale = await rcall('/api/run/stop', { method: 'POST', body: JSON.stringify({ id: -1 }) });
+    assert.equal(stale.status, 409);
     const stopped = await rcall('/api/run/stop', { method: 'POST', body: '{}' });
     assert.equal(stopped.status, 200);
     const r = await pollStatus('stopped');
@@ -434,6 +473,16 @@ describe('test-case editor, run history and upload', () => {
     const output = saved.lines.join('\n');
     assert.match(output, /SAVE_INPUT .*history.*results\.json CONFIRMED true/);
     assert.match(output, /SAVE_PROFILE Alpha 2/);
+
+    await hcall('/api/profiles/Alpha%202', { method: 'DELETE' });
+    await hcall('/api/profiles', { method: 'POST', body: JSON.stringify({ name: 'Alpha', entries: [] }) });
+    const details = await hcall(`/api/history/${run.id}`);
+    assert.equal(details.status, 200, 'past results remain readable after profile deletion');
+    for (const action of ['upload', 'parameters']) {
+      const reply = await hcall(`/api/history/${run.id}/${action}`, { method: 'POST', body: '{}' });
+      assert.equal(reply.status, 400);
+      assert.match(await reply.text(), /no longer exists/);
+    }
   });
 });
 
@@ -826,6 +875,73 @@ describe('atomic job reservations and native tool approval', () => {
     const response = await call('/tools/runs', 'POST', { ...body, dryRun: true, allIterations: true });
     assert.equal(response.status, 400);
     await assert.rejects(readFile(join(dir, 'spawned.log')), { code: 'ENOENT' });
+  });
+
+  it('offers parameter saves and reruns with the original resolved Azure defaults', async () => {
+    const history = new RunHistory(async () => reportDir);
+    const source = { source: 'devops', plan: '101', suite: '202' } as const;
+    await history.update(savedId, { args: ['run', '--case', '11,12'], source, origin: 'cli', mode: 'live' });
+    await writeFile(join(reportDir, 'history', savedId, 'results.json'), JSON.stringify([
+      { testCaseId: '11', title: 'Pass', outcome: 'passed', suggestedParameters: [{ name: 'Item', value: 'D001' }] },
+      { testCaseId: '12', title: 'Fail', outcome: 'failed' },
+    ]));
+    await start();
+    const details = await (await call(`/api/history/${savedId}`)).json() as any;
+    assert.deepEqual(details.source, source);
+    assert.deepEqual(details.suggestions.map((s: { caseId: string }) => s.caseId), ['11']);
+    assert.deepEqual(details.rerun.cases, ['12']);
+    await writeFile(join(dir, 'release'), '');
+    const response = await call(`/api/history/${savedId}/rerun`, 'POST', { dryRun: true });
+    assert.equal(response.status, 200);
+    await wait((s) => s?.settled);
+    assert.match(await readFile(join(dir, 'spawned.log'), 'utf8'), /--plan 101 --suite 202 --case 12/);
+    await history.update(savedId, { mode: 'dry-run' });
+    const dry = await (await call(`/api/history/${savedId}`)).json() as any;
+    assert.deepEqual(dry.suggestions, []);
+  });
+
+  it('checks both ownerless write destinations before spawning a command', async () => {
+    const history = new RunHistory(async () => reportDir);
+    await history.update(savedId, { profile: null, profileId: null });
+    const profiles = new ProfileStore(home);
+    const profileId = await profiles.idOf('Alpha');
+    await start();
+    await profiles.setActive('Beta');
+    for (const action of ['upload', 'parameters']) {
+      for (const body of [{ profileId }, { profileId: null }, {}]) {
+        const response = await call(`/api/history/${savedId}/${action}`, 'POST', body);
+        assert.equal(response.status, 409);
+        assert.match(await response.text(), /environment changed/);
+      }
+    }
+    await assert.rejects(readFile(join(dir, 'spawned.log')), { code: 'ENOENT' });
+    await writeFile(join(dir, 'release'), '');
+    for (const action of ['upload', 'parameters']) {
+      const response = await call(`/api/history/${savedId}/${action}`, 'POST', { profileId: await profiles.idOf('Beta') });
+      assert.equal(response.status, 200);
+      assert.equal((await wait((s) => s?.settled)).profile, 'Beta');
+    }
+  });
+
+  it('uses the saved row selection for the results page, native approval and rerun command', async () => {
+    const file = join(reportDir, 'history', savedId, 'results.json');
+    const rows = [1, 2].map((row) => ({
+      testCaseId: 'TC-2', title: 'Two', outcome: row === 1 ? 'passed' : 'failed', iteration: { row, count: 2 },
+    }));
+    await writeFile(file, JSON.stringify(rows));
+    let shown: ToolActionApproval | undefined;
+    await start(async (action) => { shown = action; return true; });
+    const details = await (await call(`/api/history/${savedId}`)).json() as any;
+    assert.deepEqual(details.rerun, { cases: ['TC-2'], caseRows: ['TC-2:2'] });
+    assert.deepEqual(details.source, { source: 'local', local: 'cases' });
+    const response = await call(`/tools/history/${savedId}/rerun`, 'POST', { caseRows: ['TC-2:1'] });
+    assert.equal(response.status, 200);
+    assert.deepEqual(shown?.caseRows, ['TC-2:2']);
+    await writeFile(join(dir, 'release'), '');
+    await wait((s) => s?.settled);
+    const args = await readFile(join(dir, 'spawned.log'), 'utf8');
+    assert.match(args, /--case TC-2 .*--case-row TC-2:2/);
+    assert.doesNotMatch(args, /TC-2:1|--all-iterations/);
   });
 
   it('binds native approval to the actual profile, source and selected cases', async () => {

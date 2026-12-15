@@ -90,6 +90,7 @@ async function pollProfiles() {
   const info = await run(appView, `window.appInfo ? appInfo() : null`);
   if (!info || JSON.stringify(info) === JSON.stringify(profileInfo)) return;
   profileInfo = info;
+  if (info.tab) current = info.tab;
   pushState();
 }
 
@@ -143,6 +144,7 @@ async function approveToolAction(action) {
     ...(action.source?.type === 'local' ? [`Cases folder: ${action.source.folder}`] : []),
     ...(action.source?.type === 'devops' ? [`DevOps plan/suite: ${action.source.plan || 'default'} / ${action.source.suite || 'default'}`] : []),
     ...(action.cases?.length ? [`Cases: ${action.cases.join(', ')}`] : []),
+    ...(action.caseRows?.length ? [`Selected data rows (case:row): ${action.caseRows.join(', ')}`] : []),
     ...(action.runId ? [`Saved run: ${action.runId}`] : []),
     ...(action.plan ? [`Upload plan: ${action.plan}`] : []),
   ];
@@ -232,8 +234,8 @@ async function main() {
     approveToolAction,
   });
   await appView.webContents.loadURL(ui.openUrl);
-  await run(appView, `document.body.classList.add('embedded')`);
-  await go('chat');
+  // The page chooses Settings on first use and Chat when setup is complete.
+  appView.webContents.focus();
   void pollProfiles();
   appView.webContents.on('console-message', (...args) => {
     const message = typeof args[0] === 'object' && args[0] ? args[0].message : args[2];

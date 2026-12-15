@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { describe, it } from 'node:test';
 import type { AppConfig } from '../config/index.js';
 import type { TestCase } from '../testing/types.js';
-import { ensureTestProject, renderSpec, substituteLiterals, writeSpec } from './spec.js';
+import { dataRows, ensureTestProject, renderSpec, replayDataKeys, substituteLiterals, writeSpec } from './spec.js';
 
 const cfgAt = (testsDir: string): AppConfig & { testsDir: string } => ({
   testsDir,
@@ -25,6 +25,18 @@ const testCase = (): TestCase => ({
 });
 
 describe('standalone Playwright codegen', () => {
+  it('retains incomplete row positions and detects only data references used in executable code', () => {
+    assert.deepEqual(dataRows({ rows: [
+      { Vendor: 'lookup: active', Company: 'USMF' }, { Vendor: '' }, { Vendor: 'V003' },
+    ] }), [{ Company: 'USMF' }, {}, { Vendor: 'V003' }]);
+    assert.deepEqual(replayDataKeys([
+      '// data.Comment',
+      "await page.getByText('data.Label').fill(data.Item);",
+      'await page.fill("input", data["Delivery Address"]);',
+      'await page.getByText(`data.Literal ${data.Customer}`).click();',
+    ].join('\n')), ['Item', 'Delivery Address', 'Customer']);
+  });
+
   it('substitutes strings/templates without corrupting multiline aria snapshots and uses environment-relative URLs', () => {
     const aria = [
       "await page.goto('https://contoso.example/app/?mi=SalesTable');",
@@ -40,6 +52,8 @@ describe('standalone Playwright codegen', () => {
     assert.match(text, /page\.goto\('\.\/\?mi=SalesTable'\)/);
     assert.match(text, /await waitForD365\(page\);/);
     assert.ok(text.includes('  - listitem: "Order for ${data.Customer}"'));
+    assert.ok(text.includes('const required: string[] = ["Customer"]'));
+    assert.ok(text.indexOf('test.skip(required.some') > 0 && text.indexOf('test.skip(required.some') < text.indexOf('await test.step('));
     assert.match(text, /annotation: \[\.\.\./);
     assert.match(text, /testIdAttribute|data-dyn-controlname|loadData/);
     assert.equal(substituteLiterals("page.getByText('prefix US-001 suffix')", [{ value: 'US-001', expr: 'data.Customer' }]), 'page.getByText(`prefix ${data.Customer} suffix`)');
