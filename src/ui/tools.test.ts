@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { TestResult } from '../testing/types.js';
-import { compareResults, MAX_WAIT_SECONDS, nextStep, rerunSelection, runProgress, summarizeResults } from './tools.js';
+import { compareResults, MAX_WAIT_SECONDS, nextStep, rerunSelection, runProgress, savedRunSource, summarizeResults } from './tools.js';
 import { runCases } from '../core/runner.js';
+
+describe('saved run sources', () => {
+  it('supports legacy CLI flags without guessing the old defaults for reruns', () => {
+    const source = { source: 'devops', plan: '42', suite: '5' } as const;
+    assert.deepEqual(savedRunSource({ source, args: ['run', '--case', '7'] }), { resolved: source, devops: true });
+    assert.deepEqual(savedRunSource({ args: ['run', '--plan=42', '--suite=5'] }), { resolved: source, devops: true });
+    assert.deepEqual(savedRunSource({ args: ['run', '--case', '7'] }), { resolved: undefined, devops: true });
+    assert.deepEqual(savedRunSource({ args: ['run', '--local=cases', '--plan', '42'] }), {
+      resolved: { source: 'local', local: 'cases' }, devops: false,
+    });
+    assert.equal(savedRunSource({ args: [] }).devops, false);
+  });
+});
 
 describe('runProgress', () => {
   it('counts actual runner iterations rather than cases when estimating time left', async () => {

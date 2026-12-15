@@ -13,7 +13,7 @@ export class TestCaseFileError extends Error {
   }
 }
 
-const FILE = /^[\w.-]{1,80}\.json$/i;
+const FILE = /^(?!\.)[\w.-]{1,80}\.json$/i;
 const MAX_STEPS = 200;
 const MAX_TEXT = 4000;
 
@@ -39,8 +39,14 @@ export function resolveCaseDir(root: string, dir: string): string {
 }
 
 function checkFile(file: string): string {
-  if (!FILE.test(file) || file.startsWith('.')) throw new TestCaseFileError('File names use letters, digits, dots, dashes and underscores and end in .json.');
+  if (!FILE.test(file)) throw new TestCaseFileError('File names use letters, digits, dots, dashes and underscores and end in .json.');
   return file;
+}
+
+/** The picker and the runner must check duplicate IDs in the same set of files. */
+export async function caseFileNames(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  return entries.filter((e) => e.isFile() && FILE.test(e.name)).map((e) => e.name).sort();
 }
 
 /** A file name derived from the case id or title, e.g. "TC-VENDOR-001" -> "tc-vendor-001.json". */
@@ -78,7 +84,7 @@ export function validateDraft(raw: unknown): TestCaseDraft {
     const expected = text(step.expected, `Step ${i + 1} expected result`);
     return { index: i + 1, action, ...(expected ? { expected } : {}) };
   });
-  const tags = Array.isArray(r.tags) ? r.tags.filter((t): t is string => typeof t === 'string' && !!t.trim()).map((t) => t.trim()).slice(0, 20) : [];
+  const tags = Array.isArray(r.tags) ? r.tags.filter((t): t is string => typeof t === 'string' && !!t.trim()).map((t) => t.trim()) : [];
   const priority = r.priority === undefined || r.priority === '' || r.priority === null ? undefined : Number(r.priority);
   if (priority !== undefined && (!Number.isInteger(priority) || priority < 1 || priority > 4)) throw new TestCaseFileError('Priority is 1-4.');
   const draft: TestCaseDraft = { id, title, steps, tags };
@@ -182,13 +188,13 @@ export class TestCaseFiles {
     resolveCaseDir(this.root, dir);
     let names: string[];
     try {
-      names = (await readdir(await this.directory(dir), { withFileTypes: true })).filter((e) => e.isFile() && !e.name.startsWith('.') && FILE.test(e.name)).map((e) => e.name);
+      names = await caseFileNames(await this.directory(dir));
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw e;
     }
     const out: TestCaseFileSummary[] = [];
-    for (const file of names.sort()) {
+    for (const file of names) {
       const contents = await this.readFile(dir, file);
       try {
         const p = parseCaseFile(file, contents);

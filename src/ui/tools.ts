@@ -1,6 +1,8 @@
 import { FAILURE_CATEGORY_HINTS, type FailureCategory } from '../testing/triage.js';
 import type { TestResult } from '../testing/types.js';
-import { totals } from './history.js';
+import type { RunSource } from '../core/runner.js';
+import { argvValue } from '../utils/argv.js';
+import { totals, type RunMeta } from './history.js';
 
 /**
  * Optional OpenAPI integration endpoint: list profiles, read test cases, browse Azure DevOps test plans,
@@ -322,15 +324,18 @@ export function rerunSelection(results: TestResult[]) {
   return { cases, caseRows };
 }
 
-/** The source a recorded run read its cases from, as start_run takes it, from the run's command-line arguments. */
-export function runSource(args: readonly string[]): { source: 'local'; local: string } | { source: 'devops'; plan?: string; suite?: string } | undefined {
-  const value = (flag: string): string | undefined => {
-    const i = args.indexOf(flag);
-    return i >= 0 && typeof args[i + 1] === 'string' && !args[i + 1].startsWith('--') ? args[i + 1] : undefined;
-  };
-  const local = value('--local');
+/** Recover flags from older reports, including Commander's --flag=value syntax. */
+export function runSource(args: readonly string[]): RunSource | undefined {
+  const local = argvValue(args, '--local');
   if (local) return { source: 'local', local };
-  const plan = value('--plan');
-  const suite = value('--suite');
-  return plan || suite ? { source: 'devops', ...(plan ? { plan } : {}), ...(suite ? { suite } : {}) } : undefined;
+  const plan = argvValue(args, '--plan');
+  const suite = argvValue(args, '--suite');
+  return plan && suite ? { source: 'devops', plan, suite } : undefined;
+}
+
+/** A legacy run without --local used Azure, but its old profile defaults cannot be reconstructed for a rerun. */
+export function savedRunSource({ source, args = [] }: Pick<RunMeta, 'source' | 'args'>) {
+  const resolved = source ?? runSource(args);
+  const devops = resolved ? resolved.source === 'devops' : args.includes('run') && !args.some((a) => a === '--local' || a.startsWith('--local='));
+  return { resolved, devops };
 }

@@ -16,7 +16,7 @@ import { discoverTestCases } from '../core/runner.js';
 import { parameterSuggestions } from '../core/suggestions.js';
 import { resolveCaseDir, TestCaseFileError, TestCaseFiles } from '../testing/store.js';
 import { HistoryIndex, REPORT_FILES, RunHistory, type ReportFile } from './history.js';
-import { compareResults, MAX_WAIT_SECONDS, nextStep, openApiSpec, rerunSelection, RunProgressTracker, runSource, summarizeResults, TOOLS_PREFIX } from './tools.js';
+import { compareResults, MAX_WAIT_SECONDS, nextStep, openApiSpec, rerunSelection, RunProgressTracker, savedRunSource, summarizeResults, TOOLS_PREFIX } from './tools.js';
 import { AzureDevOpsClient } from '../devops/client.js';
 import { environmentForChild } from '../config/load-env.js';
 import { parseConfig, type AppConfig } from '../config/index.js';
@@ -482,8 +482,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     return reservedJob('run', (state) => launchRun(state, request));
   }
 
-  /** Both write operations use the saved report and its original owner, regardless of the current profile. */
-  function withSavedResults(id: string, start: (state: RunState, input: string) => Promise<StartResult>): Promise<StartResult> {
+  /** Only ownerless runs use the active profile. Verify the destination while holding the job slot. */
+  function withSavedResults(id: string, expectedId: unknown, start: (state: RunState, input: string) => Promise<StartResult>): Promise<StartResult> {
     return reservedJob('upload', async (state) => {
       const input = await history.file(id, 'results.json');
       const meta = await history.meta(id);
@@ -491,15 +491,19 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       if (meta.profileId || meta.profile) {
         state.profile = meta.profileId ? await store.nameForId(meta.profileId) : await store.resolve(meta.profile!);
         if (!state.profile) return { error: `The environment for this run (${meta.profile ?? meta.profileId}) no longer exists. Its Azure DevOps settings are unavailable.` };
+        if (expectedId != null && expectedId !== await store.idOf(state.profile)) {
+          throw new ProfileError('The destination environment changed. Refresh the page and check the saved run.', 409);
+        }
       } else {
-        state.profile = await store.getActive();
+        state.profile = await currentProfile(expectedId);
       }
       return start(state, input);
     });
   }
 
   function startUpload(id: string, body: Record<string, unknown>, fromTools = false): Promise<StartResult> {
-    return withSavedResults(id, async (state, input) => {
+    // Native approval below shows the actual destination. In Results, null means no profile was active.
+    return withSavedResults(id, fromTools ? undefined : body.profileId ?? null, async (state, input) => {
       let plan = typeof body.plan === 'string' ? body.plan.trim() : '';
       if (plan && !/^\d+$/.test(plan)) return { error: 'Invalid plan id' };
       if (fromTools) {
@@ -527,17 +531,16 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   }
 
   /** Only the Results page can request this, after showing the values and obtaining confirmation. */
-  function startSaveParameters(id: string): Promise<StartResult> {
-    return withSavedResults(id, (state, input) => startCli(state, ['save-parameters', '--input', input, '--yes'], state.profile));
+  function startSaveParameters(id: string, body: Record<string, unknown>): Promise<StartResult> {
+    return withSavedResults(id, body.profileId ?? null, (state, input) => startCli(state, ['save-parameters', '--input', input, '--yes'], state.profile));
   }
 
   async function startCli(
     state: RunState,
     args: string[],
-    profile?: string,
+    active: string | undefined,
     onDone?: (state: RunState) => Promise<void>,
   ): Promise<StartResult> {
-    const active = profile ?? (await store.getActive());
     if (active) await store.idOf(active); // older profiles get their id (and report folder) before the run reads the file
     const secrets = active ? await profileSecrets(store, active, childEnv()) : (await ai.read(true)).filter((e) => isSecretKey(e.key)).map((e) => e.value);
     if (state.stopRequested) return { error: 'The job was stopped before it started.' };
@@ -736,7 +739,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       if (!raw) return { error: 'That run has no results to repeat.' };
       const { cases, caseRows } = rerunSelection(JSON.parse(raw) as TestResult[]);
       if (!cases.length) return { error: 'There are no failed, blocked or interrupted cases to rerun.' };
-      const source = runSource(meta.args ?? []);
+      const { resolved: source } = savedRunSource(meta);
       if (!source) return { error: 'The source of that run is not known. Load its cases in Tests and run them from there.' };
       const request = parseRun({ ...source, cases, dryRun: body.dryRun, profileId: body.profileId }, fromTools);
       if ('error' in request) return request;
@@ -758,8 +761,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   /** A page can stay open while Chat or another window changes the active environment. */
   async function currentProfile(expectedId?: unknown): Promise<string | undefined> {
     const active = await store.getActive();
-    if (expectedId !== undefined && (!active || await store.idOf(active) !== expectedId)) {
-      throw new ProfileError('The active environment changed. Refresh the page and check the selection before running.', 409);
+    if (expectedId !== undefined && (active ? await store.idOf(active) : null) !== expectedId) {
+      throw new ProfileError('The active environment changed. Refresh the page and check the selection before continuing.', 409);
     }
     return active;
   }
@@ -1130,7 +1133,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       const hm = /^\/api\/history\/([\w-]+)(\/upload|\/parameters)?$/.exec(url.pathname);
       if (hm) {
         if (hm[2] && method === 'POST') {
-          const result = hm[2] === '/parameters' ? await startSaveParameters(hm[1]) : await startUpload(hm[1], await readJson(req));
+          const body = await readJson(req);
+          const result = hm[2] === '/parameters' ? await startSaveParameters(hm[1], body) : await startUpload(hm[1], body);
           return send(res, result.busy ? 409 : result.status ?? (result.error ? (result.error === 'That run has no results to upload.' ? 404 : 400) : 200), result);
         }
         const meta = await history.meta(hm[1]);
@@ -1138,11 +1142,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         if (!hm[2] && method === 'GET') {
           const raw = await reportFile('results.json', meta.id);
           const rows: TestResult[] = raw ? JSON.parse(raw) : [];
-          const source = runSource(meta.args);
+          const { resolved: source, devops } = savedRunSource(meta);
           return send(res, 200, {
             rows, source,
             rerun: source ? rerunSelection(rows) : undefined,
-            suggestions: source?.source === 'devops' && meta.mode !== 'dry-run' ? parameterSuggestions(rows) : [],
+            suggestions: devops && meta.mode !== 'dry-run' ? parameterSuggestions(rows) : [],
           });
         }
         if (!hm[2] && method === 'DELETE') return send(res, 200, { deleted: await history.delete(hm[1]) });

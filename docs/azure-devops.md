@@ -50,7 +50,11 @@ In app-owned Chat, `list_devops_plans` lists the project's test plans with their
 
 **Results** compares outcomes by case ID and data row. Rerunning failures uses the original source and the currently active environment. Check the destination in the confirmation dialog. To retry an individual row from the CLI, use `d365fo-agent run --plan 1234 --suite 5678 --case 42 --case-row 42:2`. Rows start at 1.
 
-Uploads and parameter saves use the environment that owns the saved run. Renaming that environment preserves the link. Deleting it makes these actions unavailable for runs linked by profile ID, even if a new environment has the same name.
+Run history records the plan and suite used, including defaults from the profile. Changing those defaults later leaves the saved selection intact. Older CLI runs that omitted the IDs can still show parameter suggestions. To rerun one of those cases, select its plan and suite in **Tests**.
+
+Uploads and parameter saves use the environment that owns the saved run. Renaming that environment preserves the link. Deleting it makes these actions unavailable for runs linked by profile ID, even if a new environment has the same name. For runs without an owner, **Results** asks you to confirm the current destination. If the active environment changes before submission, reopen the run and confirm again.
+
+Both CLI commands read the owner from `meta.json` beside the `--input` file. An explicit `--profile` selects a different destination. Check the project before overriding the saved owner.
 
 `d365fo-agent run --upload` (after the run) or `d365fo-agent upload --input results.json` will:
 
