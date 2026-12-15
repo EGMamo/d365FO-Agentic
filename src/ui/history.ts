@@ -1,5 +1,6 @@
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { RunSource } from '../core/runner.js';
 import type { TestResult } from '../testing/types.js';
 
 /**
@@ -16,6 +17,8 @@ export interface RunMeta {
   id: string;
   status: string;
   args: string[];
+  /** Absent on older runs and jobs that failed before discovery. */
+  source?: RunSource;
   /** The profile the run belongs to (display name when it ran) and its permanent id. Uploads use this profile. */
   profile?: string | null;
   profileId?: string | null;

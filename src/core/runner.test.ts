@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { executeTestRun, runCases, selectCases, unknownCaseIds } from './runner.js';
+import { executeTestRun, resolveRunSource, runCases, selectCases, unknownCaseIds } from './runner.js';
 import { parseConfig } from '../config/index.js';
 import type { TestCase, TestResult } from '../testing/types.js';
 
@@ -45,6 +48,30 @@ describe('selectCases', () => {
 });
 
 describe('runCases', () => {
+  it('resolves each Azure default independently and keeps local runs local', () => {
+    const cfg = parseConfig({ AZDO_TEST_PLAN_ID: '100', AZDO_TEST_SUITE_ID: '200' });
+    assert.deepEqual(resolveRunSource(cfg, {}), { source: 'devops', plan: '100', suite: '200' });
+    assert.deepEqual(resolveRunSource(cfg, { suite: '300' }), { source: 'devops', plan: '100', suite: '300' });
+    assert.deepEqual(resolveRunSource(cfg, { local: '.' }), { source: 'local', local: process.cwd() });
+  });
+
+  it('refuses incomplete directory or explicit selections before provider setup or report writes', async (t) => {
+    const local = await mkdtemp(join(tmpdir(), 'case-selection-'));
+    t.after(() => rm(local, { recursive: true, force: true }));
+    const cfg = parseConfig({ D365_BASE_URL: 'https://demo.sandbox.operations.dynamics.com', REPORT_DIR: join(local, 'reports') });
+    const file = (id: string) => JSON.stringify({ id, title: id, steps: [{ action: 'Read' }] });
+    await writeFile(join(local, 'one.json'), file('A'));
+    await writeFile(join(local, 'two.json'), '{"id":"B",');
+    await assert.rejects(executeTestRun(cfg, { local, caseId: 'A,B' }), /Unavailable case IDs: B/);
+    await assert.rejects(executeTestRun(cfg, { local }), /two.json.*valid JSON/);
+    await writeFile(join(local, 'two.json'), file('B'));
+    await writeFile(join(local, 'copy.json'), file('B'));
+    await assert.rejects(executeTestRun(cfg, { local, caseId: 'A,B' }), /Unavailable case IDs: B/);
+    await assert.rejects(executeTestRun(cfg, { local }), /duplicate case ID B/);
+    await assert.rejects(executeTestRun(cfg, { local, caseId: 'A' }), /API key or token/);
+    assert.ok(!(await readdir(local)).includes('reports'));
+  });
+
   it('checks row availability before requiring a model or preparing a browser', async () => {
     const cfg = parseConfig({ D365_BASE_URL: 'https://demo.sandbox.operations.dynamics.com' });
     await assert.rejects(executeTestRun(cfg, {

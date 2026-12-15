@@ -89,12 +89,13 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       ));
       return;
     }
-    const owner = meta?.profileId ? state.profiles.find((p) => p.id === meta.profileId)?.name : meta?.profile;
-    const missingOwner = meta?.profileId && !owner;
+    const owner = state.profiles.find((p) => meta?.profileId ? p.id === meta.profileId : p.name === meta?.profile);
+    const missingOwner = (meta?.profileId || meta?.profile) && !owner;
     const ownerNotice = missingOwner
       ? el('div', { class: 'callout info' }, 'The original environment was deleted. You can still review the reports. Uploads and parameter saves are unavailable.')
       : null;
-    const destination = owner || state.active || 'the current settings';
+    // Capture the ID with the label shown in the dialog, even for a CLI run without an owner.
+    const destination = owner ?? { name: state.active || 'the current settings', id: state.activeId ?? null };
     const head = el('div', {},
       el('h2', { style: 'margin:0' }, meta ? new Date(meta.startedAt).toLocaleString() : 'Latest results'),
       meta ? el('div', { class: 'muted' }, [
@@ -262,16 +263,16 @@ export function createResultsPage({ state, run, showTab, startJob }) {
   }
   async function uploadRun(meta, destination, originalPlan = '') {
     const warning = meta.mode === 'dry-run' ? 'These diagnostic results do not verify the workflow.\n\n' : '';
-    const plan = await promptText(`${warning}Upload to Azure DevOps using ${destination}?\n\nTest plan ID`, originalPlan, 'Upload');
+    const plan = await promptText(`${warning}Upload to Azure DevOps using ${destination.name}?\n\nTest plan ID`, originalPlan, 'Upload');
     if (!plan) return;
     if (!/^\d+$/.test(plan)) throw new Error('Enter a numeric test plan ID.');
-    await startJob('/api/history/' + meta.id + '/upload', { plan });
+    await startJob('/api/history/' + meta.id + '/upload', { plan, profileId: destination.id });
   }
   const suggestionText = (s) => `Case ${s.caseId}: ` + s.values.map((p) => `@${p.name} = ${p.value}`).join(', ');
   async function saveParameters(meta, destination, suggested) {
     const list = suggested.map(suggestionText).join('\n');
-    if (!(await confirmAction(`Save these values to Azure DevOps (${destination})? Only empty fields in the first row are filled.\n\n${list}`, 'Save parameters'))) return;
-    await startJob('/api/history/' + meta.id + '/parameters', {});
+    if (!(await confirmAction(`Save these values to Azure DevOps (${destination.name})? Only empty fields in the first row are filled.\n\n${list}`, 'Save parameters'))) return;
+    await startJob('/api/history/' + meta.id + '/parameters', { profileId: destination.id });
   }
   async function deleteRun(meta) {
     if (!(await confirmAction('Delete this run and its reports?', 'Delete run'))) return;

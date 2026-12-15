@@ -877,6 +877,52 @@ describe('atomic job reservations and native tool approval', () => {
     await assert.rejects(readFile(join(dir, 'spawned.log')), { code: 'ENOENT' });
   });
 
+  it('offers parameter saves and reruns with the original resolved Azure defaults', async () => {
+    const history = new RunHistory(async () => reportDir);
+    const source = { source: 'devops', plan: '101', suite: '202' } as const;
+    await history.update(savedId, { args: ['run', '--case', '11,12'], source, origin: 'cli', mode: 'live' });
+    await writeFile(join(reportDir, 'history', savedId, 'results.json'), JSON.stringify([
+      { testCaseId: '11', title: 'Pass', outcome: 'passed', suggestedParameters: [{ name: 'Item', value: 'D001' }] },
+      { testCaseId: '12', title: 'Fail', outcome: 'failed' },
+    ]));
+    await start();
+    const details = await (await call(`/api/history/${savedId}`)).json() as any;
+    assert.deepEqual(details.source, source);
+    assert.deepEqual(details.suggestions.map((s: { caseId: string }) => s.caseId), ['11']);
+    assert.deepEqual(details.rerun.cases, ['12']);
+    await writeFile(join(dir, 'release'), '');
+    const response = await call(`/api/history/${savedId}/rerun`, 'POST', { dryRun: true });
+    assert.equal(response.status, 200);
+    await wait((s) => s?.settled);
+    assert.match(await readFile(join(dir, 'spawned.log'), 'utf8'), /--plan 101 --suite 202 --case 12/);
+    await history.update(savedId, { mode: 'dry-run' });
+    const dry = await (await call(`/api/history/${savedId}`)).json() as any;
+    assert.deepEqual(dry.suggestions, []);
+  });
+
+  it('checks both ownerless write destinations before spawning a command', async () => {
+    const history = new RunHistory(async () => reportDir);
+    await history.update(savedId, { profile: null, profileId: null });
+    const profiles = new ProfileStore(home);
+    const profileId = await profiles.idOf('Alpha');
+    await start();
+    await profiles.setActive('Beta');
+    for (const action of ['upload', 'parameters']) {
+      for (const body of [{ profileId }, { profileId: null }, {}]) {
+        const response = await call(`/api/history/${savedId}/${action}`, 'POST', body);
+        assert.equal(response.status, 409);
+        assert.match(await response.text(), /environment changed/);
+      }
+    }
+    await assert.rejects(readFile(join(dir, 'spawned.log')), { code: 'ENOENT' });
+    await writeFile(join(dir, 'release'), '');
+    for (const action of ['upload', 'parameters']) {
+      const response = await call(`/api/history/${savedId}/${action}`, 'POST', { profileId: await profiles.idOf('Beta') });
+      assert.equal(response.status, 200);
+      assert.equal((await wait((s) => s?.settled)).profile, 'Beta');
+    }
+  });
+
   it('uses the saved row selection for the results page, native approval and rerun command', async () => {
     const file = join(reportDir, 'history', savedId, 'results.json');
     const rows = [1, 2].map((row) => ({

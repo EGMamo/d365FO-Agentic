@@ -22,6 +22,7 @@ import { allowedHosts, assertSafeEnvironment, describeEnvironment } from '../d36
 import { environmentForChild, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
 import { RunHistory } from '../ui/history.js';
 import { agentHome } from '../profiles/paths.js';
+import { ProfileError } from '../profiles/store.js';
 import { DEFAULT_PORT, findRunningUi, loadOrCreateToken, startUiServer } from '../ui/server.js';
 import { openBrowser } from '../ui/open.js';
 import { configureNetwork, redactProxy } from '../net/network.js';
@@ -360,6 +361,7 @@ program
         {
           status: execution.interrupted ? 'stopped' : exit === 0 ? 'passed' : 'failed',
           args: process.argv.slice(2),
+          source: execution.source,
           profile: profileSelection.name ?? null,
           profileId: cfg.PROFILE_ID ?? null,
           model: modelSelection.name ?? null,
@@ -430,13 +432,22 @@ program
     console.log(`Reports:\n  ${paths.html}\n  ${paths.json}\n  ${paths.junit}`);
   });
 
+/** A missing owner is never permission to write to the active project or a fallback .env. */
+function savedResultConfig() {
+  if (profileSelection.error) throw new ProfileError(profileSelection.error);
+  if (profileSelection.missing !== undefined) {
+    throw new ProfileError(`The environment for this run (${profileSelection.missing}) is unavailable. Check the saved run or select a destination with --profile.`);
+  }
+  return loadConfig();
+}
+
 program
   .command('upload')
   .description('Upload a saved results.json to Azure DevOps as a test run')
   .requiredOption('--input <file>', 'Path to results.json')
   .option('--plan <id>', 'Azure DevOps test plan id')
   .action(async (opts: { input: string; plan?: string }) => {
-    const cfg = loadConfig();
+    const cfg = savedResultConfig();
     const client = new AzureDevOpsClient(cfg);
     const raw = await import('node:fs').then((m) => m.promises.readFile(resolve(opts.input), 'utf8'));
     const results = JSON.parse(raw) as TestResult[];
@@ -476,7 +487,7 @@ program
   .option('--case <ids>', 'Only these test-case ids (comma-separated)')
   .option('--yes', 'Save without asking')
   .action(async (opts: { input?: string; case?: string; yes?: boolean }) => {
-    const cfg = loadConfig();
+    const cfg = savedResultConfig();
     const file = opts.input ?? join(resolve(cfg.REPORT_DIR), 'results.json');
     // Plain messages, no stack trace: the settings app shows this output as it is.
     let results: TestResult[];
@@ -550,6 +561,6 @@ program
   });
 
 program.parseAsync(process.argv).catch((e) => {
-  console.error(e instanceof CaseSelectionError ? e.message : e);
+  console.error(e instanceof CaseSelectionError || e instanceof ProfileError ? e.message : e);
   process.exit(1);
 });

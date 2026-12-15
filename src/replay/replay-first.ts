@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { StepResult, TestCase } from '../testing/types.js';
-import { dataFileFor, specFileName, type ReplayProjectConfig } from './spec.js';
+import { iterationCount } from '../core/iterations.js';
+import { dataFileFor, needsLookup, replayDataKeys, specFileName, type ReplayProjectConfig } from './spec.js';
 
 /**
  * Replay first, agent on a miss: a case with a passing recorded spec is run from that spec inside the agent's own
@@ -61,6 +62,8 @@ export function parseRecordedSpec(source: string): { setup: string[]; steps: Map
 export function replayFirstSkipReason(tc: TestCase): string | undefined {
   // A value made by an earlier case of this run would replay as the literal the recording saw, which is a different record.
   if (tc.priorValues?.length) return 'it uses values recorded by earlier cases of this run';
+  // Older recordings could contain values copied from a different row. Let preflight handle gaps.
+  if (tc.parameters?.unresolved.length) return 'the selected row still has unresolved parameters';
   const text = [tc.preconditions ?? '', ...(tc.sourceSteps ?? tc.steps).map((s) => `${s.action}\n${s.expected ?? ''}`)].join('\n');
   if (/\bTC-[A-Z0-9]*\d[A-Z0-9-]*\b/i.test(text)) return 'its steps name another test case, whose values change every run';
   return undefined;
@@ -76,13 +79,23 @@ export function loadReplayPlan(cfg: ReplayProjectConfig & { testsDir: string }, 
   if (source.includes('test.fixme(`TC ')) return { skip: 'the recording did not pass (fixme)' };
   const parsed = parseRecordedSpec(source);
   if (!parsed) return { skip: 'the recording is not in the generated format' };
-  let saved: Record<string, string> = {};
+  const index = (tc.parameters?.row ?? 1) - 1;
+  let saved: Record<string, string>;
   try {
     const rows = JSON.parse(fs.readFileSync(dataFileFor(cfg, tc), 'utf8')) as Array<Record<string, string>>;
-    saved = rows[Math.max(0, (tc.parameters?.row ?? 1) - 1)] ?? rows[0] ?? {};
-  } catch { /* no data file: the recording reads no data */ }
-  // This run's parameter values win over the saved row; values the agent added to the saved row stay.
-  return { plan: { specFile, ...parsed, data: { ...saved, ...Object.fromEntries(Object.entries(row).filter(([, v]) => v)) } } };
+    if (!Array.isArray(rows) || rows.length !== iterationCount(tc) || !rows[index] ||
+        typeof rows[index] !== 'object' || Array.isArray(rows[index])) {
+      return { skip: 'the recording does not match the current parameter rows' };
+    }
+    saved = rows[index];
+  } catch {
+    return { skip: 'the recorded data file is missing or unreadable' };
+  }
+  const data = { ...saved, ...row };
+  if (replayDataKeys(source).some((key) => needsLookup(data[key]))) {
+    return { skip: 'the selected row is missing a recorded parameter' };
+  }
+  return { plan: { specFile, ...parsed, data } };
 }
 
 const hasCode = (lines: string[]): boolean => lines.some((l) => l.trim() && !l.trim().startsWith('//'));

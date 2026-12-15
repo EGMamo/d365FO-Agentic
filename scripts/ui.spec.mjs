@@ -252,6 +252,39 @@ test('shows a single empty state and readable IDs on a narrow screen', async ({ 
   expect(await app.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test('rejects an environment change while confirming writes for an ownerless CLI run', async ({ app, workspace }) => {
+  await setup(app, 'fixture-key');
+  const post = async (path, data) => {
+    const reply = await app.request.post(new URL(path, app.url()).href, { headers: { 'x-requested-with': 'd365fo-ui' }, data });
+    expect(reply.ok()).toBe(true);
+  };
+  const { activeId } = await (await app.request.get(new URL('/api/state', app.url()).href)).json();
+  await post('/api/profiles', { name: 'Beta', entries: [] });
+  const dir = join(workspace, 'reports');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'results.json'), JSON.stringify([
+    { testCaseId: '11', title: 'Purchase order', steps: [], outcome: 'passed', suggestedParameters: [{ name: 'Company', value: 'USMF' }] },
+  ]));
+  const meta = await new RunHistory(async () => dir).record({
+    profileId: null, profile: null, origin: 'cli', mode: 'live', args: ['run', '--case', '11'],
+    source: { source: 'devops', plan: '100', suite: '101' },
+    startedAt: new Date(Date.now() - 10000).toISOString(), status: 'passed',
+  }, 1);
+  await app.click('[data-tab=results]');
+  for (const [action, name] of [['upload', 'Upload to Azure DevOps'], ['parameters', 'Save to test case parameters…']]) {
+    await app.getByRole('button', { name }).click();
+    await expect(app.locator('#questionText')).toContainText('demo');
+    if (action === 'upload') await expect(app.locator('#questionInput')).toHaveValue('100');
+    await post('/api/active', { name: 'Beta' });
+    const submitted = app.waitForResponse(`**/api/history/${meta.id}/${action}`);
+    await app.click('#questionOk');
+    const reply = await submitted;
+    expect(reply.request().postDataJSON().profileId).toBe(activeId);
+    expect(reply.status()).toBe(409);
+    await post('/api/active', { name: 'demo' });
+  }
+});
+
 test('keeps the reports readable after deleting and reusing an environment name', async ({ app, workspace }) => {
   await setup(app, 'fixture-key');
   const state = await app.request.get(new URL('/api/state', app.url()).href);

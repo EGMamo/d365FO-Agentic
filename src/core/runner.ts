@@ -35,7 +35,10 @@ export interface RunExecutionOptions extends IterationOptions {
   upload?: boolean;
 }
 
+export type RunSource = { source: 'local'; local: string } | { source: 'devops'; plan: string; suite: string };
+
 export interface RunExecutionResult {
+  source: RunSource;
   cases: TestCase[];
   results: TestResult[];
   reportPaths: { html: string; json: string; junit: string };
@@ -46,17 +49,26 @@ export interface RunExecutionResult {
   interrupted?: boolean;
 }
 
-export async function discoverTestCases(cfg: AppConfig, opts: Pick<RunExecutionOptions, 'plan' | 'suite' | 'local'>): Promise<TestCase[]> {
-  if (opts.local) {
-    return loadLocalTestCases(resolve(opts.local));
-  }
-  const planId = opts.plan ?? cfg.AZDO_TEST_PLAN_ID;
-  const suiteId = opts.suite ?? cfg.AZDO_TEST_SUITE_ID;
-  if (!planId || !suiteId) {
+type SourceOptions = Pick<RunExecutionOptions, 'plan' | 'suite' | 'local'>;
+
+/** Resolve defaults once so history records the exact suite that was read. */
+export function resolveRunSource(cfg: AppConfig, opts: SourceOptions): RunSource {
+  if (opts.local) return { source: 'local', local: resolve(opts.local) };
+  const plan = opts.plan ?? cfg.AZDO_TEST_PLAN_ID;
+  const suite = opts.suite ?? cfg.AZDO_TEST_SUITE_ID;
+  if (!plan || !suite) {
     throw new Error('Either --local, or --plan+--suite (or AZDO_TEST_PLAN_ID+AZDO_TEST_SUITE_ID) must be provided');
   }
-  const client = new AzureDevOpsClient(cfg);
-  return client.listTestCases(planId, suiteId);
+  return { source: 'devops', plan, suite };
+}
+
+function loadCases(cfg: AppConfig, source: RunSource, onInvalid?: (reason: string) => void): Promise<TestCase[]> {
+  if (source.source === 'local') return loadLocalTestCases(source.local, onInvalid);
+  return new AzureDevOpsClient(cfg).listTestCases(source.plan, source.suite);
+}
+
+export async function discoverTestCases(cfg: AppConfig, opts: SourceOptions): Promise<TestCase[]> {
+  return loadCases(cfg, resolveRunSource(cfg, opts));
 }
 
 export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions): Promise<RunExecutionResult> {
@@ -65,14 +77,20 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
 
   assertSafeEnvironment(cfg);
 
-  const cases = await discoverTestCases(cfg, opts);
+  const source = resolveRunSource(cfg, opts);
+  // A directory run cannot prove coverage if any candidate is invalid. Explicit selections
+  // may still run valid cases in that directory, provided every requested ID is available.
+  const cases = await loadCases(cfg, source, opts.caseId === undefined ? (reason) => {
+    throw new CaseSelectionError(`Cannot run the folder because of ${reason} Fix the file or select valid cases with --case.`);
+  } : undefined);
+  const unknown = unknownCaseIds(cases, opts.caseId);
+  if (unknown.length) throw new CaseSelectionError(`Unavailable case IDs: ${unknown.join(', ')}. Check --case and the source. Nothing was run.`);
   const filtered = selectCases(cases, opts);
   // Validate requested rows before provider setup, browser downloads or report writes.
   const plan = iterationPlan(filtered, opts);
-  const unknown = unknownCaseIds(cases, opts.caseId);
-  if (unknown.length) console.warn(`warning: no test case with id ${unknown.join(', ')} was found; check --case.`);
   if (filtered.length === 0) {
     return {
+      source,
       cases: filtered,
       results: [],
       reportPaths: await writeReports(cfg.REPORT_DIR, []),
@@ -114,7 +132,7 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
     upload = await client.publishResults(planId, results);
   }
 
-  return { cases: filtered, ...execution, reportPaths, upload };
+  return { source, cases: filtered, ...execution, reportPaths, upload };
 }
 
 /**

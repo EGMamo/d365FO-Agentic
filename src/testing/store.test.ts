@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { TestCaseFileError, TestCaseFiles } from './store.js';
 import { loadLocalTestCases } from './loader.js';
+import { selectCases } from '../core/runner.js';
 
 describe('test-case file containment', () => {
   let dir: string;
@@ -50,6 +51,26 @@ describe('test-case file containment', () => {
     assert.equal(list.filter((item) => item.error?.includes('Duplicate ID')).length, 2);
     const cases = await loadLocalTestCases(root);
     assert.deepEqual(cases.map((c) => [c.id, c.steps[0].index]), [['ok', 3]]);
+  });
+
+  it('excludes hidden and invalid filenames before checking IDs in both the picker and runner', async () => {
+    for (const file of ['case.JSON', '.backup.json', 'old copy.json', 'a'.repeat(81) + '.json']) {
+      await writeFile(join(root, file), JSON.stringify({ ...draft, title: file }));
+    }
+    const shown = await files.list('.');
+    assert.deepEqual(shown.map((c) => [c.file, c.error]), [['case.JSON', undefined]]);
+    const cases = await loadLocalTestCases(root, assert.fail);
+    assert.deepEqual(cases.map((c) => c.title), ['case.JSON']);
+  });
+
+  it('preserves all tags through loading, editing and filtering', async () => {
+    const tags = [...Array.from({ length: 20 }, (_, i) => `tag-${i}`), 'Release'];
+    await writeFile(join(root, 'many.json'), JSON.stringify({ ...draft, tags }));
+    assert.deepEqual((await files.list('.'))[0].tags, tags);
+    await files.save('.', await files.read('.', 'many.json'), 'many.json');
+    const cases = await loadLocalTestCases(root);
+    assert.deepEqual(cases[0].tags, tags);
+    assert.deepEqual(selectCases(cases, { tags: ['release'] }).map((c) => c.id), ['SAFE']);
   });
 
   it('uses the filename consistently when a hand-written case has a blank ID', async () => {
