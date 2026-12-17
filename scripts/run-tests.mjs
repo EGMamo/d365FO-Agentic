@@ -15,8 +15,11 @@ function find(dir) {
   return out;
 }
 
-const filter = process.argv.slice(2);
-const files = find('dist').filter((f) => !filter.length || filter.some((s) => f.includes(s))).sort();
+const offline = process.argv.includes('--offline');
+const filter = process.argv.slice(2).filter(s => s !== '--offline');
+const listeners = new Set(['ui/server', 'ui/server-chat', 'ui/chat/controller', 'llm/anthropic', 'llm/openai']
+  .map(name => join('dist', name + '.test.js')));
+const files = find('dist').filter(f => !offline || !listeners.has(f)).filter((f) => !filter.length || filter.some((s) => f.includes(s))).sort();
 if (!files.length) {
   console.error('No compiled tests found under dist/. Run `npm run build` first.');
   process.exit(1);

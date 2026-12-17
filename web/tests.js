@@ -1,3 +1,4 @@
+import { syncCase } from './sync.js';
 import { $, api, busy, confirmAction, el, fail, plural, promptText, store, toast } from './ui.js';
 
 export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
@@ -7,6 +8,7 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
     source: store.get('source') === 'devops' ? 'devops' : 'local',
     cases: [],
     selected: new Set(),
+    points: new Map(),
     loaded: null,
     loading: null,
     editing: null,
@@ -28,6 +30,7 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
   function clearCases() {
     tests.loaded = tests.loading = null;
     tests.cases = [];
+    tests.points.clear();
     tests.selected.clear();
     $('caseSearch').value = '';
     renderCases();
@@ -178,6 +181,7 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
     const needsProfile = tests.source === 'devops' && !state.active;
     $('caseTools').hidden = $('runActions').hidden = !tests.cases.length;
     $('loadDevops').disabled = needsProfile;
+    $('newCase').disabled = tests.source === 'devops' && !tests.loaded;
     if (!tests.loaded) {
       updateRunButton();
       list.replaceChildren(
@@ -217,8 +221,7 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
           renderCases();
         },
       }),
-      el('span', { class: 'id' }, 'ID'),
-      el('span', {}, 'Title'),
+      el('span', {}, 'Test case'),
       el('span', {}, 'Steps'),
     );
     const rows = shown.map((c) =>
@@ -236,9 +239,9 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
             updateRunButton();
           },
         }),
-        el('span', { class: 'id', title: c.id }, c.id),
         el('div', { class: 'case-name' },
           el('button', { class: 'link title', title: c.title, onclick: () => openCase(c).catch(fail) }, c.title || '(untitled)'),
+          el('div', { class: 'help' }, el('span', { class: 'id' }, c.id), (c.module || c.area) && ' · ' + (c.module || c.area), c.legalEntity && ' · ' + c.legalEntity),
           c.error ? el('div', { class: 'bad' }, c.error) : null,
         ),
         el('span', { class: 'meta' }, c.error ? el('span', { class: 'chip bad', title: c.error }, 'Invalid file') : el('span', { class: 'muted' }, Array.isArray(c.steps) ? c.steps.length : c.steps)),
@@ -252,6 +255,37 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
     return tests.cases.filter((c) => !c.error && tests.selected.has(c.id));
   }
   const hasRows = (cases) => cases.some((c) => c.parameters?.rows > 1);
+  const choice = c => c.points?.length === 1 ? c.points[0].id : tests.points.get(c.id);
+  $('dryRun').onchange = $('allIterations').onchange = () => updateRunButton();
+  function review(selected) {
+    const company = state.profiles.find(p => p.name === state.active)?.company;
+    const mode = $('dryRun').checked ? 'Diagnostic · local only' : 'Live run';
+    const rows = hasRows(selected) ? ($('allIterations').checked ? ' · All rows' : ' · First row') : '';
+    const summary = el('div', { class: 'review-summary' },
+      el('strong', {}, [state.active || 'No environment', company].filter(Boolean).join(' · ')),
+      el('div', { class: 'help' }, mode + rows));
+    let nextSelect = 0;
+    const order = el('ol', { class: 'run-order' }, selected.map(c => {
+      const item = el('li', {}, c.title || c.id);
+      if (c.points?.length > 1) {
+        const select = el('select', { 'aria-label': 'Configuration for ' + c.id,
+          onchange: e => {
+            tests.points.set(c.id, Number(e.target.value));
+            updateRunButton();
+            $('runReview').querySelectorAll('select')[index].focus();
+          } },
+          el('option', { value: '' }, 'Choose configuration'),
+          c.points.map(p => el('option', { value: p.id }, (p.name || p.configurationId || 'Point') + ' · ' + p.id)));
+        const index = nextSelect++;
+        select.value = choice(c) || '';
+        item.append(select);
+      } else if (c.points?.length) item.append(el('div', { class: 'help' }, c.points[0].name || 'Point ' + choice(c)));
+      else if (tests.source === 'devops') item.append(el('div', { class: 'help' }, 'No test point · local results only'));
+      return item;
+    }));
+    $('runReview').replaceChildren(summary, selected.length ? order : el('p', { class: 'muted' }, 'Select cases to see the run order.'));
+  }
+
   function updateRunButton(shown = visibleCases().filter((c) => !c.error)) {
     const n = tests.selected.size;
     const running = run.current?.status === 'running';
@@ -271,7 +305,9 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
     $('runHint').textContent = hint;
     const button = $('runSelected');
     button.textContent = running ? 'Run in progress' : n ? `Run ${plural(n, 'case')}` : 'Run';
-    button.disabled = !n || running || !!hint || button.classList.contains('busy');
+    const selected = selectedCases();
+    review(selected);
+    button.disabled = selected.some(c => c.points?.length > 1 && !choice(c)) || !n || running || !!hint || button.classList.contains('busy');
   }
 
   $('runSelected').onclick = () =>
@@ -293,10 +329,12 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
       const source = local || `Azure DevOps plan ${plan}, suite ${suite}`;
       const hidden = ids.length - visibleCases().filter((c) => tests.selected.has(c.id)).length;
       const warning = hidden ? `\nIncludes ${plural(hidden, 'case')} hidden by the filter.` : '';
+      const casePoints = selected.filter(choice).map(c => c.id + ':' + choice(c));
+      const configurations = casePoints.length ? '\nTest points (case:point) ' + casePoints.slice(0, 6).join(', ') + (casePoints.length > 6 ? '…' : '') : '';
       const mode = diagnostic ? 'Run diagnostics (no clicks or typing) for' : 'Run';
-      if (!(await confirmAction(`${mode} ${scope} in ${state.active}?\n${source}${warning}\n\n${list}`, diagnostic ? 'Run diagnostics' : 'Run tests'))) return;
+      if (!(await confirmAction(`${mode} ${scope} in ${state.active}?\n${source}${configurations}${warning}\n\n${list}`, diagnostic ? 'Run diagnostics' : 'Run tests'))) return;
       if (tests.loaded !== loaded || state.activeId !== profileId) throw new Error('The selection changed. Review the cases and try again.');
-      await startJob('/api/run', { source: loaded.source, ...loaded.params, profileId, cases: ids, dryRun: diagnostic, allIterations });
+      await startJob('/api/run', { ...(casePoints.length ? { casePoints } : {}), source: loaded.source, ...loaded.params, profileId, cases: ids, dryRun: diagnostic, allIterations });
     }, updateRunButton);
 
   /* Drawer: view or edit one case */
@@ -322,34 +360,37 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
     const dir = loaded.params.local;
     const draft = remote ? c : await api('/api/testcases?' + new URLSearchParams({ dir, file: c.file }));
     if (loaded !== tests.loaded || !isVisible() || tests.editing) return;
-    tests.editing = { file: c.file, dir, draft, remote };
+    tests.editing = { file: c.file, dir, draft, remote, profileId: state.activeId, target: loaded.params };
     renderEditor();
   }
   $('newCase').onclick = () => {
+    const remote = tests.source === 'devops';
+    if (remote && tests.loaded?.key !== caseSource().key) return toast('Load the Azure suite first.', true);
     const dir = $('caseDir').value.trim();
-    if (!dir) {
+    if (!remote && !dir) {
       $('caseDir').focus();
       return renderCases('Enter a folder for the new case.');
     }
-    tests.editing = { dir, draft: { id: '', title: '', steps: [{ action: '', expected: '' }] }, isNew: true };
+    tests.editing = { dir, remote, profileId: state.activeId, target: tests.loaded?.params, draft: { id: '', title: '', steps: [{ action: '', expected: '' }] }, isNew: true };
     renderEditor();
   };
 
   function renderEditor(message = '') {
-    const { draft, remote } = tests.editing;
+    const { draft, remote: azure } = tests.editing;
+    const readOnly = Boolean(azure && !tests.editing.isNew && (!draft.rev || draft.parameters || draft.problems?.length || draft.sourceSteps?.some(s => s.sharedStepId)));
     const drawer = $('drawer');
     const markDirty = () => {
       tests.editorDirty = true;
       $('caseStatus').textContent = '';
       $('saveCase').disabled = false;
     };
-    const id = el('input', { id: 'caseId', value: draft.id || '', disabled: remote, placeholder: 'TC-001', 'aria-label': 'Case ID', style: 'width:100%' });
-    const title = el('input', { id: 'caseTitle', value: draft.title || '', disabled: remote, placeholder: 'What the case checks', 'aria-label': 'Case title', style: 'width:100%' });
+    const id = el('input', { id: 'caseId', value: draft.id || '', disabled: azure, placeholder: azure ? 'Assigned by Azure' : 'TC-001', 'aria-label': 'Case ID', style: 'width:100%' });
+    const title = el('input', { id: 'caseTitle', value: draft.title || '', disabled: readOnly, placeholder: 'What the case checks', 'aria-label': 'Case title', style: 'width:100%' });
     const stepBox = el('div', { id: 'steps' });
     function renumber() {
       [...stepBox.children].forEach((row, i) => {
         row.querySelector('.num').textContent = i + 1;
-        if (remote) return;
+        if (readOnly) return;
         row.querySelector('[data-up]').disabled = !row.previousElementSibling;
         row.querySelector('[data-down]').disabled = !row.nextElementSibling;
       });
@@ -372,10 +413,10 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
         el(
           'div',
           {},
-          el('textarea', { 'data-action': '', placeholder: 'Action', 'aria-label': 'Step action', value: s.action || '', disabled: remote }),
-          el('textarea', { 'data-expected': '', placeholder: 'Expected result (checked against the page)', 'aria-label': 'Expected result', value: s.expected || '', disabled: remote }),
+          el('textarea', { 'data-action': '', placeholder: 'Action', 'aria-label': 'Step action', value: s.action || '', disabled: readOnly }),
+          el('textarea', { 'data-expected': '', placeholder: 'Expected result (checked against the page)', 'aria-label': 'Expected result', value: s.expected || '', disabled: readOnly }),
         ),
-        remote
+        readOnly
           ? el('span')
           : el(
               'div',
@@ -389,10 +430,10 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
     }
     for (const s of draft.steps || []) stepBox.append(stepRow(s ?? {}));
     renumber();
-    const foot = remote
-      ? [el('span', { class: 'help grow' }, 'Azure DevOps cases are edited in Azure DevOps.'), el('button', { onclick: () => closeDrawer() }, 'Close')]
+    const foot = readOnly
+      ? [el('span', { class: 'help grow' }, 'Edit shared or parameterized cases in Azure DevOps.'), el('button', { onclick: () => closeDrawer() }, 'Close')]
       : [
-          el('button', { class: 'primary', id: 'saveCase', disabled: !tests.editing.isNew, onclick: () => editAction(saveCase) }, 'Save'),
+          el('button', { class: 'primary', id: 'saveCase', disabled: !tests.editing.isNew, onclick: () => editAction(azure ? () => synchronize('push', formDraft()) : saveCase) }, azure ? 'Review Azure changes' : 'Save'),
           el(
             'button',
             {
@@ -438,7 +479,12 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
               )
             : null,
         ];
-    const heading = remote ? 'Azure DevOps case' : tests.editing.isNew ? 'New test case' : 'Edit test case';
+    if (azure && !tests.editing.isNew && !readOnly) foot.push(el('button', { onclick: () => editAction(() => synchronize('pull')) }, 'Import linked copy'));
+    if (tests.editing.file && state.activeId) {
+      foot.push(el('button', { onclick: () => editAction(() => synchronize('push')) }, 'Publish to Azure'),
+        el('button', { onclick: () => editAction(() => synchronize('pull')) }, 'Refresh from Azure'));
+    }
+    const heading = azure ? 'Azure DevOps case' : tests.editing.isNew ? 'New test case' : 'Edit test case';
     drawer.replaceChildren(
       el('div', { class: 'drawer-head' },
         el('h2', { id: 'caseHeading', class: 'grow', style: 'margin:0' }, heading),
@@ -449,6 +495,7 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
         { class: 'drawer-body' },
         el('label', { for: 'caseId', class: 'help' }, 'ID'),
         id,
+        azure && draft.url && el('p', { class: 'help' }, draft.url),
         el('label', { for: 'caseTitle', class: 'help', style: 'display:block;margin-top:10px' }, 'Title'),
         title,
         draft.preconditions ? el('div', { class: 'callout info' }, el('strong', {}, 'Preconditions: '), draft.preconditions) : null,
@@ -461,7 +508,7 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
     drawer.oninput = markDirty;
     tests.editorDirty = false;
     if (!drawer.open) drawer.showModal();
-    (remote ? drawer.querySelector('button') : tests.editing.isNew ? id : title).focus();
+    (readOnly ? drawer.querySelector('button') : tests.editing.isNew && !azure ? id : title).focus();
   }
 
   async function editAction(action) {
@@ -479,21 +526,34 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
     }
   }
 
-  async function saveCase(copyId) {
-    const { dir, file, draft } = tests.editing;
-    const testCase = {
+  async function synchronize(direction, draft) {
+    if (!draft && tests.editorDirty) throw new Error('Save or discard your edits before syncing.');
+    const saved = await syncCase(tests.editing, state.activeId, direction, draft);
+    if (saved) {
+      await closeDrawer(true);
+      await loadCases();
+    }
+  }
+
+  function formDraft(copyId) {
+    const { draft } = tests.editing;
+    return {
       ...draft,
       id: copyId || $('caseId').value.trim(),
       title: $('caseTitle').value.trim(),
       steps: [...$('steps').children].map((row) => ({ action: row.querySelector('[data-action]').value, expected: row.querySelector('[data-expected]').value })),
     };
+  }
+  async function saveCase(copyId) {
+    const { dir, file, draft } = tests.editing;
+    const testCase = formDraft(copyId);
     if (!testCase.id) throw new Error('Give the case an ID.');
     const q = new URLSearchParams({ dir });
     if (file && !copyId) q.set('file', file);
     $('caseStatus').className = 'muted';
     $('caseStatus').textContent = 'Saving…';
     const saved = await api('/api/testcases?' + q, 'PUT', { testCase });
-    tests.editing = { dir, file: saved.file, draft: saved.testCase };
+    tests.editing = { dir, profileId: state.activeId, file: saved.file, draft: saved.testCase };
     const select = copyId || !file || tests.selected.has(draft.id);
     await loadCases(select ? saved.testCase.id : undefined);
     renderEditor(copyId ? 'Copy saved. You are editing the copy.' : 'Test case saved.');

@@ -14,7 +14,13 @@ export interface TestStep {
   sharedStepId?: number;
 }
 
+export interface AzurePoint { id: number; configurationId?: string; name?: string }
+export type ExecutionMode = 'live' | 'diagnostic' | 'replay';
+export type ExecutionState = 'completed' | 'interrupted' | 'error';
+
 export interface TestCase {
+  points?: AzurePoint[];
+  configurationId?: string;
   id: string; // stable id (DevOps workItemId or file name)
   source: 'devops' | 'local';
   title: string;
@@ -81,6 +87,15 @@ export interface CaseUsage {
 }
 
 export interface TestResult {
+  runId?: string;
+  profileId?: string;
+  company?: string;
+  executionMode?: ExecutionMode;
+  executionState?: ExecutionState;
+  caseFingerprint?: string;
+  configurationId?: string;
+  verification?: { required: number[]; verified: number[] };
+  metrics?: { browserMs: number; lookupMs: number; snapshots: number; actions: number; repeated?: number; held?: number };
   testCaseId: string;
   title: string;
   /** Work-item revision and suite test point, copied from the case so a planned result can be published. */

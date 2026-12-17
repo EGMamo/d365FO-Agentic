@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { Command, InvalidArgumentError } from 'commander';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { describeSuggestions, parameterSuggestions } from '../core/suggestions.js';
@@ -20,7 +20,7 @@ import { ANTHROPIC_DEFAULT_BASE_URL, checkAnthropicEndpoint, normalizeAnthropicB
 import { normalizeOpenAiBaseUrl } from '../llm/openai.js';
 import { allowedHosts, assertSafeEnvironment, describeEnvironment } from '../d365fo/environment.js';
 import { environmentForChild, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
-import { RunHistory } from '../ui/history.js';
+import { readSavedResults } from '../reporting/saved.js';
 import { agentHome } from '../profiles/paths.js';
 import { ProfileError } from '../profiles/store.js';
 import { DEFAULT_PORT, findRunningUi, loadOrCreateToken, startUiServer } from '../ui/server.js';
@@ -209,7 +209,10 @@ program
     const cfg = loadConfig();
     const cases = await discover(cfg, opts);
     console.log(`Discovered ${cases.length} test case(s):`);
-    for (const c of cases) console.log(`  [${c.id}] ${c.title}`);
+    for (const c of cases) {
+      console.log(`  [${c.id}] ${c.title}`);
+      for (const point of c.points ?? []) console.log(`    --case-point ${c.id}:${point.id}  ${point.name ?? point.configurationId ?? ''}`);
+    }
     if (opts.output) {
       await writeFile(resolve(opts.output), JSON.stringify(cases, null, 2));
       console.log(`Wrote ${opts.output}`);
@@ -228,6 +231,7 @@ program
   .option('--max-priority <n>', 'Only cases with this priority or more urgent (1 = highest)', intArg)
   .option('--sort-by-priority', 'Run the most urgent cases first instead of in suite or file order')
   .option('--all-iterations', 'Run every Azure DevOps parameter row (default: only the first row)')
+  .option('--case-point <id:point>', 'Choose one Azure test point per case (repeatable)', collect, [] as string[])
   .option('--case-row <id:row>', 'Restrict a case selected by --case to a data row (1-based, repeatable)', collect, [] as string[])
   .option('--fail-on <outcomes>', 'Exit with code 2 when any case ends with one of these outcomes (comma-separated, e.g. failed,blocked)')
   .option('--dry-run', 'Skip state-changing browser actions (click/type/fill/...); navigation and snapshots still run')
@@ -246,6 +250,7 @@ program
     sortByPriority?: boolean;
     allIterations?: boolean;
     caseRow: string[];
+    casePoint: string[];
     failOn?: string;
     dryRun?: boolean;
     upload?: boolean;
@@ -257,6 +262,7 @@ program
     const runStartedAt = new Date().toISOString();
     const warnings: string[] = [];
     if (opts.dryRun) cfg.AGENT_DRY_RUN = true;
+    if (cfg.AGENT_DRY_RUN && opts.upload) throw new CaseSelectionError('Diagnostics stay local. Remove --upload.');
     if (opts.replayFirst) cfg.AGENT_REPLAY_FIRST = true;
     if (opts.preflight !== undefined) {
       const mode = opts.preflight.trim().toLowerCase();
@@ -316,7 +322,12 @@ program
         maxPriority: opts.maxPriority,
         sortByPriority: opts.sortByPriority,
         allIterations: opts.allIterations,
-        caseRows: opts.caseRow,
+        caseRows: opts.caseRow, casePoints: opts.casePoint,
+        history: {
+          args: process.argv.slice(2), profile: profileSelection.name ?? null, model: modelSelection.name ?? null,
+          modelId: modelSelection.id ?? null, origin: process.env.D365FO_ORIGIN === 'app' ? 'app' : 'cli', startedAt: runStartedAt,
+        },
+        onSaved: id => console.log(`Saved to run history as ${id}.`),
         signal: interrupt.signal,
         dryRun: cfg.AGENT_DRY_RUN,
         upload: opts.upload,
@@ -353,30 +364,8 @@ program
         process.exitCode = 2;
       }
     }
+    for (const warning of execution.upload?.warnings ?? []) console.warn(warning);
     if (execution.upload) console.log(`Uploaded to Azure DevOps run #${execution.upload.runId}: ${execution.upload.url}`);
-    // Keep the run in the history the app shows (Results and History), whether it was started here or in the app.
-    try {
-      const exit = Number(process.exitCode ?? 0);
-      const meta = await new RunHistory(async () => resolve(cfg.REPORT_DIR)).record(
-        {
-          status: execution.interrupted ? 'stopped' : exit === 0 ? 'passed' : 'failed',
-          args: process.argv.slice(2),
-          source: execution.source,
-          profile: profileSelection.name ?? null,
-          profileId: cfg.PROFILE_ID ?? null,
-          model: modelSelection.name ?? null,
-          modelId: modelSelection.id ?? null,
-          mode: cfg.AGENT_DRY_RUN ? 'dry-run' : 'live',
-          origin: process.env.D365FO_ORIGIN === 'app' ? 'app' : 'cli',
-          startedAt: runStartedAt,
-          finishedAt: new Date().toISOString(),
-        },
-        process.pid % 1_000_000,
-      );
-      console.log(`Saved to run history as ${meta.id}.`);
-    } catch (e) {
-      console.warn(`warning: could not save the run to the history: ${(e as Error).message}`);
-    }
   });
 
 program
@@ -446,14 +435,18 @@ program
   .description('Upload a saved results.json to Azure DevOps as a test run')
   .requiredOption('--input <file>', 'Path to results.json')
   .option('--plan <id>', 'Azure DevOps test plan id')
-  .action(async (opts: { input: string; plan?: string }) => {
+  .option('--legacy-live', 'Confirm a legacy report without mode metadata came from a live run')
+  .action(async (opts: { input: string; plan?: string; legacyLive?: boolean }) => {
     const cfg = savedResultConfig();
     const client = new AzureDevOpsClient(cfg);
-    const raw = await import('node:fs').then((m) => m.promises.readFile(resolve(opts.input), 'utf8'));
-    const results = JSON.parse(raw) as TestResult[];
-    const planId = opts.plan ?? cfg.AZDO_TEST_PLAN_ID;
+    const { results, meta, dir } = await readSavedResults(opts.input, opts.legacyLive);
+    if (meta?.destination && meta.destination !== client.destination) throw new Error('Restore the original Azure project before uploading.');
+    if (meta?.source?.source === 'devops' && results.some(row => !row.testPointId)) throw new Error('A planned result is missing its Azure test point.');
+    const planId = opts.plan ?? (meta?.source?.source === 'devops' ? meta.source.plan : cfg.AZDO_TEST_PLAN_ID);
     if (!planId) throw new Error('--plan or AZDO_TEST_PLAN_ID is required');
-    const { runId, url } = await client.publishResults(planId, results);
+    if (meta?.source?.source === 'devops' && planId !== meta.source.plan) throw new Error('Use the original plan for these planned results.');
+    const { runId, url, warnings } = await client.publishResults(planId, results, dir);
+    for (const warning of warnings) console.warn(warning);
     console.log(`Uploaded run #${runId}: ${url}`);
   });
 
@@ -485,19 +478,13 @@ program
   .description('Save the parameter values the agent chose from F&O to the Azure DevOps test cases (only parameters that have no value yet)')
   .option('--input <file>', 'results.json of a run (default: the latest run of this profile)')
   .option('--case <ids>', 'Only these test-case ids (comma-separated)')
+  .option('--legacy-live', 'Confirm a legacy report came from a live run')
   .option('--yes', 'Save without asking')
-  .action(async (opts: { input?: string; case?: string; yes?: boolean }) => {
+  .action(async (opts: { input?: string; case?: string; yes?: boolean; legacyLive?: boolean }) => {
     const cfg = savedResultConfig();
     const file = opts.input ?? join(resolve(cfg.REPORT_DIR), 'results.json');
-    // Plain messages, no stack trace: the settings app shows this output as it is.
-    let results: TestResult[];
-    try {
-      results = JSON.parse(await readFile(file, 'utf8')) as TestResult[];
-    } catch {
-      console.error(`Could not read the results in ${file}. Run the cases first, or pass --input.`);
-      process.exitCode = 1;
-      return;
-    }
+    const { results, meta } = await readSavedResults(file, opts.legacyLive);
+    if (meta?.destination && meta.destination !== new AzureDevOpsClient(cfg).destination) throw new Error('Restore the original Azure project before saving parameters.');
     const only = (opts.case ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     const list = parameterSuggestions(results, only);
     if (!list.length) {

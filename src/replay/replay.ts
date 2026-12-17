@@ -157,6 +157,7 @@ export function readReplayResults(cfg: AppConfig, notBefore = 0): ReplayCaseResu
 /** Maps fresh replay output onto the existing DevOps publisher, which rolls rows into one case result. */
 export function replayTestResults(rows: ReplayCaseResult[]): TestResult[] {
   return rows.map((r) => ({
+    executionMode: 'replay', executionState: 'completed',
     testCaseId: r.caseId,
     title: r.title.replace(/\s*\[row \d+\]\s*$/, ''),
     iteration: { row: r.row, count: r.count },

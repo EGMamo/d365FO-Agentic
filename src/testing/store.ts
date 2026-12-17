@@ -1,3 +1,4 @@
+import { atomicWrite } from '../utils/atomic.js';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -249,7 +250,11 @@ export class TestCaseFiles {
     if (!file && existing.some((c) => c.file === target)) throw new TestCaseFileError(`${target} already exists.`, 409);
     await this.directory(dir, true);
     const path = await this.file(dir, target, true);
-    const handle = await open(path, constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0) | (file ? 0 : constants.O_EXCL), 0o600);
+    if (file) {
+      await atomicWrite(path, JSON.stringify(tc, null, 2) + '\n');
+      return { file: target, testCase: tc };
+    }
+    const handle = await open(path, constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0) | constants.O_EXCL, 0o600);
     try {
       await handle.truncate(0);
       await handle.writeFile(`${JSON.stringify(tc, null, 2)}\n`);

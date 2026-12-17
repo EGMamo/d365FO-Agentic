@@ -49,7 +49,7 @@ describe('dry-run classification', () => {
     const turns = [nav('1'), { text: '', stopReason: 'tool_use', toolCalls: [{ id: '2', name: 'finish_test', arguments: { outcome: 'passed' } }] } as LlmCompleteResponse];
     const res = await build(dir, {}, () => turns.shift()!, called).runTestCase(tc);
     assert.deepEqual(called, ['browser_navigate']);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
   });
 });
 
@@ -71,7 +71,7 @@ describe('repeated tool call guard', () => {
     const mk = (): LlmCompleteResponse => n++ < 6
       ? { text: '', stopReason: 'tool_use', toolCalls: [{ id: String(n), name: 'playwright__browser_navigate', arguments: { url: `https://x/${n % 2}` } }] }
       : { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] };
-    assert.equal((await build(dir, {}, mk, called).runTestCase(tc)).outcome, 'passed');
+    assert.equal((await build(dir, {}, mk, called).runTestCase(tc)).outcome, 'skipped');
 
     n = 0; called.length = 0;
     await build(dir, { AGENT_MAX_REPEATED_CALLS: 0, AGENT_MAX_STEPS: 16 }, () => nav(String(n++)), called).runTestCase(tc);
@@ -88,7 +88,7 @@ describe('empty model response', () => {
       { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
     ];
     const res = await build(dir, {}, () => turns.shift()!, called).runTestCase(tc);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.equal(turns.length, 0);
   });
 
@@ -110,7 +110,7 @@ describe('bare playwright tool names', () => {
       { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
     ];
     const res = await build(dir, {}, () => turns.shift()!, called).runTestCase(tc);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.deepEqual(called, ['browser_navigate']);
   });
 });
@@ -146,7 +146,7 @@ describe('same data query', () => {
     };
     const mcp = { async listTools() { return []; }, async callTool() { return { content: 'page', isError: false }; } };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.match(notes[1], /Do not repeat this lookup/);
     assert.doesNotMatch(notes[1], /Use a value this case already has/);
     assert.equal(notes[3], 'Refused.');
@@ -172,7 +172,7 @@ describe('same data query', () => {
     };
     const mcp = { async listTools() { return []; }, async callTool() { return { content: 'page', isError: false }; } };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.match(notes[3], /Continue the current step on the form already open/);
     assert.match(notes[3], /Do not repeat this lookup/);
     assert.doesNotMatch(notes[3], /Use a value this case already has/);
@@ -198,7 +198,7 @@ describe('same data query', () => {
     };
     const mcp = { async listTools() { return []; }, async callTool() { return { content: 'page', isError: false }; } };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.doesNotMatch(res.errorMessage ?? '', /identical arguments/);
     assert.match(notes[1], /form already open/);
     assert.equal(notes[3], 'Refused.');
@@ -232,7 +232,7 @@ describe('same data query', () => {
       async callTool(_s: string, tool: string) { called.push(tool); return { content: 'page', isError: false }; },
     };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.doesNotMatch(res.errorMessage ?? '', /identical arguments/);
     assert.match(notes[1], /form already open/);
     assert.equal(notes[3], 'Refused.');
@@ -267,7 +267,7 @@ describe('same data query', () => {
       async callTool(_s: string, tool: string) { called.push(tool); return { content: 'page', isError: false }; },
     };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.doesNotMatch(res.errorMessage ?? '', /identical arguments/);
     assert.match(notes[1], /form already open/);
     assert.equal(notes[3], 'Refused.');
@@ -304,7 +304,7 @@ describe('same data query', () => {
       async callTool(_s: string, tool: string) { called.push(tool); return { content: row, isError: false }; },
     };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['d365', 'playwright'] } as never).runTestCase(step);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.match(notes[0], /Recorded Open record/);
     assert.match(notes[1], /Do not search again for this lookup/);
     assert.doesNotMatch(notes[2], /Recorded Open record/);
@@ -344,7 +344,7 @@ describe('finished step', () => {
       async callTool(_s: string, tool: string) { called.push(tool); return { content: '### Page\n- ready', isError: false }; },
     };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['d365', 'playwright'] } as never).runTestCase(two);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.match(notes[1], /Start the next step/);
     assert.match(notes[2], /Do not snapshot or query the finished step/);
     assert.deepEqual(called, ['browser_snapshot']);
@@ -385,7 +385,7 @@ describe('held lookup', () => {
     };
     const mcp = { async listTools() { return []; }, async callTool() { return { content: form, isError: false }; } };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.match(notes[4], /not missing data/);
     assert.match(notes[4], /step stays in progress/);
     assert.match(notes[5], /Nothing was recorded/);
@@ -448,7 +448,7 @@ describe('recorded lookup on an open form', () => {
       },
     };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['d365', 'playwright'] } as never).runTestCase(step);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.deepEqual(called, ['browser_snapshot', 'data_find_entities_sql']);
     assert.match(notes[2], /form is open/);
     assert.match(notes[3], /Continue the step on that form/);
@@ -487,7 +487,7 @@ describe('observations after the form is open', () => {
     };
     const mcp = { async listTools() { return []; }, async callTool(_s: string, tool: string) { called.push(tool); return { content: form, isError: false }; } };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.deepEqual(called.filter((tool) => tool === 'browser_snapshot'), ['browser_snapshot', 'browser_snapshot', 'browser_snapshot', 'browser_snapshot', 'browser_snapshot']);
     assert.match(notes.find((note) => /next call must be an action/.test(note)) ?? '', /report_step/);
   });
@@ -539,7 +539,7 @@ describe('observations after the form is open', () => {
     };
     const mcp = { async listTools() { return []; }, async callTool() { return { content: 'page', isError: false }; } };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
-    assert.equal(res.outcome, 'passed');
+    assert.equal(res.outcome, 'skipped');
     assert.equal(n, 9);
   });
 });
@@ -633,12 +633,15 @@ describe('unrelated dialog', () => {
     ].join('\n');
     let shots = 0;
     const cfg = {
-      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: true, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_RECORD_TESTS: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20,
       REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF',
     } as AppConfig;
     const turns: LlmCompleteResponse[] = [
       { text: '', stopReason: 'tool_use', toolCalls: [{ id: 's', name: 'playwright__browser_snapshot', arguments: {} }] },
-      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+      { text: '', stopReason: 'tool_use', toolCalls: [
+        { id: 'r', name: 'report_step', arguments: { index: 1, status: 'passed', observed: 'Open record' } },
+        { id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } },
+      ] },
     ];
     const llm = {
       name: 'fake',

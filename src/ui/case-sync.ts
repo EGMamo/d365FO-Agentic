@@ -1,0 +1,95 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join, normalize } from 'node:path';
+import { TestCaseFileError, TestCaseFiles, validateDraft } from '../testing/store.js';
+import type { AzureDevOpsClient } from '../devops/client.js';
+import type { Content } from '../devops/authoring.js';
+import { atomicWrite } from '../utils/atomic.js';
+
+const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const content = ({title, steps}: Content): Content => ({title, steps});
+type Link = { destination: string; plan: string; suite: string; id: string; rev: number; base: string };
+type Request = Record<string, unknown>;
+type Client = Pick<AzureDevOpsClient, 'destination' | 'reviewCase' | 'saveCase' | 'attachCase'>;
+
+function numeric(value: unknown) {
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) throw new TestCaseFileError('Enter numeric plan, suite and case IDs.');
+  return value;
+}
+
+/** One outstanding preview per app. Confirmation is single-use and bound to both copies. */
+export class CaseSync {
+  private preview?: { token: string; digest: string; expires: number };
+  constructor(private home: string, private files: TestCaseFiles) {}
+
+  async handle(client: Client, body: Request) {
+    const { destination } = client;
+    const profile = body.profileId;
+    const dir = typeof body.dir === 'string' ? body.dir.trim() : '';
+    const file = typeof body.file === 'string' ? body.file : '';
+    const path = (name: string) => join(this.home, 'case-link-' + hash([profile, normalize(dir), name]) + '.json');
+    const original = file ? await this.files.read(dir, file) : undefined;
+    if (original && body.direction === 'pull') {
+      const known = new Set(['id', 'title', 'steps', 'tags', 'priority', 'module', 'area', 'legalEntity', 'preconditions']);
+      if (Object.keys(original).some(k => !known.has(k)) || original.steps.some(s => Object.keys(s).some(k => !['index', 'action', 'expected'].includes(k)))) {
+        throw new TestCaseFileError('This file contains custom fields. Import a separate copy to preserve them.');
+      }
+    }
+    const local = original && validateDraft(original);
+    let link: Link | undefined;
+    if (file) {
+      try { link = JSON.parse(await readFile(path(file), 'utf8')); }
+      catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+      if (link && link.destination !== destination) throw new TestCaseFileError('The linked Azure project changed. Restore the original project before syncing.', 409);
+      if (!link && !body.plan) return { needsTarget: true };
+    }
+    const plan = numeric(link?.plan ?? body.plan);
+    const suite = numeric(link?.suite ?? body.suite);
+    const id = link?.id ?? (!file && body.id ? numeric(body.id) : undefined);
+    const remote = await client.reviewCase(plan, suite, id);
+    if (id && !remote) throw new TestCaseFileError('Case unavailable.', 409);
+    if (remote && !file && remote.rev !== body.rev) throw new TestCaseFileError('Azure changed. Reload the suite before continuing.', 409);
+    const pull = body.direction === 'pull';
+    if (pull && !remote) throw new TestCaseFileError('Choose an existing Azure case to import.');
+    const draft = pull ? validateDraft({ ...local, ...content(remote!), id: local?.id ?? 'ADO-' + id })
+      : local ?? validateDraft(body.draft);
+    const changed = link && local && hash(content(local)) !== link.base;
+    const newer = link && remote?.rev !== link.rev;
+    const status = !link ? 'Unlinked' : newer ? changed ? 'Conflict' : 'Azure changes' : changed ? 'Local changes' : 'Synced';
+    const view = { destination, plan, suite, id, status, rev: remote?.rev, local: local && content(local),
+      azure: remote && content(remote), proposed: content(draft), pull, dir, file };
+    const digest = hash([profile, view, original, link]);
+    if (!body.token) {
+      const token = randomUUID();
+      this.preview = { token, digest, expires: Date.now() + 300_000 };
+      return { ...view, token };
+    }
+    const pending = this.preview;
+    this.preview = undefined;
+    if (!pending || pending.token !== body.token || pending.digest !== digest || pending.expires < Date.now())
+      throw new TestCaseFileError('Preview expired or a copy changed. Review both versions again.', 409);
+
+    let savedFile = file;
+    let item = remote && { id: remote.id, rev: remote.rev };
+    if (pull) {
+      savedFile = (await this.files.save(dir, draft, file || undefined)).file;
+    } else if (!remote || hash(content(remote)) !== hash(content(draft))) {
+      try { item = await client.saveCase(draft, remote); }
+      catch (e) {
+        if (remote || /^Azure DevOps (4\d\d |refused)/.test((e as Error).message)) throw e;
+        throw new TestCaseFileError('Creation was not confirmed. Check Azure work items by title before trying again to avoid creating a duplicate.', 409);
+      }
+    }
+    if (!item) throw new TestCaseFileError('Missing Azure case ID.');
+    if (savedFile) {
+      const next: Link = { destination, plan, suite, ...item, base: hash(content(draft)) };
+      try { await atomicWrite(path(savedFile), JSON.stringify(next)); }
+      catch { throw new TestCaseFileError('Case ' + item.id + ' was saved but the local link failed. Check both copies before retrying.', 409); }
+    }
+    if (!remote) {
+      try { await client.attachCase(plan, suite, item.id); }
+      catch { throw new TestCaseFileError('Created Azure case ' + item.id + '. Check membership and add that existing ID to the suite in Azure DevOps. Do not create it again.', 409); }
+    }
+    return { ...item, file: savedFile };
+  }
+}
