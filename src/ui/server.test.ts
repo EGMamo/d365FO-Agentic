@@ -597,11 +597,11 @@ describe('OpenAPI integration endpoint', () => {
   });
 
   it('allows chat to read cases, with writing reserved for the Tests screen', async () => {
-    const { TestCaseFiles } = await import('../testing/store.js');
-    const saved = await new TestCaseFiles(dir).save('cases', { title: 'Post invoice', steps: [{ action: 'Open invoice journal', expected: 'Journal list shown' }] });
-    assert.equal((await tcall('/testcases?dir=cases', { method: 'PUT', body: '{}' })).status, 404);
-    assert.deepEqual(((await (await tcall('/testcases?dir=cases')).json()) as any[]).map((c) => c.title), ['Post invoice']);
-    assert.equal(((await (await tcall(`/testcases/file?dir=cases&file=${saved.file}`)).json()) as any).steps.length, 1);
+    const folder = 'read-cases';
+    const saved = await new TestCaseFiles(dir).save(folder, { title: 'Post invoice', steps: [{ action: 'Open invoice journal', expected: 'Journal list shown' }] });
+    assert.equal((await tcall(`/testcases?dir=${folder}`, { method: 'PUT', body: '{}' })).status, 404);
+    assert.deepEqual(((await (await tcall(`/testcases?dir=${folder}`)).json()) as any[]).map((c) => c.title), ['Post invoice']);
+    assert.equal(((await (await tcall(`/testcases/file?dir=${folder}&file=${saved.file}`)).json()) as any).steps.length, 1);
     assert.equal((await tcall('/testcases?dir=../..')).status, 400);
   });
 
@@ -623,7 +623,10 @@ describe('OpenAPI integration endpoint', () => {
     const followed = (await (await tcall('/runs/current?waitSeconds=30&tail=5')).json()) as any;
     const run = followed.run;
     assert.equal(run.status, 'passed');
-    assert.ok(run.log.some((l: string) => /ran run --local cases --case TC-1,TC-2/.test(l)));
+    const runArgs = (run.log as string[]).find((line) => line.startsWith('ran run '))?.split(' ');
+    assert.ok(runArgs, run.log.join('\n'));
+    assert.equal(runArgs[runArgs.indexOf('--local') + 1], 'cases');
+    assert.equal(runArgs[runArgs.indexOf('--case') + 1], 'TC-1,TC-2');
     assert.equal(run.progress.total, 2);
     assert.deepEqual(followed.results.totals, { total: 2, passed: 1, failed: 1, blocked: 0, skipped: 0 });
     assert.match(followed.next, /finished and its results are included/);
