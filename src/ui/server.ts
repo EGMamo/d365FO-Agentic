@@ -17,7 +17,7 @@ import { discoverTestCases } from '../core/runner.js';
 import { parameterSuggestions } from '../core/suggestions.js';
 import { CaseSync } from './case-sync.js';
 import { resolveCaseDir, TestCaseFileError, TestCaseFiles } from '../testing/store.js';
-import { HistoryIndex, REPORT_FILES, RunHistory, type ReportFile } from './history.js';
+import { HistoryIndex, isRunId, REPORT_FILES, RunHistory, type ReportFile } from './history.js';
 import { compareResults, MAX_WAIT_SECONDS, nextStep, openApiSpec, rerunSelection, RunProgressTracker, savedRunSource, summarizeResults, TOOLS_PREFIX } from './tools.js';
 import { AzureDevOpsClient } from '../devops/client.js';
 import { environmentForChild } from '../config/load-env.js';
@@ -690,10 +690,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   /** What an environment card shows: no secret values, only whether they are set. */
   async function profileCards() {
     const checks = await readChecks();
+    const env = childEnv();
     const out = [];
     for (const p of await store.list()) {
       try {
-        const map = new Map((await store.read(p.name, true)).map((e) => [e.key, e.value]));
+        const entries = await store.read(p.name, true);
+        const map = new Map(entries.map((e) => [e.key, e.value]));
         const id = await store.idOf(p.name);
         let host = '';
         try {
@@ -701,18 +703,23 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         } catch {
           host = map.get('D365_BASE_URL') ?? '';
         }
+        let effectiveCompany = env.D365_COMPANY?.trim() || map.get('D365_COMPANY')?.trim() || 'USMF';
+        try {
+          effectiveCompany = parseConfig({ ...Object.fromEntries(entries.map((e) => [e.key, e.value])), ...env }).D365_COMPANY || 'USMF';
+        } catch { /* fallback above handles partially-configured profiles */ }
         out.push({
           ...p,
           id,
           host,
           company: map.get('D365_COMPANY') || '',
+          effectiveCompany,
           type: map.get('D365_ENVIRONMENT_TYPE') || '',
           signIn: map.get('D365_STORAGE_STATE') ? 'session' : map.get('D365_USERNAME') && map.get('D365_PASSWORD') ? 'password' : 'none',
           devops: Boolean(map.get('AZDO_ORG_URL') && map.get('AZDO_PROJECT')),
           check: checks[id] ?? null,
         });
       } catch {
-        out.push({ ...p, id: '', host: '', company: '', type: '', signIn: 'none', devops: false, check: null });
+        out.push({ ...p, id: '', host: '', company: '', effectiveCompany: env.D365_COMPANY?.trim() || 'USMF', type: '', signIn: 'none', devops: false, check: null });
       }
     }
     return out;
@@ -806,10 +813,22 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     return caseFiles.list(url.searchParams.get('local') || url.searchParams.get('dir') || 'examples/testcases');
   }
 
-  /** Reads a report written by the CLI: the latest run's, or a run from the history. */
+  /** Reads a report written by the CLI: the latest archived run via latest.json, or a specific run from the history. */
   async function reportFile(name: ReportFile, runId?: string | null): Promise<string | undefined> {
-    const path = runId ? await history.file(runId, name) : join(await reportDir(), name);
-    return path && existsSync(path) ? readFile(path, 'utf8') : undefined;
+    if (runId) {
+      const path = await history.file(runId, name);
+      return path && existsSync(path) ? readFile(path, 'utf8') : undefined;
+    }
+    const dir = await reportDir();
+    try {
+      const latest = JSON.parse(await readFile(join(dir, 'latest.json'), 'utf8')) as { id?: unknown };
+      if (typeof latest?.id === 'string' && isRunId(latest.id)) {
+        const archived = join(dir, 'history', latest.id, name);
+        if (existsSync(archived)) return readFile(archived, 'utf8');
+      }
+    } catch { /* fall back to compatibility export for legacy runs */ }
+    const path = join(dir, name);
+    return existsSync(path) ? readFile(path, 'utf8') : undefined;
   }
 
   const tsend = (res: ServerResponse, status: number, body: unknown): void => send(res, status, body, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -1178,7 +1197,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
           const rows: TestResult[] = raw ? JSON.parse(raw) : [];
           const { resolved: source, devops } = savedRunSource(meta);
           return send(res, 200, {
-            uploadBlock: source?.source === 'devops' && rows.some(r => r.runId && !r.testPointId)
+            uploadBlock: source?.source === 'devops' && rows.some(r => !r.testPointId)
               ? 'This run has a case without an Azure test point. Review its suite configurations before running again.' : undefined,
             rows, source, publishBlock: publicationBlock(rows, meta.args?.includes('--dry-run') ? 'dry-run' : meta.mode, meta.status),
             rerun: source ? rerunSelection(rows) : undefined,

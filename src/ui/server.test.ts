@@ -10,6 +10,7 @@ import { startUiServer, type RunningUi, type ToolActionApproval } from './server
 import { MASK, ProfileStore } from '../profiles/store.js';
 import { RunHistory } from './history.js';
 import { TestCaseFiles } from '../testing/store.js';
+import { chatToolCatalog } from './chat/catalog.js';
 
 it('Tests and Chat read the same Azure DevOps suite through the existing REST client', async () => {
   const remote = createServer((req, res) => {
@@ -972,4 +973,39 @@ describe('atomic job reservations and native tool approval', () => {
       assert.doesNotMatch(args, /TC-3/);
     } finally { release.resolve(); }
   });
+});
+
+it('exposes casePoints in start_run schema, resolves effectiveCompany, and flags legacy missing test points', async (t) => {
+  const startRun = chatToolCatalog(async () => ({})).find((tool) => tool.definition.name === 'start_run');
+  assert.ok(startRun?.definition.inputSchema);
+  assert.equal((startRun.definition.inputSchema.properties as any)?.casePoints?.type, 'array');
+
+  const dir = await mkdtemp(join(tmpdir(), 'server-review-fixes-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const home = join(dir, 'home');
+  const store = new ProfileStore(home);
+  await store.write('DefaultCo', [{ key: 'D365_BASE_URL', value: 'https://demo.sandbox.operations.dynamics.com' }], 'create');
+  const pid = await store.idOf('DefaultCo');
+  const reports = join(dir, 'reports', pid);
+  const history = new RunHistory(async () => reports);
+  const startedAt = new Date().toISOString();
+  const saved = await history.record({
+    status: 'passed', args: ['--plan', '10', '--suite', '20'], source: { source: 'devops', plan: '10', suite: '20' },
+    profile: 'DefaultCo', profileId: pid, mode: 'live', startedAt,
+  }, 1);
+  await writeFile(join(reports, 'history', saved.id, 'results.json'), JSON.stringify([
+    { testCaseId: '42', title: 'Missing point', outcome: 'passed', executionMode: 'live', runState: 'completed', startedAt, finishedAt: startedAt, durationMs: 1, steps: [], artifacts: [] },
+  ]));
+
+  const ui = await startUiServer({ home, root: dir, port: 0, childEnv: () => ({}) });
+  t.after(() => ui.close());
+  const headers = { cookie: `d365fo_ui=${ui.token}` };
+  const state = await (await fetch(`${ui.url}api/state`, { headers })).json() as any;
+  assert.equal(state.profiles.find((p: any) => p.name === 'DefaultCo').effectiveCompany, 'USMF');
+
+  const detail = await (await fetch(`${ui.url}api/history/${saved.id}`, { headers })).json() as any;
+  assert.match(detail.uploadBlock, /Azure test point/);
+
+  const spec = await (await fetch(`${ui.url}tools/openapi.json`)).json() as any;
+  assert.equal(spec.paths['/runs'].post.requestBody.content['application/json'].schema.properties.casePoints.type, 'array');
 });

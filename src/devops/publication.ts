@@ -16,6 +16,12 @@ export interface Publication {
 }
 export interface Receipt { runId: number; url: string; warnings: string[] }
 
+/** True when Azure DevOps confirmed a pre-write rejection (validation or auth), never a lost reply. */
+export function isConfirmedWriteRejection(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /^Azure DevOps (400|401|403|404|413) |^Azure DevOps refused /.test(message);
+}
+
 /** Checkpoint before every non-repeatable operation. A lost reply requires reconciliation. */
 export async function publishOnce(dir: string | undefined, target: string,
   work: (state: Publication, checkpoint: (pending?: string) => Promise<void>) => Promise<Receipt>) {
@@ -61,7 +67,7 @@ export async function publishOnce(dir: string | undefined, target: string,
     } catch (e) {
       if (state.state === 'completed') throw e;
       // Authentication or validation rejected a write before it could be accepted.
-      if (/^Azure DevOps (400|401|403|404|413) |^Azure DevOps refused /.test((e as Error).message)) state.pending = undefined;
+      if (isConfirmedWriteRejection(e)) state.pending = undefined;
       state.state = state.pending ? 'uncertain' : 'partial';
       await checkpoint(state.pending);
       throw e;

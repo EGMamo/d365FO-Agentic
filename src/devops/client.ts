@@ -2,7 +2,7 @@ import { casePatch, editableCase, type Content, type RemoteCase } from './author
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { AppConfig } from '../config/index.js';
-import { matchResultIds, publishOnce, type AzureResult, type Publication, type Receipt } from './publication.js';
+import { isConfirmedWriteRejection, matchResultIds, publishOnce, type AzureResult, type Publication, type Receipt } from './publication.js';
 import { assertPublishable } from '../core/verdict.js';
 import type { AzurePoint, TestCase, TestResult } from '../testing/types.js';
 import { fetchWithResilience } from '../utils/http.js';
@@ -409,7 +409,7 @@ export class AzureDevOpsClient {
         testCaseTitle: first.title,
         ...(first.rev !== undefined ? { testCaseRevision: first.rev } : {}),
         ...(first.testPointId !== undefined ? { testPoint: { id: String(first.testPointId) } } : {}),
-        automatedTestName: first.title,
+        automatedTestName: first.testCaseId,
         outcome: outcomeMap[worstOutcome(rows)] ?? 'Failed',
         state: 'Completed',
         startedDate: rows.map((r) => r.startedAt).sort()[0],
@@ -422,11 +422,13 @@ export class AzureDevOpsClient {
 
     if (!state.ids) {
       await save('add results');
-      const created = await this.request<{ value: AzureResult[] }>(
+      const created = await this.request<{ value?: AzureResult[] }>(
         `/_apis/test/Runs/${run.id}/results?api-version=${this.apiVersion}`,
         { method: 'POST', body: payload },
       );
-      state.ids = matchResultIds(payload, created.value);
+      const returned = Array.isArray(created?.value) ? created.value : [];
+      const resolved = await this.resolveCreatedResults(run.id, payload.length, returned);
+      state.ids = matchResultIds(payload, resolved);
       await save();
     }
     const ids = state.ids;
@@ -483,7 +485,7 @@ export class AzureDevOpsClient {
         try {
           await this.attachToResult(run.id, resultId, artifact);
         } catch (error) {
-          if (/Azure DevOps 4(00|01|03|04|13) /.test((error as Error).message)) await save();
+          if (isConfirmedWriteRejection(error)) await save();
           throw new Error(`Azure run ${run.id} is incomplete. Attachment ${basename(artifact)} failed. ${(error as Error).message}`);
         }
         state.attached.push(key);
@@ -497,6 +499,28 @@ export class AzureDevOpsClient {
     });
 
     return { runId: run.id, warnings: state.warnings, url: `${this.orgUrl}/${encodeURIComponent(this.project)}/_testManagement/runs?runId=${run.id}` };
+  }
+
+  private async resolveCreatedResults(runId: number, expectedCount: number, returned: AzureResult[]): Promise<AzureResult[]> {
+    if (expectedCount <= 1 || returned.length !== expectedCount || returned.some((r) => !Number.isSafeInteger(r?.id))) return returned;
+    const hasIdentifier = (r: AzureResult) => r.testPoint?.id != null || r.testCase?.id != null || Boolean(r.automatedTestName);
+    const out: AzureResult[] = [];
+    for (const item of returned) {
+      if (hasIdentifier(item)) {
+        out.push(item);
+        continue;
+      }
+      try {
+        const hydrated = await this.request<AzureResult>(
+          `/_apis/test/Runs/${runId}/results/${item.id}?api-version=${this.apiVersion}`,
+        );
+        out.push({ ...item, ...hydrated, id: hydrated?.id ?? item.id });
+      } catch (e) {
+        // Keep the journal uncertain: the POST already created results, so a failed read-back must never allow retrying POST.
+        throw new Error(`Azure run ${runId} created results, but reading back result ${item.id} failed: ${(e as Error).message}`);
+      }
+    }
+    return out;
   }
 
   private async attachToResult(runId: number, resultId: number, filePath: string): Promise<void> {

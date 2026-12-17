@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 
-const browser = await chromium.launch({ executablePath: existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined });
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined) });
 try {
   for (const width of [1280, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 880 }, serviceWorkers: 'block' });
@@ -13,7 +13,7 @@ try {
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => { window.EventSource = class { addEventListener() {} close() {} }; });
     const draft = { id: '42', title: 'Review purchase order', rev: 4, steps: [{ index: 1, action: 'Open orders', expected: 'Orders visible' }] };
-    const state = { profiles: [{ name: 'Training', company: 'USMF', id: 'p' }], active: 'Training', activeId: 'p', aiConfigured: true, catalog: [] };
+    const state = { profiles: [{ name: 'Training', company: '', effectiveCompany: 'USMF', id: 'p' }], active: 'Training', activeId: 'p', aiConfigured: true, catalog: [] };
     let submitted;
     await page.route('**/*', async route => {
       const req = route.request();
@@ -25,7 +25,7 @@ try {
         const fixtures = {
           '/api/state': state, '/api/ai': { entries: [] }, '/api/testcases': draft,
           '/api/cases': [remote ? { ...draft, points: [{ id: 7, name: 'Edge' }, { id: 8, name: 'Chrome' }] } :
-            { ...draft, module: 'Procurement', file: 'order.json', steps: 1 }],
+            { ...draft, module: 'Procurement', legalEntity: 'GBSI', file: 'order.json', steps: 1 }],
           '/api/devops/plans': { plans: [] }, '/api/devops/plans/1/suites': { suites: [] },
           '/api/devops/sync': { token: 'preview', destination: 'Demo', plan: '1', suite: '2', azure: draft, proposed: draft },
         };
@@ -39,6 +39,8 @@ try {
     await page.goto('https://offline.invalid/');
     await page.waitForFunction(() => document.getElementById('environment').textContent === 'Training');
     await page.evaluate(() => window.showTab('cases'));
+    const localReview = await page.locator('#runReview').innerText();
+    assert.ok(localReview.includes('Training · USMF') && localReview.includes('Company GBSI (override)'));
     await page.click('.case-name .title');
     assert.equal(await page.inputValue('[data-action]'), 'Open orders');
     await page.click('#drawer .drawer-head button');
@@ -47,6 +49,7 @@ try {
     await page.fill('#suite', '2');
     await page.click('#loadDevops');
     await page.waitForSelector('#runReview select');
+    assert.ok((await page.locator('#runReview').innerText()).includes('Company USMF'));
     assert.ok(await page.isDisabled('#runSelected'));
     await page.selectOption('#runReview select', '8');
     assert.ok(await page.isEnabled('#runSelected'));

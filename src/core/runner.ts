@@ -115,34 +115,51 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
   // After the LLM check so missing credentials fail before a large download.
   await ensurePlaywrightBrowser(cfg);
   const archive = await RunArchive.start(cfg.REPORT_DIR, startedAt);
-  const session = activeSessionFile(cfg);
-  const runCfg = { ...cfg, REPORT_DIR: archive.dir, AGENT_REPLAY_DIR: replayDir(cfg) };
-  const mcp = buildDefaultManager(runCfg, session);
-  const orchestrator = new AgentOrchestrator({
-    cfg: runCfg,
-    llm,
-    mcp,
-    mcpServers: ['playwright', 'learn', ...(mcp.has('d365') ? ['d365'] : [])],
-  });
-
+  const baseMeta = {
+    args: [], ...opts.history, startedAt, source,
+    destination: cfg.AZDO_ORG_URL && cfg.AZDO_PROJECT ? cfg.AZDO_ORG_URL.replace(/\/$/, '') + '/' + encodeURIComponent(cfg.AZDO_PROJECT) : undefined,
+    company: cfg.D365_COMPANY, profileId: cfg.PROFILE_ID ?? null,
+    mode: (cfg.AGENT_DRY_RUN ? 'dry-run' : 'live') as 'dry-run' | 'live',
+  };
+  const partialResults: TestResult[] = [];
+  let savedArchive = false;
   let execution: Awaited<ReturnType<typeof runPlan>>;
+  let reportPaths: Awaited<ReturnType<typeof writeReports>>;
   try {
-    execution = await runPlan(orchestrator, plan, console.log, opts.signal, archive);
-  } finally {
-    await mcp.closeAll();
+    const session = activeSessionFile(cfg);
+    const runCfg = { ...cfg, REPORT_DIR: archive.dir, AGENT_REPLAY_DIR: replayDir(cfg) };
+    const mcp = buildDefaultManager(runCfg, session);
+    const orchestrator = new AgentOrchestrator({
+      cfg: runCfg,
+      llm,
+      mcp,
+      mcpServers: ['playwright', 'learn', ...(mcp.has('d365') ? ['d365'] : [])],
+    });
+
+    try {
+      execution = await runPlan(orchestrator, plan, console.log, opts.signal, archive, partialResults);
+    } finally {
+      await mcp.closeAll();
+    }
+
+    reportPaths = await archive.finish(execution.results, {
+      ...baseMeta,
+      finishedAt: new Date().toISOString(),
+      status: execution.interrupted ? 'stopped' : execution.aborted ? 'error' : cfg.AGENT_DRY_RUN ? 'diagnostic'
+        : execution.results.some(r => r.outcome === 'failed' || r.outcome === 'blocked') ? 'failed' : 'passed',
+    });
+    savedArchive = true;
+    opts.onSaved?.(archive.id);
+  } catch (err) {
+    if (!savedArchive) {
+      if (await archive.fail(partialResults, { ...baseMeta, finishedAt: new Date().toISOString(), status: 'error' })) {
+        opts.onSaved?.(archive.id);
+      }
+    }
+    throw err;
   }
 
   const { results, aborted } = execution;
-  const reportPaths = await archive.finish(results, {
-    args: [], ...opts.history, startedAt, finishedAt: new Date().toISOString(), source,
-    destination: cfg.AZDO_ORG_URL && cfg.AZDO_PROJECT ? cfg.AZDO_ORG_URL.replace(/\/$/, '') + '/' + encodeURIComponent(cfg.AZDO_PROJECT) : undefined,
-    company: cfg.D365_COMPANY, profileId: cfg.PROFILE_ID ?? null,
-    status: execution.interrupted ? 'stopped' : aborted ? 'error' : cfg.AGENT_DRY_RUN ? 'diagnostic'
-      : results.some(r => r.outcome === 'failed' || r.outcome === 'blocked') ? 'failed' : 'passed',
-    mode: cfg.AGENT_DRY_RUN ? 'dry-run' : 'live',
-  });
-  opts.onSaved?.(archive.id);
-
   let upload: RunExecutionResult['upload'];
   // An outage is not a test result, so an aborted run is never published.
   if (opts.upload && !aborted && !execution.interrupted) {
@@ -217,8 +234,8 @@ async function runPlan(
   log: (line: string) => void,
   signal?: AbortSignal,
   archive?: RunArchive,
+  results: TestResult[] = [],
 ): Promise<Pick<RunExecutionResult, 'results' | 'aborted' | 'interrupted'>> {
-  const results: TestResult[] = [];
   const total = plan.reduce((n, entry) => n + entry.rows.length, 0);
   const unit = total > plan.length ? 'iteration(s)' : 'case(s)';
   const remaining = () => `${total - results.length} further ${unit} were not run`;

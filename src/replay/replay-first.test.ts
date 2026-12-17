@@ -172,4 +172,19 @@ describe('replayRecordedSteps', () => {
     assert.match(fs.readFileSync(specFile, 'utf8'), /test\.fixme/);
     assert.deepEqual(loadReplayPlan(input.cfg, input.testCase), { skip: 'the recording did not pass (fixme)' });
   });
+
+  it('tracks D365_COMPANY in fingerprints when legalEntity is unset and tolerates CRLF specs', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'replay-first-'));
+    const input = specInput(dir);
+    input.cfg = { ...input.cfg, D365_COMPANY: 'USMF' };
+    const { specFile } = writeSpec(input);
+    const crlf = fs.readFileSync(specFile, 'utf8').replace(/\r?\n/g, '\r\n');
+    fs.writeFileSync(specFile, crlf, 'utf8');
+    assert.ok('plan' in loadReplayPlan(input.cfg, input.testCase), 'CRLF fingerprint must still load');
+    assert.ok('skip' in loadReplayPlan({ ...input.cfg, D365_COMPANY: 'GBSI' }, input.testCase), 'company change invalidates default-company recording');
+
+    const explicit = { ...input.testCase, legalEntity: 'DEMF' };
+    writeSpec({ ...input, testCase: explicit });
+    assert.ok('plan' in loadReplayPlan({ ...input.cfg, D365_COMPANY: 'GBSI' }, explicit), 'explicit legalEntity keeps recording valid across D365_COMPANY changes');
+  });
 });

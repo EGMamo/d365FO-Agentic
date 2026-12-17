@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { StepResult, TestCase } from '../testing/types.js';
 import { iterationCount } from '../core/iterations.js';
-import { dataFileFor, needsLookup, replayDataKeys, specFileName, type ReplayProjectConfig } from './spec.js';
+import { dataFileFor, needsLookup, readSpecFingerprint, replayDataKeys, specFileName, type ReplayProjectConfig } from './spec.js';
 
 /**
  * Replay first, agent on a miss: a case with a passing recorded spec is run from that spec inside the agent's own
@@ -76,7 +76,7 @@ export function loadReplayPlan(cfg: ReplayProjectConfig & { testsDir: string }, 
   if (!fs.existsSync(specFile)) return { skip: 'no recording yet' };
   const source = fs.readFileSync(specFile, 'utf8');
   if (source.includes('test.fixme(`TC ')) return { skip: 'the recording did not pass (fixme)' };
-  if (!source.startsWith('// Case fingerprint: ' + caseFingerprint(tc) + '\n')) {
+  if (readSpecFingerprint(source) !== caseFingerprint(tc, cfg.D365_COMPANY)) {
     return { skip: 'the case changed or this recording predates compatibility checks' };
   }
   const parsed = parseRecordedSpec(source);

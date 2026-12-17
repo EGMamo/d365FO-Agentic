@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'node:test';
 import { publishOnce } from '../devops/publication.js';
+import { replayFilters } from '../replay/replay.js';
 import type { TestResult } from '../testing/types.js';
+import { REPORT_FILES, RunHistory } from '../ui/history.js';
 import { RunArchive } from './archive.js';
 import { readSavedResults } from './saved.js';
 
@@ -71,4 +73,77 @@ it('resumes a known failure at the last checkpoint and rejects a changed destina
     return { runId: state.runId, url: 'https://offline.invalid/41', warnings: [] };
   });
   assert.equal(receipt.runId, 41);
+});
+
+it('returns validated history directory for legacy history runs without row runId', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'legacy-hist-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const id = '20260101-120000-1';
+  const histDir = join(dir, 'history', id);
+  await mkdir(histDir, { recursive: true });
+  const row: TestResult = { testCaseId: '1', runState: 'completed', executionMode: 'live', title: 'Legacy', outcome: 'passed', startedAt: '', finishedAt: '', durationMs: 1, steps: [], artifacts: [] };
+  await writeFile(join(histDir, 'results.json'), JSON.stringify([row]));
+  await writeFile(join(histDir, 'meta.json'), JSON.stringify({ id, status: 'passed', args: [], startedAt: '2026-01-01T12:00:00Z', mode: 'live' }));
+  const loaded = await readSavedResults(join(histDir, 'results.json'));
+  assert.equal(loaded.dir, histDir);
+
+  const standalone = join(dir, 'standalone.json');
+  await writeFile(standalone, JSON.stringify([row]));
+  assert.equal((await readSavedResults(standalone)).dir, undefined);
+});
+
+it('keeps specFile/dataFile runnable in replay project while archiving immutable snapshots', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'replay-paths-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const replayRoot = join(dir, 'replay');
+  await mkdir(join(replayRoot, 'tests'), { recursive: true });
+  await mkdir(join(replayRoot, 'data'), { recursive: true });
+  const specFile = join(replayRoot, 'tests', 'TC-1-case.spec.ts');
+  const dataFile = join(replayRoot, 'data', 'TC-1.json');
+  await writeFile(specFile, '// spec');
+  await writeFile(dataFile, '[]');
+
+  const run = await RunArchive.start(dir, new Date().toISOString());
+  const row: TestResult = {
+    testCaseId: '1', runState: 'completed', executionMode: 'live', title: 'Case', outcome: 'passed',
+    startedAt: '', finishedAt: '', durationMs: 1, steps: [{ index: 1, status: 'passed', durationMs: 1 }],
+    artifacts: [specFile, dataFile], specFile, dataFile,
+  };
+  await run.capture(row);
+  assert.equal(row.specFile, specFile);
+  assert.equal(row.dataFile, dataFile);
+  assert.ok(row.archivedSpecFile?.startsWith(run.dir));
+  assert.ok(row.archivedDataFile?.startsWith(run.dir));
+  assert.doesNotThrow(() => replayFilters([row.specFile!], { cwd: dir, testsDir: replayRoot, kind: () => 'file' }));
+  await run.finish([row], { startedAt: '', args: [], status: 'passed', mode: 'live' });
+  const saved = await readSavedResults(join(run.dir, 'results.json'));
+  assert.equal(saved.results[0].specFile, specFile);
+  assert.ok(saved.results[0].archivedSpecFile?.startsWith(run.dir));
+});
+
+it('records error metadata on fail() and serializes concurrent compatibility exports', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'archive-fail-lock-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const startedAt = new Date().toISOString();
+  const failedRun = await RunArchive.start(dir, startedAt);
+  assert.equal(await failedRun.fail([], { startedAt, finishedAt: startedAt, args: [], status: 'error', mode: 'live' }), true);
+  const hist = await new RunHistory(async () => dir).list();
+  assert.equal(hist.length, 1);
+  assert.equal(hist[0].status, 'error');
+
+  const r1 = await RunArchive.start(dir, '2026-01-01T00:00:01.000Z');
+  const r2 = await RunArchive.start(dir, '2026-01-01T00:00:02.000Z');
+  const mkRow = (title: string): TestResult => ({
+    testCaseId: '1', runState: 'completed', executionMode: 'live', title, outcome: 'passed',
+    startedAt, finishedAt: startedAt, durationMs: 1, steps: [], artifacts: [],
+  });
+  await Promise.all([
+    r1.finish([mkRow('RunOneOnly')], { startedAt, args: [], status: 'passed', mode: 'live' }),
+    r2.finish([mkRow('RunTwoOnly')], { startedAt, args: [], status: 'passed', mode: 'live' }),
+  ]);
+  const latest = JSON.parse(await readFile(join(dir, 'latest.json'), 'utf8')) as { id: string };
+  const winnerMarker = latest.id === r1.id ? 'RunOneOnly' : 'RunTwoOnly';
+  for (const name of REPORT_FILES) {
+    assert.match(await readFile(join(dir, name), 'utf8'), new RegExp(winnerMarker), `${name} must belong to latest.json (${latest.id})`);
+  }
 });

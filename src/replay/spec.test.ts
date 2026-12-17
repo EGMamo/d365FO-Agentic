@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { describe, it } from 'node:test';
 import type { AppConfig } from '../config/index.js';
+import { caseFingerprint } from '../core/verdict.js';
 import type { TestCase } from '../testing/types.js';
 import { dataRows, ensureTestProject, renderSpec, replayDataKeys, substituteLiterals, writeSpec } from './spec.js';
 
@@ -104,5 +105,43 @@ export async function waitForD365(page: Page): Promise<void> { await page.waitFo
     });
     const errors = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, ' '));
     assert.deepEqual(errors, []);
+  });
+
+  it('replaces legacy specs without fingerprints (with backup), tolerates CRLF, and keys fingerprints by default company', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'd365-codegen-legacy-'));
+    const cfg = { ...cfgAt(dir), D365_COMPANY: 'USMF' };
+    const tc = { ...testCase(), steps: [{ index: 1, action: 'Open', expected: 'Opened' }], sourceSteps: [{ index: 1, action: 'Open', expected: 'Opened' }] };
+    assert.notEqual(caseFingerprint(tc, 'USMF'), caseFingerprint(tc, 'GBSI'));
+    assert.equal(caseFingerprint({ ...tc, legalEntity: 'DEMF' }, 'USMF'), caseFingerprint({ ...tc, legalEntity: 'DEMF' }, 'GBSI'));
+
+    const files = writeSpec({
+      cfg, testCase: tc, rows: [{ Customer: 'US-001' }], recordedRow: 0,
+      setup: [], steps: [{ index: 1, code: ["await expect(page.getByText('ok')).toBeVisible();"] }], vars: [],
+      result: { outcome: 'passed', summary: 'ok' },
+    });
+    // Strip the fingerprint header to simulate a pre-PR spec file.
+    const generated = await readFile(files.specFile, 'utf8');
+    const legacy = generated.split('\n').slice(1).join('\n');
+    await writeFile(files.specFile, legacy, 'utf8');
+    writeSpec({
+      cfg, testCase: tc, rows: [{ Customer: 'US-001' }], recordedRow: 0,
+      setup: [], steps: [{ index: 1, code: ["await expect(page.getByText('replaced')).toBeVisible();"] }], vars: [],
+      result: { outcome: 'passed', summary: 'ok' },
+    });
+    const replaced = await readFile(files.specFile, 'utf8');
+    assert.ok(replaced.startsWith('// Case fingerprint: ' + caseFingerprint(tc, 'USMF')));
+    assert.match(replaced, /replaced/);
+    const testsDirEntries = await readdir(path.join(dir, 'tests'));
+    assert.equal(testsDirEntries.filter((f) => f.endsWith('.bak')).length, 1);
+
+    // Converting line endings to CRLF keeps the spec current without triggering another backup/rewrite.
+    await writeFile(files.specFile, replaced.replace(/\r?\n/g, '\r\n'), 'utf8');
+    writeSpec({
+      cfg, testCase: tc, rows: [{ Customer: 'US-001' }], recordedRow: 0,
+      setup: [], steps: [{ index: 1, code: ["await expect(page.getByText('should-not-overwrite')).toBeVisible();"] }], vars: [],
+      result: { outcome: 'passed', summary: 'ok' },
+    });
+    assert.doesNotMatch(await readFile(files.specFile, 'utf8'), /should-not-overwrite/);
+    assert.equal((await readdir(path.join(dir, 'tests'))).filter((f) => f.endsWith('.bak')).length, 1);
   });
 });
