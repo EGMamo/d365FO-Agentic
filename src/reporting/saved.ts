@@ -18,15 +18,19 @@ export async function readSavedResults(input: string, legacyLive = false) {
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
   const mode = meta?.args?.includes('--dry-run') ? 'dry-run' : meta?.mode ?? (legacyLive ? 'live' : undefined);
   assertPublishable(results, mode, meta?.status);
+  let legacyHistoryDir: string | undefined;
   if (id) {
     if (!meta || meta.id !== id || JSON.stringify(results) !== JSON.stringify(JSON.parse(await readFile(join(dir, 'results.json'), 'utf8')))) {
       throw new Error('Could not match results to their original run.');
     }
     await verifyEvidence(dir, results);
   } else {
+    if (meta && isRunId(meta.id) && dir === resolve(dir, '..', meta.id) && path === join(dir, 'results.json')) {
+      legacyHistoryDir = dir;
+    }
     // Mutable legacy paths may now refer to a different case execution.
     if (results.some(r => r.artifacts?.length)) console.warn('Legacy evidence is unavailable. Only outcomes will be uploaded.');
     for (const row of results) { row.executionMode ??= 'live'; row.artifacts = []; }
   }
-  return { results, meta, dir: id ? dir : undefined };
+  return { results, meta, dir: id ? dir : legacyHistoryDir };
 }

@@ -258,16 +258,20 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
   const choice = c => c.points?.length === 1 ? c.points[0].id : tests.points.get(c.id);
   $('dryRun').onchange = $('allIterations').onchange = () => updateRunButton();
   function review(selected) {
-    const company = state.profiles.find(p => p.name === state.active)?.company;
+    const activeProfile = state.profiles.find(p => p.name === state.active);
+    const defaultCompany = activeProfile?.effectiveCompany || activeProfile?.company || 'USMF';
     const mode = $('dryRun').checked ? 'Diagnostic · local only' : 'Live run';
     const rows = hasRows(selected) ? ($('allIterations').checked ? ' · All rows' : ' · First row') : '';
     const summary = el('div', { class: 'review-summary' },
-      el('strong', {}, [state.active || 'No environment', company].filter(Boolean).join(' · ')),
+      el('strong', {}, [state.active || 'No environment', state.active ? defaultCompany : ''].filter(Boolean).join(' · ')),
       el('div', { class: 'help' }, mode + rows));
     let nextSelect = 0;
     const order = el('ol', { class: 'run-order' }, selected.map(c => {
+      const effectiveCompany = c.legalEntity || defaultCompany;
+      const companyText = c.legalEntity && c.legalEntity !== defaultCompany ? `Company ${effectiveCompany} (override)` : `Company ${effectiveCompany}`;
       const item = el('li', {}, c.title || c.id);
       if (c.points?.length > 1) {
+        item.append(el('div', { class: 'help' }, companyText));
         const select = el('select', { 'aria-label': 'Configuration for ' + c.id,
           onchange: e => {
             tests.points.set(c.id, Number(e.target.value));
@@ -279,8 +283,9 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
         const index = nextSelect++;
         select.value = choice(c) || '';
         item.append(select);
-      } else if (c.points?.length) item.append(el('div', { class: 'help' }, c.points[0].name || 'Point ' + choice(c)));
-      else if (tests.source === 'devops') item.append(el('div', { class: 'help' }, 'No test point · local results only'));
+      } else if (c.points?.length) item.append(el('div', { class: 'help' }, `${companyText} · ${c.points[0].name || 'Point ' + choice(c)}`));
+      else if (tests.source === 'devops') item.append(el('div', { class: 'help' }, `${companyText} · No test point · local results only`));
+      else item.append(el('div', { class: 'help' }, companyText));
       return item;
     }));
     $('runReview').replaceChildren(summary, selected.length ? order : el('p', { class: 'muted' }, 'Select cases to see the run order.'));

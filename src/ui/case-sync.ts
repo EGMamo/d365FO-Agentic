@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { join, normalize } from 'node:path';
+import { readFile, unlink } from 'node:fs/promises';
+import { join, normalize, sep } from 'node:path';
 import { TestCaseFileError, TestCaseFiles, validateDraft } from '../testing/store.js';
 import type { AzureDevOpsClient } from '../devops/client.js';
 import type { Content } from '../devops/authoring.js';
@@ -27,8 +27,18 @@ export class CaseSync {
     const profile = body.profileId;
     const dir = typeof body.dir === 'string' ? body.dir.trim() : '';
     const file = typeof body.file === 'string' ? body.file : '';
-    const path = (name: string) => join(this.home, 'case-link-' + hash([profile, normalize(dir), name]) + '.json');
-    const original = file ? await this.files.read(dir, file) : undefined;
+    const canonicalDir = file || body.direction === 'pull' ? this.files.resolveDir(dir) : '';
+    const linkPath = (name: string) => join(this.home, 'case-link-' + hash([profile, canonicalDir, name]) + '.json');
+    const legacyPaths = (name: string) => {
+      const rel = canonicalDir ? this.files.relativeDir(canonicalDir) : '';
+      const relOrDot = rel || '.';
+      const candidates = [normalize(dir), rel, relOrDot, relOrDot + sep].filter(Boolean);
+      const primary = linkPath(name);
+      return [...new Set(candidates.map(d => join(this.home, 'case-link-' + hash([profile, d, name]) + '.json')))].filter(p => p !== primary);
+    };
+    const loaded = file ? await this.files.readWithRaw(dir, file) : undefined;
+    const original = loaded?.draft;
+    const originalRaw = loaded?.raw;
     if (original && body.direction === 'pull') {
       const known = new Set(['id', 'title', 'steps', 'tags', 'priority', 'module', 'area', 'legalEntity', 'preconditions']);
       if (Object.keys(original).some(k => !known.has(k)) || original.steps.some(s => Object.keys(s).some(k => !['index', 'action', 'expected'].includes(k)))) {
@@ -37,9 +47,21 @@ export class CaseSync {
     }
     const local = original && validateDraft(original);
     let link: Link | undefined;
+    let legacyLinkPath: string | undefined;
     if (file) {
-      try { link = JSON.parse(await readFile(path(file), 'utf8')); }
-      catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+      try { link = JSON.parse(await readFile(linkPath(file), 'utf8')); }
+      catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+        for (const candidate of legacyPaths(file)) {
+          try {
+            link = JSON.parse(await readFile(candidate, 'utf8'));
+            legacyLinkPath = candidate;
+            break;
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+          }
+        }
+      }
       if (link && link.destination !== destination) throw new TestCaseFileError('The linked Azure project changed. Restore the original project before syncing.', 409);
       if (!link && !body.plan) return { needsTarget: true };
     }
@@ -51,14 +73,17 @@ export class CaseSync {
     if (remote && !file && remote.rev !== body.rev) throw new TestCaseFileError('Azure changed. Reload the suite before continuing.', 409);
     const pull = body.direction === 'pull';
     if (pull && !remote) throw new TestCaseFileError('Choose an existing Azure case to import.');
+    const remoteDraft = body.draft && typeof body.draft === 'object' && !Array.isArray(body.draft)
+      ? { ...(body.draft as Record<string, unknown>), id: id ? 'ADO-' + id : 'ADO-NEW' }
+      : body.draft;
     const draft = pull ? validateDraft({ ...local, ...content(remote!), id: local?.id ?? 'ADO-' + id })
-      : local ?? validateDraft(body.draft);
+      : local ?? validateDraft(remoteDraft);
     const changed = link && local && hash(content(local)) !== link.base;
     const newer = link && remote?.rev !== link.rev;
     const status = !link ? 'Unlinked' : newer ? changed ? 'Conflict' : 'Azure changes' : changed ? 'Local changes' : 'Synced';
     const view = { destination, plan, suite, id, status, rev: remote?.rev, local: local && content(local),
       azure: remote && content(remote), proposed: content(draft), pull, dir, file };
-    const digest = hash([profile, view, original, link]);
+    const digest = hash([profile, view, original, originalRaw, link]);
     if (!body.token) {
       const token = randomUUID();
       this.preview = { token, digest, expires: Date.now() + 300_000 };
@@ -72,7 +97,7 @@ export class CaseSync {
     let savedFile = file;
     let item = remote && { id: remote.id, rev: remote.rev };
     if (pull) {
-      savedFile = (await this.files.save(dir, draft, file || undefined)).file;
+      savedFile = (await this.files.save(dir, draft, file || undefined, file ? { expectedRaw: originalRaw } : undefined)).file;
     } else if (!remote || hash(content(remote)) !== hash(content(draft))) {
       try { item = await client.saveCase(draft, remote); }
       catch (e) {
@@ -83,8 +108,9 @@ export class CaseSync {
     if (!item) throw new TestCaseFileError('Missing Azure case ID.');
     if (savedFile) {
       const next: Link = { destination, plan, suite, ...item, base: hash(content(draft)) };
-      try { await atomicWrite(path(savedFile), JSON.stringify(next)); }
+      try { await atomicWrite(linkPath(savedFile), JSON.stringify(next)); }
       catch { throw new TestCaseFileError('Case ' + item.id + ' was saved but the local link failed. Check both copies before retrying.', 409); }
+      if (legacyLinkPath) await unlink(legacyLinkPath).catch(() => {});
     }
     if (!remote) {
       try { await client.attachCase(plan, suite, item.id); }

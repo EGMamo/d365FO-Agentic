@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import type { StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 
 /** Use the template so changing a parameter value does not invalidate the recording. */
-export function caseFingerprint(tc: TestCase): string {
+export function caseFingerprint(tc: TestCase, defaultCompany?: string): string {
+  const company = tc.legalEntity ?? defaultCompany;
   const steps = (tc.sourceSteps ?? tc.steps).map(s => [s.index, s.action, s.expected ?? '', s.actionPath, s.sharedStepId]);
-  return createHash('sha256').update(JSON.stringify([tc.source, tc.id, tc.rev, tc.preconditions, tc.legalEntity, steps])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([tc.source, tc.id, tc.rev, tc.preconditions, company, steps])).digest('hex');
 }
 
 export function publicationBlock(rows: TestResult[], mode?: string, status?: string): string | undefined {

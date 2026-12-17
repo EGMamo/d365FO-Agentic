@@ -328,7 +328,7 @@ export class AgentOrchestrator {
     const category = classifyFailure(result);
     return {
       ...result, testCaseId: tc.id, title: tc.title,
-      metrics: this.tools.metrics, caseFingerprint: caseFingerprint(tc),
+      metrics: this.tools.metrics, caseFingerprint: caseFingerprint(tc, this.cfg.D365_COMPANY),
       executionMode: this.cfg.AGENT_DRY_RUN ? 'diagnostic' : result.replay?.outcome === 'passed' ? 'replay' : 'live',
       executionState: result.interrupted ? 'interrupted' : 'completed',
       ...(this.cfg.AGENT_DRY_RUN && result.outcome === 'passed' ? { outcome: 'skipped' as const } : {}),

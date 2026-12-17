@@ -112,6 +112,8 @@ export interface TestResult {
   artifacts: string[]; // absolute paths to screenshots / traces / logs / generated replay files
   specFile?: string;
   dataFile?: string;
+  archivedSpecFile?: string;
+  archivedDataFile?: string;
   errorMessage?: string;
   /** Why the test did not pass (see `classifyFailure`). Absent for passed and skipped tests. */
   failureCategory?: FailureCategory;
