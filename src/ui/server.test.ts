@@ -618,12 +618,12 @@ describe('OpenAPI integration endpoint', () => {
     for (const id of ['TC-1', 'TC-2']) await new TestCaseFiles(dir).save('cases', { id, title: id, steps: [{ action: 'Read a list' }] });
     assert.equal(((await (await tcall('/results')).json()) as any).error !== undefined, true);
     assert.equal((await tcall('/runs', { method: 'POST', body: JSON.stringify({ source: 'devops', plan: '1;x' }) })).status, 400);
-    assert.equal((await tcall('/runs', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases', dryRun: true }) })).status, 200);
+    assert.equal((await tcall('/runs', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases', dryRun: false }) })).status, 200);
     // One call waits for the run to end and hands back its results, so the chat needs no second call.
     const followed = (await (await tcall('/runs/current?waitSeconds=30&tail=5')).json()) as any;
     const run = followed.run;
     assert.equal(run.status, 'passed');
-    assert.ok(run.log.some((l: string) => /ran run --local cases --dry-run/.test(l)));
+    assert.ok(run.log.some((l: string) => /ran run --local cases --case TC-1,TC-2/.test(l)));
     assert.equal(run.progress.total, 2);
     assert.deepEqual(followed.results.totals, { total: 2, passed: 1, failed: 1, blocked: 0, skipped: 0 });
     assert.match(followed.next, /finished and its results are included/);
@@ -742,7 +742,7 @@ describe('atomic job reservations and native tool approval', () => {
       { testCaseId: 'TC-2', title: 'Two', outcome: 'failed', steps: [], durationMs: 1 },
     ]));
     savedId = (await new RunHistory(async () => reportDir).record({
-      profile: 'Alpha', profileId, status: 'failed', args: ['run', '--local', 'cases'], startedAt: new Date(Date.now() - 5000).toISOString(),
+      profile: 'Alpha', profileId, mode: 'live', status: 'failed', args: ['run', '--local', 'cases'], startedAt: new Date(Date.now() - 5000).toISOString(),
     }, 41)).id;
     for (const id of ['TC-1', 'TC-2']) await new TestCaseFiles(dir).save('cases', { id, title: id, steps: [{ action: 'Read a list' }] });
     await writeFile(join(dir, 'cli.mjs'), [
@@ -896,6 +896,7 @@ describe('atomic job reservations and native tool approval', () => {
     await wait((s) => s?.settled);
     assert.match(await readFile(join(dir, 'spawned.log'), 'utf8'), /--plan 101 --suite 202 --case 12/);
     await history.update(savedId, { mode: 'dry-run' });
+    assert.equal((await call(`/api/history/${savedId}/upload`, 'POST', {})).status, 400);
     const dry = await (await call(`/api/history/${savedId}`)).json() as any;
     assert.deepEqual(dry.suggestions, []);
   });

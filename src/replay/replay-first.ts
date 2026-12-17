@@ -1,3 +1,6 @@
+import { hasCode, replayableStep } from './checks.js';
+export { replayableStep } from './checks.js';
+import { caseFingerprint } from '../core/verdict.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { StepResult, TestCase } from '../testing/types.js';
@@ -24,11 +27,7 @@ export type ReplayPlanResult = { plan: ReplayPlan } | { skip: string };
 
 const STEP_OPEN = /^ {4}await test\.step\((.+), async \(\) => \{$/;
 const STEP_CLOSE = '    });';
-const NOTHING_RECORDED = /^\/\/ (?:TODO: no browser actions were recorded|Step was skipped during recording)/;
 const COMMENT = /^\/\/ (?:Action|Expected): /;
-/** A statement that checks the page: an assertion from a browser_verify_* call, or a wait for text to appear. */
-const CHECK = /\bexpect\(|\.waitFor\(\{\s*state:\s*'visible'/;
-
 /** Splits a generated spec into its setup block and step blocks. Returns undefined for a file the app did not write. */
 export function parseRecordedSpec(source: string): { setup: string[]; steps: Map<number, string[]> } | undefined {
   const lines = source.split(/\r?\n/);
@@ -77,6 +76,9 @@ export function loadReplayPlan(cfg: ReplayProjectConfig & { testsDir: string }, 
   if (!fs.existsSync(specFile)) return { skip: 'no recording yet' };
   const source = fs.readFileSync(specFile, 'utf8');
   if (source.includes('test.fixme(`TC ')) return { skip: 'the recording did not pass (fixme)' };
+  if (!source.startsWith('// Case fingerprint: ' + caseFingerprint(tc) + '\n')) {
+    return { skip: 'the case changed or this recording predates compatibility checks' };
+  }
   const parsed = parseRecordedSpec(source);
   if (!parsed) return { skip: 'the recording is not in the generated format' };
   const index = (tc.parameters?.row ?? 1) - 1;
@@ -96,18 +98,6 @@ export function loadReplayPlan(cfg: ReplayProjectConfig & { testsDir: string }, 
     return { skip: 'the selected row is missing a recorded parameter' };
   }
   return { plan: { specFile, ...parsed, data } };
-}
-
-const hasCode = (lines: string[]): boolean => lines.some((l) => l.trim() && !l.trim().startsWith('//'));
-
-/**
- * The step-level gate: a step is only replayed when its recording has code, and, when the step has an expected
- * result, a recorded check of it. Otherwise "the actions ran" would be reported as a verified result.
- */
-export function replayableStep(lines: string[] | undefined, expected: string | undefined): { ok: true } | { ok: false; reason: string } {
-  if (!lines || !hasCode(lines) || lines.some((l) => NOTHING_RECORDED.test(l.trim()))) return { ok: false, reason: 'the recording has no actions for this step' };
-  if (expected?.trim() && !lines.some((l) => CHECK.test(l))) return { ok: false, reason: 'the recording has no check of this step\'s expected result' };
-  return { ok: true };
 }
 
 /** The generated helper waitForD365, inlined: the run-code sandbox has only `page`. */

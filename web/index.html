@@ -52,11 +52,12 @@
             ><button data-source="devops" aria-pressed="false">Azure DevOps</button>
           </div>
         </div>
-        <div class="card">
+        <div class="test-workspace">
+        <div class="card library">
+          <div class="row library-heading"><h2 class="grow">Case library</h2><button id="newCase">New case</button></div>
           <div class="row" id="localSource">
             <input id="caseDir" class="grow" aria-label="Test-case folder" placeholder="Test-case folder" value="examples/testcases" />
             <button id="loadCases" class="primary">Load cases</button>
-            <button id="newCase">New case</button>
           </div>
           <div class="row" id="devopsSource" hidden>
             <input id="plan" list="planList" placeholder="Test plan ID" aria-label="Test plan" inputmode="numeric" />
@@ -71,11 +72,15 @@
             <span id="caseCount" class="muted" role="status"></span>
           </div>
           <div id="caseList"></div>
+        </div>
+        <aside class="card review" aria-label="Run review">
+          <h2>Run review</h2>
+          <div id="runReview"></div>
           <div id="runSetup" class="row" hidden>
             <span id="runHint"></span>
             <button id="runSettings" class="link">Open Settings</button>
           </div>
-          <div class="sticky-actions row" id="runActions" hidden>
+          <div class="row" id="runActions" hidden>
             <span id="selectedCount" class="muted" role="status"></span>
             <button id="onlyShown" class="link" hidden>Select only shown</button>
             <button id="clearSelection" class="link">Clear selection</button>
@@ -88,6 +93,7 @@
             >
             <button id="runSelected" class="primary">Run</button>
           </div>
+        </aside>
         </div>
       </section>
 

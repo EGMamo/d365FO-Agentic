@@ -6,7 +6,7 @@ import type { TestResult } from '../testing/types.js';
 
 const cfg = { AZDO_ORG_URL: 'https://dev.azure.com/contoso', AZDO_PROJECT: 'ERP', AZDO_PAT: 'pat', AZDO_AUTH: 'pat', AZDO_HTTP_TIMEOUT_MS: 5000, AZDO_HTTP_MAX_RETRIES: 0, AZDO_HTTP_RETRY_BASE_MS: 1 } as AppConfig;
 const row = (n: number, outcome: TestResult['outcome']): TestResult => ({
-  testCaseId: '38', title: 'Create order', rev: 4, testPointId: 12, iteration: { row: n, count: 2 }, outcome,
+  executionMode: 'live', testCaseId: '38', title: 'Create order', rev: 4, testPointId: 12, iteration: { row: n, count: 2 }, outcome,
   runState: outcome === 'passed' ? 'completed' : 'failed', startedAt: `2026-01-01T00:00:0${n}.000Z`, finishedAt: `2026-01-01T00:00:0${n + 1}.000Z`, durationMs: 1000,
   steps: [{ index: 1, status: outcome === 'passed' ? 'passed' : 'failed', actionPath: '0000000b0000000f', observed: `row ${n}`, durationMs: 1000 }], artifacts: [],
   ...(outcome === 'failed' ? { errorMessage: 'wrong status' } : {}),

@@ -295,7 +295,7 @@ test('keeps the reports readable after deleting and reusing an environment name'
     { testCaseId: '11', title: 'Purchase order', steps: [], outcome: 'passed', suggestedParameters: [{ name: 'Company', value: 'USMF' }] },
   ]));
   await new RunHistory(async () => dir).record({
-    profileId: activeId, profile: 'demo', args: ['run', '--plan', '100', '--suite', '101'],
+    profileId: activeId, profile: 'demo', mode: 'live', args: ['run', '--plan', '100', '--suite', '101'],
     startedAt: new Date(Date.now() - 10000).toISOString(), status: 'passed',
   }, 1);
   await app.click('[data-tab=results]');

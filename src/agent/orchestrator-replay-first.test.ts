@@ -72,6 +72,8 @@ describe('replay first, agent on a miss', () => {
     const h = harness(cfg, page);
     const result = await h.run();
     assert.equal(result.outcome, 'passed');
+    assert.equal(result.executionMode, 'replay');
+    assert.equal(result.replay?.outcome, 'passed');
     assert.equal(h.asked.length, 0, 'no model call at all: no budget, no preflight, no turns');
     assert.deepEqual(result.usage, { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, modelMs: 0 });
     assert.deepEqual(result.steps.map((s) => [s.index, s.status, s.verified]), [[1, 'passed', undefined], [2, 'passed', true], [3, 'passed', true]]);

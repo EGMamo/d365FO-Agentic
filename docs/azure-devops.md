@@ -21,7 +21,7 @@ Set `AZDO_PAT`. When a token is set it is used; to switch to your Microsoft acco
 
 Required scopes:
 
-- **Work Items** — Read (to read the test case work items and their steps)
+- **Work Items** — Read for discovery. Use Read & Write for case authoring or parameter save-back.
 - **Test Management** — Read & Write (to list suite test cases, create test runs, publish results, upload attachments)
 
 ## Environment
@@ -36,7 +36,7 @@ AZDO_TEST_PLAN_ID=1234
 AZDO_TEST_SUITE_ID=5678
 ```
 
-`--plan` and `--suite` on `discover` and `run` override the plan and suite ids; `--plan` on `upload` overrides the plan id. Requests time out after `AZDO_HTTP_TIMEOUT_MS` (default 60 s) and are retried up to `AZDO_HTTP_MAX_RETRIES` times (default 3) with a backoff starting at `AZDO_HTTP_RETRY_BASE_MS` (default 800 ms).
+`--plan` and `--suite` on `discover` and `run` override the plan and suite ids; Planned results retain their original plan and Azure project. For local cases you can choose a plan with `upload --plan`. Read requests time out after `AZDO_HTTP_TIMEOUT_MS` (default 60 s) and are retried up to `AZDO_HTTP_MAX_RETRIES` times (default 3) with a backoff starting at `AZDO_HTTP_RETRY_BASE_MS` (default 800 ms).
 
 ## Test cases
 
@@ -46,7 +46,19 @@ The case's **Parameter values** (`Microsoft.VSTS.TCM.Parameters` and `Microsoft.
 
 In app-owned Chat, `list_devops_plans` lists the project's test plans with their ids and root suites, and `list_devops_suites` the suites of one plan (read only). `d365fo-agent discover --plan <id> --suite <id>` lists what would run; `--output <file>` writes the parsed cases as JSON.
 
+## Review and sync cases
+
+In **Tests**, open a static suite and choose **New case** or open an existing case. The review shows the destination, revision, title and steps before a write. For a local copy, choose **Import linked copy**. From a saved local case, choose **Publish to Azure** to create a case or update its linked copy. **Refresh from Azure** replaces the local title and steps after confirmation. Deleting a local file leaves Azure unchanged.
+
+Links are stored in the app home for the selected profile, folder and filename. Keep the file in place. The preview identifies local changes, Azure changes and conflicts. Compare both versions before choosing which one to keep. Cancel to merge manually. The app checks both copies again at confirmation and uses a revision test on updates. It performs no background writes. Chat cannot edit cases.
+
+The editor supports plain-text steps in static suites. Use Azure DevOps for rich formatting, shared steps, attachments and parameter tables. If adding a newly created case to a suite fails, use the ID in the error to check membership and add the existing work item. If creation times out, search for the title before retrying.
+
 ## Runs & results
+
+Discovery loads work items in groups of at most 200. When a case has multiple test points, choose one in **Run review**. In the CLI, use the point IDs printed by `discover`, for example `run --plan 1234 --suite 5678 --case 42 --case-point 42:901`. Repeat the option for other cases. Failed-case reruns retain the selected points. A planned run with a missing test point stays local.
+
+
 
 **Results** compares outcomes by case ID and data row. Rerunning failures uses the original source and the currently active environment. Check the destination in the confirmation dialog. To retry an individual row from the CLI, use `d365fo-agent run --plan 1234 --suite 5678 --case 42 --case-row 42:2`. Rows start at 1.
 
@@ -54,16 +66,20 @@ Run history records the plan and suite used, including defaults from the profile
 
 Uploads and parameter saves use the environment that owns the saved run. Renaming that environment preserves the link. Deleting it makes these actions unavailable for runs linked by profile ID, even if a new environment has the same name. For runs without an owner, **Results** asks you to confirm the current destination. If the active environment changes before submission, reopen the run and confirm again.
 
-Both CLI commands read the owner from `meta.json` beside the `--input` file. An explicit `--profile` selects a different destination. Check the project before overriding the saved owner.
+Both CLI commands resolve the owner from the saved run, including when `--input` points at the latest export. An explicit `--profile` must still match the original Azure destination when recorded. For an older report with unknown mode, use `--legacy-live` only if you verified it was a live run. Legacy uploads omit evidence whose origin cannot be established.
 
 `d365fo-agent run --upload` (after the run) or `d365fo-agent upload --input results.json` will:
 
 1. Create a new automated Test Run under the configured Test Plan, state InProgress.
-2. Publish one Test Result per test case, mapped to Passed / Failed / Blocked / NotExecuted (skipped), with duration and error message. Multiple parameter rows become `iterationDetails` on that one result (with `actionResults` and a worst-outcome rollup), not duplicate independent case results. Servers that reject iteration details receive the case-level fallback. A result is linked to its test case when the case id is numeric (an Azure DevOps work item id); local cases with other ids are published by title only. The existing first-test-point/service mapping is retained; full multi-configuration coverage is not claimed.
+2. Publish one Test Result per test case, mapped to Passed / Failed / Blocked / NotExecuted (skipped), with duration and error message. Multiple parameter rows become `iterationDetails` on that one result (with `actionResults` and a worst-outcome rollup), not duplicate independent case results. Servers that reject iteration details receive the case-level fallback. A result is linked to its test case when the case id is numeric (an Azure DevOps work item id); local cases with other ids are published by title only. The selected point is included for each planned case.
 3. Attach the artifacts the agent captured for each case (screenshots, Playwright traces).
 4. Mark the Test Run as Completed.
 
-Cases stopped by Ctrl+C are not published, and a run aborted by a model-provider outage is not uploaded. A failed attachment upload is logged and skipped; it does not fail the upload. AI-free replay uses the same explicit publisher and will not upload stale or interrupted results; see [recording and replay](replay.md).
+Diagnostics, interrupted runs and provider outages cannot be uploaded. The saved-run publisher verifies report and attachment hashes, then checkpoints progress in `publication.json`. Retrying a completed upload returns the existing receipt. A confirmed rejection can be corrected and resumed. An attachment failure leaves the run incomplete. If Azure accepted only case outcomes, Results shows a warning.
+
+The client retries reads only. If a write loses its reply, check the run and its results in Azure before taking further action. An uncertain write or a lock left by a stopped process requires manual reconciliation. Keep the journal and evidence intact. Standalone `replay --upload` only uses fresh replay results and does not maintain a saved-run journal.
+
+API references include [Work Items Update](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/update?view=azure-devops-rest-7.1), [Work Items List](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/list?view=azure-devops-rest-7.1) and the Microsoft [Test Plan client](https://github.com/microsoft/azure-devops-node-api/blob/master/api/TestPlanApi.ts).
 
 ## Troubleshooting
 

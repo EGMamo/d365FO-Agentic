@@ -300,11 +300,13 @@ export interface RunComparison {
 
 /** How a run's outcomes changed against an earlier run. Skipped and interrupted cases establish no verdict. */
 export function compareResults(current: TestResult[], previous: TestResult[], previousId: string): RunComparison {
-  const key = (r: TestResult) => `${r.testCaseId}:${r.iteration?.row ?? 1}`;
-  const before = new Map(previous.filter((r) => !r.interrupted && r.outcome !== 'skipped').map((r) => [key(r), r.outcome]));
+  const key = (r: TestResult) => JSON.stringify([r.testCaseId, r.iteration?.row ?? 1, r.testPointId, r.company]);
+  const comparable = (r: TestResult) => !r.interrupted && r.outcome !== 'skipped' && r.executionMode !== 'diagnostic' &&
+    (!r.executionState || r.executionState === 'completed');
+  const before = new Map(previous.filter(comparable).map((r) => [key(r), r.outcome]));
   const out: RunComparison = { previous: previousId, fixed: [], regressed: [], stillFailing: [], added: [], unchanged: 0 };
   for (const r of current) {
-    if (r.interrupted || r.outcome === 'skipped') continue;
+    if (!comparable(r)) continue;
     const was = before.get(key(r));
     const label = r.iteration && r.iteration.count > 1 ? `${r.testCaseId} (row ${r.iteration.row})` : r.testCaseId;
     if (was === undefined) out.added.push(label);

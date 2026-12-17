@@ -1,3 +1,4 @@
+import { atomicWrite } from '../utils/atomic.js';
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { RunSource } from '../core/runner.js';
@@ -19,6 +20,11 @@ export interface RunMeta {
   args: string[];
   /** Absent on older runs and jobs that failed before discovery. */
   source?: RunSource;
+  company?: string;
+  destination?: string;
+  metrics?: Record<string, number>;
+  publishWarnings?: string[];
+  publishState?: 'pending' | 'publishing' | 'completed' | 'partial' | 'uncertain';
   /** The profile the run belongs to (display name when it ran) and its permanent id. Uploads use this profile. */
   profile?: string | null;
   profileId?: string | null;
@@ -69,7 +75,10 @@ export class RunHistory {
     await mkdir(dest, { recursive: true });
     const started = new Date(meta.startedAt).getTime();
     let full: RunMeta = { ...meta, id };
-    for (const f of REPORT_FILES) {
+    // The fallback is only for legacy CLIs. Never adopt another execution's latest export.
+    const archived = await readFile(join(src, 'results.json'), 'utf8')
+      .then(text => !!JSON.parse(text)?.[0]?.runId).catch(() => false);
+    for (const f of archived ? [] : REPORT_FILES) {
       try {
         if (Math.ceil((await stat(join(src, f))).mtimeMs) < started) continue;
         await copyFile(join(src, f), join(dest, f));
@@ -110,7 +119,7 @@ export class RunHistory {
   async update(id: string, patch: Partial<RunMeta>): Promise<void> {
     const m = await this.meta(id);
     if (!m) return;
-    await writeFile(join(await this.dir(), id, 'meta.json'), JSON.stringify({ ...m, ...patch, id }, null, 2));
+    await atomicWrite(join(await this.dir(), id, 'meta.json'), JSON.stringify({ ...m, ...patch, id }, null, 2));
   }
 
   /** Absolute path of one of a run's report files, if it exists. */
@@ -131,9 +140,12 @@ export class RunHistory {
     return true;
   }
 
-  private async prune(): Promise<void> {
+  async prune(): Promise<void> {
     const all = await this.list();
-    for (const old of all.slice(MAX_KEPT)) await this.delete(old.id);
+    for (const old of all.slice(MAX_KEPT)) {
+      if (old.publishState && old.publishState !== 'completed') continue;
+      await this.delete(old.id);
+    }
   }
 }
 
@@ -226,6 +238,8 @@ export class HistoryIndex {
     const me = all[at];
     const owner = me.profileId ?? me.profile ?? null;
     for (const m of all.slice(at + 1)) {
+      if (m.mode === 'dry-run' || m.args?.includes('--dry-run') || m.status === 'error' || m.status === 'stopped') continue;
+      if (m.destination && me.destination && m.destination !== me.destination) continue;
       if ((m.profileId ?? m.profile ?? null) === owner && m.totals?.total && (await this.file(m.id, 'results.json'))) return m;
     }
     return undefined;

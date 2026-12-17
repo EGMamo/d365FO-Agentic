@@ -64,9 +64,10 @@ describe('assertion discipline', () => {
     assert.equal(result.outcome, 'blocked');
   });
 
-  it('leaves dry runs alone, since nothing can be verified there', async () => {
+  it('reports a diagnostic without a business pass', async () => {
     const { result } = await run([finish()], { AGENT_DRY_RUN: true });
-    assert.equal(result.outcome, 'passed');
+    assert.equal(result.outcome, 'skipped');
+    assert.equal(result.executionMode, 'diagnostic');
   });
 
   it('unverifiedSteps requires a passing, verified result for each expected result', () => {

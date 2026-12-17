@@ -46,7 +46,7 @@ function toJUnit(results: TestResult[]): string {
   const cases = results
     .map((r) => {
       const t = (r.durationMs / 1000).toFixed(3);
-      const retryMeta = `attemptCount=${r.attemptCount ?? 1}; firstOutcome=${r.firstOutcome ?? r.outcome}; previousOutcome=${r.previousOutcome ?? 'n/a'}; finalOutcome=${r.outcome}${r.failureCategory ? `; category=${r.failureCategory}` : ''}${r.policyBlocks?.length ? `; guardrailBlocks=${r.policyBlocks.length}` : ''}${r.timeouts?.length ? `; timeouts=${r.timeouts.length}` : ''}${r.replay ? `; replay=${r.replay.outcome}${r.replay.step ? ` at step ${r.replay.step}` : ''}` : ''}`;
+      const retryMeta = `mode=${r.executionMode ?? 'unknown'}; attemptCount=${r.attemptCount ?? 1}; firstOutcome=${r.firstOutcome ?? r.outcome}; previousOutcome=${r.previousOutcome ?? 'n/a'}; finalOutcome=${r.outcome}${r.failureCategory ? `; category=${r.failureCategory}` : ''}${r.policyBlocks?.length ? `; guardrailBlocks=${r.policyBlocks.length}` : ''}${r.timeouts?.length ? `; timeouts=${r.timeouts.length}` : ''}${r.replay ? `; replay=${r.replay.outcome}${r.replay.step ? ` at step ${r.replay.step}` : ''}` : ''}`;
       let body = '';
       if (r.outcome === 'failed') {
         body = `<failure message="${xmlEscape(r.errorMessage ?? 'failed')}"${r.failureCategory ? ` type="${xmlEscape(r.failureCategory)}"` : ''}>${xmlEscape(r.errorMessage ?? '')}</failure><system-out>${xmlEscape(
@@ -132,7 +132,7 @@ h2{font-size:16px;margin:16px 0 6px}
 .triage{margin:0 0 16px;padding-left:20px;font-size:14px}
 .guard{margin-top:6px;padding:6px 8px;border-left:3px solid #c07a1f;background:#fff8ec;font-size:12px}
 </style></head><body>
-<h1>d365fo-agentic — test run</h1>
+<h1>d365fo-agentic — ${results.some(r => r.executionMode === 'diagnostic') ? 'Diagnostics only · business actions skipped' : 'test run'}</h1>
 <div class="summary">
   <div>Total: ${summary.total}</div>
   <div>Passed: ${summary.passed}</div>
