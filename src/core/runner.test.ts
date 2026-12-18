@@ -136,6 +136,8 @@ describe('runCases', () => {
     const latest = JSON.parse(await readFile(join(reports, 'latest.json'), 'utf8')) as { id: string };
     assert.equal(latest.id, saved);
     assert.equal(latest.id, emptyId);
+    // Nothing ran, so history must not show this run as passing.
+    assert.equal(JSON.parse(await readFile(join(reports, 'history', latest.id, 'meta.json'), 'utf8')).status, 'empty');
     assert.notEqual(latest.id, prior.id);
     assert.ok(!(await readdir(reports)).includes('latest.lock'));
     for (const name of REPORT_FILES) {

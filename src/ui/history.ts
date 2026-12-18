@@ -1,5 +1,6 @@
 import { atomicWrite } from '../utils/atomic.js';
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { RunSource } from '../core/runner.js';
 import type { TestResult } from '../testing/types.js';
@@ -11,6 +12,35 @@ import type { TestResult } from '../testing/types.js';
  */
 export const REPORT_FILES = ['results.json', 'report.html', 'results.junit.xml'] as const;
 export type ReportFile = (typeof REPORT_FILES)[number];
+/** A hold from another machine, or one that cannot be read, expires after this long. */
+export const RETAIN_LOCK_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Whether a run's retain.lock still protects it. A lock written on this machine expires as soon as its process
+ * is gone, so a crash mid-run does not keep that run out of pruning for ever.
+ */
+export async function retainHeld(path: string, now = Date.now()): Promise<boolean> {
+  let raw: string;
+  let modified: number;
+  try {
+    [raw, modified] = await Promise.all([readFile(path, 'utf8'), stat(path).then((s) => s.mtimeMs)]);
+  } catch {
+    return false;
+  }
+  let owner: { pid?: unknown; host?: unknown } = {};
+  try { owner = JSON.parse(raw); } catch { /* an older, empty lock */ }
+  if (typeof owner.pid === 'number' && owner.host === hostname()) {
+    try {
+      process.kill(owner.pid, 0);
+      return true;
+    } catch (e) {
+      // EPERM means the process exists but belongs to another user.
+      return (e as NodeJS.ErrnoException).code === 'EPERM';
+    }
+  }
+  return now - modified < RETAIN_LOCK_MAX_AGE_MS;
+}
+
 const RUN_ID = /^\d{8}-\d{6}-\d{1,6}$/;
 export const MAX_KEPT = 200;
 
@@ -149,14 +179,15 @@ export class RunHistory {
     } catch { /* no latest pointer yet */ }
     let names: string[] = [];
     try { names = (await readdir(await this.dir())).filter(isRunId); } catch { /* no history yet */ }
+    const dir = await this.dir();
     await Promise.all(names.map(async (id) => {
-      for (const lock of ['retain.lock', 'publish.lock']) {
-        try {
-          await stat(join(await this.dir(), id, lock));
-          keep.add(id);
-          return;
-        } catch { /* this run is not held */ }
-      }
+      // An interrupted upload keeps its lock until someone checks Azure, so publish.lock always protects the run.
+      try {
+        await stat(join(dir, id, 'publish.lock'));
+        keep.add(id);
+        return;
+      } catch { /* not publishing */ }
+      if (await retainHeld(join(dir, id, 'retain.lock'))) keep.add(id);
     }));
     const all = await this.list();
     for (const old of all.slice(MAX_KEPT)) {

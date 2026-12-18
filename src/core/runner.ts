@@ -117,7 +117,8 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
       const reportPaths = await archive.finish([], {
         ...baseMeta,
         finishedAt: new Date().toISOString(),
-        status: cfg.AGENT_DRY_RUN ? 'diagnostic' : 'passed',
+        // Nothing ran, so the run neither passed nor failed.
+        status: 'empty',
       });
       savedArchive = true;
       opts.onSaved?.(archive.id);

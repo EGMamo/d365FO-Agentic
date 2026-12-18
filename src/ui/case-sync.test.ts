@@ -11,7 +11,7 @@ it('compares both copies, expires stale previews, and preserves local metadata a
   const dir = await mkdtemp(join(tmpdir(), 'sync-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const files = new TestCaseFiles(dir);
-  const service = new CaseSync(dir, files);
+  const service = new CaseSync(dir, files, async () => ['uat']);
   const remote = { id: '40', rev: 3, title: 'Order', steps: [{ index: 1, action: 'Open' }], ids: [2], last: 2 };
   let writes = 0;
   const client = {
@@ -50,7 +50,7 @@ it('requires confirmation, consumes it once, and retains the created ID on a sui
   const dir = await mkdtemp(join(tmpdir(), 'case-create-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const files = new TestCaseFiles(dir);
-  const service = new CaseSync(dir, files);
+  const service = new CaseSync(dir, files, async () => ['uat']);
   const local = await files.save('cases', { id: 'A', title: 'Add order', steps: [{ action: 'Save' }] });
   const body = { dir: 'cases', file: local.file, profileId: 'uat', plan: '1', suite: '2', direction: 'push' };
   let writes = 0;
@@ -76,7 +76,7 @@ it('canonicalizes equivalent folder spellings, preserves legacy links, allows lo
   const dir = await mkdtemp(join(tmpdir(), 'sync-edge-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const files = new TestCaseFiles(dir);
-  const service = new CaseSync(dir, files);
+  const service = new CaseSync(dir, files, async () => ['uat']);
   const saved = await files.save('cases', { id: 'L1', title: 'Local title', steps: [{ action: 'Open' }] });
 
   // Seed a legacy link keyed by the uncanonical relative folder spelling.
@@ -135,7 +135,7 @@ it('drops canonical and legacy links when a case is deleted, and leaves another 
   const dir = await mkdtemp(join(tmpdir(), 'sync-recreate-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const files = new TestCaseFiles(dir);
-  const service = new CaseSync(dir, files);
+  const service = new CaseSync(dir, files, async () => ['uat']);
   const remote = { id: '77', rev: 2, title: 'Old Azure title', steps: [{ index: 1, action: 'Old step' }], ids: [1], last: 1 };
   const reviewed: Array<string | undefined> = [];
   let previous: unknown = 'not-called';
@@ -188,4 +188,67 @@ it('drops canonical and legacy links when a case is deleted, and leaves another 
   const kept = await service.handle(client, { profileId: 'uat', dir: 'cases', file: keep.file, direction: 'pull' });
   assert.ok('id' in kept);
   assert.equal(kept.id, '55');
+});
+
+it('keeps a link across app saves, but not for a file deleted and recreated outside the app', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sync-outside-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const files = new TestCaseFiles(dir);
+  const service = new CaseSync(dir, files, async () => ['uat']);
+  const remote = { id: '77', rev: 2, title: 'Azure title', steps: [{ index: 1, action: 'Azure step' }], ids: [1], last: 1 };
+  const reviewed: Array<string | undefined> = [];
+  let previous: unknown = 'not-called';
+  const client = {
+    destination: 'demo',
+    async reviewCase(_plan: string, _suite: string, id?: string) {
+      reviewed.push(id);
+      return id ? remote : undefined;
+    },
+    async saveCase(draft: { title: string }, prior?: { id: string }) {
+      previous = prior ?? null;
+      return { id: '99', rev: 1, title: draft.title };
+    },
+    async attachCase() {},
+  };
+
+  // Import Azure case 77 as a linked local file.
+  const body = { profileId: 'uat', plan: '1', suite: '2', dir: 'cases', id: '77', rev: 2, direction: 'pull' };
+  const preview = await service.handle(client, body);
+  assert.ok('token' in preview);
+  const imported = await service.handle(client, { ...body, token: preview.token });
+  assert.ok('file' in imported);
+  const file = imported.file!;
+  const push = { profileId: 'uat', dir: 'cases', file, direction: 'push' };
+
+  // Saving through the app replaces the file on disk, and the link follows it.
+  await files.save('cases', { ...(await files.read('cases', file)), title: 'Edited in app' }, file);
+  const edited = await service.handle(client, push);
+  assert.ok('status' in edited);
+  assert.equal(edited.status, 'Local changes');
+  assert.equal(edited.id, '77');
+  assert.equal(edited.replaced, undefined);
+
+  // Delete and recreate the same file outside the app, as a file manager or git would.
+  const path = join(dir, 'cases', file);
+  await rm(path);
+  await writeFile(path, JSON.stringify({ id: 'ADO-77', title: 'Different case', steps: [{ action: 'Unrelated step' }] }, null, 2));
+  reviewed.length = 0;
+  const needs = await service.handle(client, push);
+  assert.equal('needsTarget' in needs && needs.needsTarget, true);
+  assert.equal('replaced' in needs && needs.replaced, '77');
+  const pullNeeds = await service.handle(client, { ...push, direction: 'pull' });
+  assert.equal('needsTarget' in pullNeeds && pullNeeds.needsTarget, true);
+  await assert.rejects(service.handle(client, { ...push, direction: 'pull', plan: '1', suite: '2' }), /existing Azure case/);
+  assert.equal((await files.read('cases', file)).steps[0].action, 'Unrelated step');
+  assert.ok(!reviewed.includes('77'));
+
+  // Publishing with a target creates a new Azure case instead of overwriting 77.
+  const fresh = await service.handle(client, { ...push, plan: '1', suite: '2' });
+  assert.ok('token' in fresh && 'status' in fresh);
+  assert.equal(fresh.status, 'Unlinked');
+  assert.equal(fresh.replaced, '77');
+  const created = await service.handle(client, { ...push, plan: '1', suite: '2', token: fresh.token });
+  assert.equal(previous, null);
+  assert.equal('id' in created && created.id, '99');
+  assert.ok(!reviewed.includes('77'));
 });
