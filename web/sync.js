@@ -1,5 +1,7 @@
 import { $, api, el, promptText, toast } from './ui.js';
 
+const replacedNote = (id) => 'This file was deleted and recreated outside the app, so it is no longer linked to Azure case #' + id + '.';
+
 function compare(view, action) {
   const version = (label, data) => el('section', {}, el('h3', {}, label),
     data ? [el('strong', {}, data.title), el('ol', {}, data.steps.map(s =>
@@ -10,6 +12,7 @@ function compare(view, action) {
       el('p', {}, view.destination, ' · Plan ', view.plan, ' · Suite ', view.suite,
         view.id ? ' · #' + view.id + ' · Revision ' + view.rev : ''),
       el('p', { class: 'chip' }, view.status),
+      view.replaced ? el('p', { class: 'help' }, replacedNote(view.replaced)) : null,
       el('p', {}, view.pull ? 'Save the Azure title and steps in ' + view.dir + (view.file ? '/' + view.file : '') :
         'Only the title and steps will be written to Azure DevOps.'),
       el('div', { class: 'versions' },
@@ -38,7 +41,8 @@ export async function syncCase(edit, profileId, direction, draft) {
   const send = () => api('/api/devops/sync', 'POST', body);
   let view = await send();
   if (view.needsTarget) {
-    if (pull) throw new Error('This file has no Azure link. Publish it first or import a case from an Azure suite.');
+    if (pull) throw new Error((view.replaced ? replacedNote(view.replaced) + ' ' : '') + 'This file has no Azure link. Publish it first or import a case from an Azure suite.');
+    if (view.replaced) toast(replacedNote(view.replaced) + ' Publishing creates a new Azure case.');
     body.plan = await promptText('Destination test plan ID', $('plan').value);
     if (!body.plan) return;
     body.suite = await promptText('Static suite ID', $('suite').value);

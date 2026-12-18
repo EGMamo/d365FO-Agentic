@@ -1,6 +1,7 @@
 import { createHash, randomInt } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, open, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import type { TestResult } from '../testing/types.js';
 import { REPORT_FILES, runId, RunHistory, totals, type RunMeta } from '../ui/history.js';
@@ -67,7 +68,8 @@ export class RunArchive {
 
   /** Keep this archive through finalization and publication, including a prune started by another run. */
   async hold(): Promise<void> {
-    await writeFile(join(this.dir, 'retain.lock'), '');
+    // The owner is recorded so a prune can tell a live hold from one left by a crashed process.
+    await writeFile(join(this.dir, 'retain.lock'), JSON.stringify({ pid: process.pid, host: hostname(), at: new Date().toISOString() }));
   }
 
   async release(): Promise<void> {

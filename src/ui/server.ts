@@ -337,7 +337,16 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of listeners) res.write(msg);
   };
-  const sync = new CaseSync(store.home, caseFiles);
+  /** Permanent ids of every saved profile; case links are stored per profile. */
+  const profileIds = async () => {
+    const ids: string[] = [];
+    for (const summary of await store.list()) {
+      const id = (await store.read(summary.name, true).catch(() => [])).find((entry) => entry.key === ID_KEY)?.value;
+      if (id && PROFILE_ID.test(id)) ids.push(id);
+    }
+    return ids;
+  };
+  const sync = new CaseSync(store.home, caseFiles, profileIds);
   let syncing = false;
   const jobBusy = (): boolean => syncing || Boolean(run && !run.settled);
   const publicRun = (r: RunState) => ({ id: r.id, kind: r.kind, status: r.settled ? r.status : 'running', phase: r.phase, args: r.args, profile: r.profile ?? null, startedAt: r.startedAt, finishedAt: r.finishedAt, exitCode: r.exitCode });
@@ -1217,13 +1226,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
           return send(res, 200, await caseFiles.save(dir, body.testCase, file || undefined));
         }
         if (method === 'DELETE' && file) {
+          // Links go first: if this fails the case is still there and still linked, never a file without its link cleared.
+          await sync.forget(dir, file, await profileIds());
           await caseFiles.delete(dir, file);
-          const profiles: string[] = [];
-          for (const summary of await store.list()) {
-            const id = (await store.read(summary.name, true).catch(() => [])).find((entry) => entry.key === ID_KEY)?.value;
-            if (id && PROFILE_ID.test(id)) profiles.push(id);
-          }
-          await sync.forget(dir, file, profiles);
           return send(res, 200, { deleted: file });
         }
       }

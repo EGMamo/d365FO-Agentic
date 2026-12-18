@@ -8,7 +8,8 @@ import { atomicWrite } from '../utils/atomic.js';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const content = ({title, steps}: Content): Content => ({title, steps});
-type Link = { destination: string; plan: string; suite: string; id: string; rev: number; base: string };
+/** `local` is the linked file's identity on disk. Links saved before it existed have none. */
+type Link = { destination: string; plan: string; suite: string; id: string; rev: number; base: string; local?: string };
 type Request = Record<string, unknown>;
 type Client = Pick<AzureDevOpsClient, 'destination' | 'reviewCase' | 'saveCase' | 'attachCase'>;
 
@@ -20,7 +21,10 @@ function numeric(value: unknown) {
 /** One outstanding preview per app. Confirmation is single-use and bound to both copies. */
 export class CaseSync {
   private preview?: { token: string; digest: string; expires: number };
-  constructor(private home: string, private files: TestCaseFiles) {}
+  /** With `profiles`, saves made through `files` keep their Azure links. */
+  constructor(private home: string, private files: TestCaseFiles, profiles?: () => Promise<readonly string[]>) {
+    if (profiles) files.onReplace = async (dir, file, before) => this.rebind(dir, file, await profiles(), before);
+  }
 
   private linkFile(profile: unknown, key: string, file: string): string {
     return join(this.home, 'case-link-' + hash([profile, key, file]) + '.json');
@@ -52,6 +56,31 @@ export class CaseSync {
     }));
   }
 
+  /**
+   * After the app saves a linked file, keep its links pointing at the new copy. Only links bound to the copy that
+   * was just replaced (`before`) move along, so a file recreated outside the app stays unlinked.
+   */
+  async rebind(dir: string, file: string, profiles: readonly string[], before: string | undefined): Promise<void> {
+    const local = await this.files.identity(dir, file);
+    if (!local || !before || local === before) return;
+    for (const profile of profiles) {
+      if (!profile) continue;
+      const { primary, legacy } = this.mappingFiles(profile, dir, file);
+      for (const path of [primary, ...legacy]) {
+        let link: Link;
+        try { link = JSON.parse(await readFile(path, 'utf8')); }
+        catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          throw e;
+        }
+        if (link.local !== undefined && link.local !== before) break;
+        await atomicWrite(primary, JSON.stringify({ ...link, local }));
+        if (path !== primary) await unlink(path).catch(() => {});
+        break;
+      }
+    }
+  }
+
   async handle(client: Client, body: Request) {
     const { destination } = client;
     const profile = body.profileId;
@@ -70,6 +99,7 @@ export class CaseSync {
     const local = original && validateDraft(original);
     let link: Link | undefined;
     let legacyLinkPath: string | undefined;
+    let replaced: string | undefined;
     if (file && mapped) {
       try { link = JSON.parse(await readFile(mapped.primary, 'utf8')); }
       catch (e) {
@@ -84,8 +114,13 @@ export class CaseSync {
           }
         }
       }
+      // A file deleted and recreated outside the app must not inherit the old Azure case in either direction.
+      if (link?.local !== undefined && link.local !== await this.files.identity(dir, file)) {
+        replaced = link.id;
+        link = undefined;
+      }
       if (link && link.destination !== destination) throw new TestCaseFileError('The linked Azure project changed. Restore the original project before syncing.', 409);
-      if (!link && !body.plan) return { needsTarget: true };
+      if (!link && !body.plan) return { needsTarget: true, replaced };
     }
     const plan = numeric(link?.plan ?? body.plan);
     const suite = numeric(link?.suite ?? body.suite);
@@ -104,7 +139,7 @@ export class CaseSync {
     const newer = link && remote?.rev !== link.rev;
     const status = !link ? 'Unlinked' : newer ? changed ? 'Conflict' : 'Azure changes' : changed ? 'Local changes' : 'Synced';
     const view = { destination, plan, suite, id, status, rev: remote?.rev, local: local && content(local),
-      azure: remote && content(remote), proposed: content(draft), pull, dir, file };
+      azure: remote && content(remote), proposed: content(draft), pull, dir, file, replaced };
     const digest = hash([profile, view, original, originalRaw, link]);
     if (!body.token) {
       const token = randomUUID();
@@ -129,7 +164,7 @@ export class CaseSync {
     }
     if (!item) throw new TestCaseFileError('Missing Azure case ID.');
     if (savedFile) {
-      const next: Link = { destination, plan, suite, ...item, base: hash(content(draft)) };
+      const next: Link = { destination, plan, suite, ...item, base: hash(content(draft)), local: await this.files.identity(dir, savedFile) };
       try { await atomicWrite(this.mappingFiles(profile, dir, savedFile).primary, JSON.stringify(next)); }
       catch { throw new TestCaseFileError('Case ' + item.id + ' was saved but the local link failed. Check both copies before retrying.', 409); }
       if (legacyLinkPath) await unlink(legacyLinkPath).catch(() => {});

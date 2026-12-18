@@ -147,6 +147,9 @@ export class TestCaseFiles {
   private writeQueue: Promise<unknown> = Promise.resolve();
   constructor(private readonly root: string) {}
 
+  /** Called after this store replaces an existing file, with the replaced copy's identity. */
+  onReplace?: (dir: string, file: string, before: string | undefined) => Promise<void>;
+
   resolveDir(dir: string): string {
     return resolveCaseDir(this.root, dir);
   }
@@ -235,6 +238,21 @@ export class TestCaseFiles {
     return out;
   }
 
+  /**
+   * Identifies this copy of a file on disk. Saving through this store or editing in place keeps the file's
+   * content changing under the same name, but a delete and recreate gives a different identity.
+   * Undefined when the file does not exist.
+   */
+  async identity(dir: string, file: string): Promise<string | undefined> {
+    try {
+      const info = await lstat(await this.file(dir, file));
+      return [info.dev, info.ino, Math.round(info.birthtimeMs)].join(':');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT' || (e instanceof TestCaseFileError && e.status === 404)) return undefined;
+      throw e;
+    }
+  }
+
   async readWithRaw(dir: string, file: string): Promise<{ draft: TestCaseDraft; raw: string }> {
     resolveCaseDir(this.root, dir);
     checkFile(file);
@@ -286,7 +304,10 @@ export class TestCaseFiles {
       await this.directory(dir, true);
       const path = await this.file(dir, target, true);
       if (file) {
+        const before = await this.identity(dir, target);
         await atomicWrite(path, JSON.stringify(tc, null, 2) + '\n');
+        // The replacement is a new file on disk; let links that followed the old copy follow this one.
+        await this.onReplace?.(dir, target, before);
         return { file: target, testCase: tc };
       }
       const handle = await open(path, constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0) | constants.O_EXCL, 0o600);

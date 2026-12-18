@@ -143,7 +143,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
         )
       : null;
     if (!rows.length) {
-      box.replaceChildren(head, actions, el('div', { class: 'empty' }, el('strong', {}, 'No test results in this run'), meta?.status === 'stopped' ? 'It was stopped before a case finished.' : 'It ended before a case finished; the run log has the reason.'));
+      box.replaceChildren(head, actions, el('div', { class: 'empty' }, el('strong', {}, 'No test results in this run'), meta?.status === 'stopped' ? 'It was stopped before a case finished.' : meta?.status === 'empty' ? 'No cases matched the selection.' : 'It ended before a case finished; the run log has the reason.'));
       return;
     }
     const counts = {};

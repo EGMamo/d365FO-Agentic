@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'node:test';
 import { publishOnce } from '../devops/publication.js';
 import { replayFilters } from '../replay/replay.js';
 import type { TestResult } from '../testing/types.js';
-import { MAX_KEPT, REPORT_FILES, RunHistory } from '../ui/history.js';
+import { MAX_KEPT, REPORT_FILES, RETAIN_LOCK_MAX_AGE_MS, retainHeld, RunHistory } from '../ui/history.js';
 import { RunArchive } from './archive.js';
 import { readSavedResults } from './saved.js';
 
@@ -194,4 +196,57 @@ it('keeps the oldest run that finishes last readable for upload, and still prune
   const kept = await new RunHistory(async () => dir).list();
   assert.ok(kept.length <= MAX_KEPT);
   assert.ok(kept.some((run) => run.id === gap.id));
+});
+
+it('lets a crashed run\'s retain lock expire so the run can be pruned', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'archive-stale-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const lock = join(dir, 'retain.lock');
+  const write = (owner: unknown) => writeFile(lock, typeof owner === 'string' ? owner : JSON.stringify(owner));
+  const age = (ms: number) => utimes(lock, new Date(Date.now() - ms), new Date(Date.now() - ms));
+
+  // A hold written by this process stays live.
+  const run = await RunArchive.start(dir, '2024-01-01T00:00:00.000Z');
+  await run.hold();
+  assert.equal(await retainHeld(join(run.dir, 'retain.lock')), true);
+  await run.release();
+  assert.equal(await retainHeld(join(run.dir, 'retain.lock')), false);
+
+  // A process on this machine that has exited no longer holds its run, however recent the lock.
+  const child = spawn(process.execPath, ['-e', '']);
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 0);
+  await write({ pid: child.pid, host: hostname(), at: new Date().toISOString() });
+  assert.equal(await retainHeld(lock), false);
+
+  // Another machine's hold, or an older empty lock, lasts until it is a week old.
+  await write({ pid: 1, host: 'another-machine.invalid', at: new Date().toISOString() });
+  assert.equal(await retainHeld(lock), true);
+  await age(RETAIN_LOCK_MAX_AGE_MS + 60_000);
+  assert.equal(await retainHeld(lock), false);
+  await write('');
+  assert.equal(await retainHeld(lock), true);
+  await age(RETAIN_LOCK_MAX_AGE_MS + 60_000);
+  assert.equal(await retainHeld(lock), false);
+});
+
+it('prunes an old run whose retain lock was left by a crashed process', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'archive-crashed-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const row = (startedAt: string): TestResult => ({
+    testCaseId: '1', runState: 'completed', executionMode: 'live', title: 'T', outcome: 'passed',
+    startedAt, finishedAt: startedAt, durationMs: 1, steps: [], artifacts: [],
+  });
+  const meta = (startedAt: string) => ({ startedAt, args: [] as string[], status: 'passed' as const, mode: 'live' as const });
+  const crashed = await RunArchive.start(dir, '2019-01-01T00:00:00.000Z');
+  await crashed.finish([row('2019-01-01T00:00:00.000Z')], meta('2019-01-01T00:00:00.000Z'));
+  const child = spawn(process.execPath, ['-e', '']);
+  await once(child, 'exit');
+  await writeFile(join(crashed.dir, 'retain.lock'), JSON.stringify({ pid: child.pid, host: hostname(), at: new Date().toISOString() }));
+  for (let i = 0; i < MAX_KEPT; i++) {
+    const startedAt = new Date(Date.UTC(2024, 0, 1) + i * 1000).toISOString();
+    const r = await RunArchive.start(dir, startedAt);
+    await r.finish([row(startedAt)], meta(startedAt));
+  }
+  await assert.rejects(readFile(join(crashed.dir, 'results.json')), /ENOENT/);
 });
