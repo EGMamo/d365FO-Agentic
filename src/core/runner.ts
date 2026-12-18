@@ -115,6 +115,8 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
   // After the LLM check so missing credentials fail before a large download.
   await ensurePlaywrightBrowser(cfg);
   const archive = await RunArchive.start(cfg.REPORT_DIR, startedAt);
+  // Held before metadata exists so a full history cannot delete this run between save and upload.
+  await archive.hold();
   const baseMeta = {
     args: [], ...opts.history, startedAt, source,
     destination: cfg.AZDO_ORG_URL && cfg.AZDO_PROJECT ? cfg.AZDO_ORG_URL.replace(/\/$/, '') + '/' + encodeURIComponent(cfg.AZDO_PROJECT) : undefined,
@@ -126,56 +128,60 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
   let execution: Awaited<ReturnType<typeof runPlan>>;
   let reportPaths: Awaited<ReturnType<typeof writeReports>>;
   try {
-    const session = activeSessionFile(cfg);
-    const runCfg = { ...cfg, REPORT_DIR: archive.dir, AGENT_REPLAY_DIR: replayDir(cfg) };
-    const mcp = buildDefaultManager(runCfg, session);
-    const orchestrator = new AgentOrchestrator({
-      cfg: runCfg,
-      llm,
-      mcp,
-      mcpServers: ['playwright', 'learn', ...(mcp.has('d365') ? ['d365'] : [])],
-    });
-
     try {
-      execution = await runPlan(orchestrator, plan, console.log, opts.signal, archive, partialResults);
-    } finally {
-      await mcp.closeAll();
-    }
+      const session = activeSessionFile(cfg);
+      const runCfg = { ...cfg, REPORT_DIR: archive.dir, AGENT_REPLAY_DIR: replayDir(cfg) };
+      const mcp = buildDefaultManager(runCfg, session);
+      const orchestrator = new AgentOrchestrator({
+        cfg: runCfg,
+        llm,
+        mcp,
+        mcpServers: ['playwright', 'learn', ...(mcp.has('d365') ? ['d365'] : [])],
+      });
 
-    reportPaths = await archive.finish(execution.results, {
-      ...baseMeta,
-      finishedAt: new Date().toISOString(),
-      status: execution.interrupted ? 'stopped' : execution.aborted ? 'error' : cfg.AGENT_DRY_RUN ? 'diagnostic'
-        : execution.results.some(r => r.outcome === 'failed' || r.outcome === 'blocked') ? 'failed' : 'passed',
-    });
-    savedArchive = true;
-    opts.onSaved?.(archive.id);
-  } catch (err) {
-    if (!savedArchive) {
-      if (await archive.fail(partialResults, { ...baseMeta, finishedAt: new Date().toISOString(), status: 'error' })) {
-        opts.onSaved?.(archive.id);
+      try {
+        execution = await runPlan(orchestrator, plan, console.log, opts.signal, archive, partialResults);
+      } finally {
+        await mcp.closeAll();
       }
-    }
-    throw err;
-  }
 
-  const { results, aborted } = execution;
-  let upload: RunExecutionResult['upload'];
-  // An outage is not a test result, so an aborted run is never published.
-  if (opts.upload && !aborted && !execution.interrupted) {
-    if (source.source === 'devops' && results.some(row => !row.testPointId)) throw new Error('A planned result is missing its Azure test point.');
-    if (!cfg.AZDO_ORG_URL || !cfg.AZDO_PROJECT) {
-      throw new Error('--upload requires AZDO_ORG_URL and AZDO_PROJECT');
+      reportPaths = await archive.finish(execution.results, {
+        ...baseMeta,
+        finishedAt: new Date().toISOString(),
+        status: execution.interrupted ? 'stopped' : execution.aborted ? 'error' : cfg.AGENT_DRY_RUN ? 'diagnostic'
+          : execution.results.some(r => r.outcome === 'failed' || r.outcome === 'blocked') ? 'failed' : 'passed',
+      });
+      savedArchive = true;
+      opts.onSaved?.(archive.id);
+    } catch (err) {
+      if (!savedArchive) {
+        if (await archive.fail(partialResults, { ...baseMeta, finishedAt: new Date().toISOString(), status: 'error' })) {
+          opts.onSaved?.(archive.id);
+        }
+      }
+      throw err;
     }
-    const planId = opts.plan ?? cfg.AZDO_TEST_PLAN_ID;
-    if (!planId) {
-      throw new Error('--plan or AZDO_TEST_PLAN_ID is required to upload');
-    }
-    const client = new AzureDevOpsClient(cfg);
-    upload = await client.publishResults(planId, results, archive.dir);
-  }
 
-  return { source, cases: filtered, ...execution, reportPaths, upload };
+    const { results, aborted } = execution;
+    let upload: RunExecutionResult['upload'];
+    // An outage is not a test result, so an aborted run is never published.
+    if (opts.upload && !aborted && !execution.interrupted) {
+      if (source.source === 'devops' && results.some(row => !row.testPointId)) throw new Error('A planned result is missing its Azure test point.');
+      if (!cfg.AZDO_ORG_URL || !cfg.AZDO_PROJECT) {
+        throw new Error('--upload requires AZDO_ORG_URL and AZDO_PROJECT');
+      }
+      const planId = opts.plan ?? cfg.AZDO_TEST_PLAN_ID;
+      if (!planId) {
+        throw new Error('--plan or AZDO_TEST_PLAN_ID is required to upload');
+      }
+      const client = new AzureDevOpsClient(cfg);
+      upload = await client.publishResults(planId, results, archive.dir);
+    }
+
+    return { source, cases: filtered, ...execution, reportPaths, upload };
+  } finally {
+    await archive.release();
+  }
 }
 
 /**

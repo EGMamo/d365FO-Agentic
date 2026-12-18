@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { it } from 'node:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { TestCaseFiles } from '../testing/store.js';
@@ -129,4 +129,63 @@ it('canonicalizes equivalent folder spellings, preserves legacy links, allows lo
   });
   assert.ok('id' in created);
   assert.equal(created.id, '88');
+});
+
+it('drops canonical and legacy links when a case is deleted, and leaves another case linked', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sync-recreate-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const files = new TestCaseFiles(dir);
+  const service = new CaseSync(dir, files);
+  const remote = { id: '77', rev: 2, title: 'Old Azure title', steps: [{ index: 1, action: 'Old step' }], ids: [1], last: 1 };
+  const reviewed: Array<string | undefined> = [];
+  let previous: unknown = 'not-called';
+  const client = {
+    destination: 'demo',
+    async reviewCase(_plan: string, _suite: string, id?: string) {
+      reviewed.push(id);
+      return id ? remote : undefined;
+    },
+    async saveCase(draft: { title: string }, prior?: { id: string }) {
+      previous = prior ?? null;
+      return { id: '99', rev: 1, title: draft.title };
+    },
+    async attachCase() {},
+  };
+  const saved = await files.save('cases', { id: 'TC-REBORN', title: 'First', steps: [{ action: 'Old local' }] });
+  const legacyKey = createHash('sha256').update(JSON.stringify(['uat', 'cases', saved.file])).digest('hex');
+  const legacyPath = join(dir, `case-link-${legacyKey}.json`);
+  await writeFile(legacyPath, JSON.stringify({ destination: 'demo', plan: '1', suite: '2', id: '77', rev: 1, base: 'stale' }));
+  const keep = await files.save('cases', { id: 'TC-KEEP', title: 'Keep', steps: [{ action: 'Stay' }] });
+  const keepKey = createHash('sha256').update(JSON.stringify(['uat', join(dir, 'cases'), keep.file])).digest('hex');
+  await writeFile(join(dir, `case-link-${keepKey}.json`), JSON.stringify({ destination: 'demo', plan: '1', suite: '2', id: '55', rev: 1, base: 'keep' }));
+
+  await files.delete('cases', saved.file);
+  await service.forget('cases', saved.file, ['uat']);
+  await assert.rejects(readFile(legacyPath), /ENOENT/);
+
+  const reborn = await files.save('cases', { id: 'TC-REBORN', title: 'Reborn', steps: [{ action: 'New step' }] });
+  assert.equal(reborn.file, saved.file);
+  const needs = await service.handle(client, { profileId: 'uat', dir: 'cases/', file: reborn.file, direction: 'push' });
+  assert.equal('needsTarget' in needs && needs.needsTarget, true);
+  await assert.rejects(
+    service.handle(client, { profileId: 'uat', dir: 'cases', file: reborn.file, direction: 'pull', plan: '1', suite: '2' }),
+    /existing Azure case/,
+  );
+  assert.equal((await files.read('cases', reborn.file)).steps[0].action, 'New step');
+  assert.deepEqual(reviewed, [undefined]);
+
+  const preview = await service.handle(client, { profileId: 'uat', dir: 'cases', file: reborn.file, direction: 'push', plan: '1', suite: '2' });
+  assert.ok('token' in preview && 'status' in preview);
+  assert.equal(preview.status, 'Unlinked');
+  assert.equal(preview.id, undefined);
+  const pushed = await service.handle(client, {
+    profileId: 'uat', dir: 'cases', file: reborn.file, direction: 'push', plan: '1', suite: '2', token: preview.token,
+  });
+  assert.equal(previous, null);
+  assert.equal('id' in pushed && pushed.id, '99');
+  assert.equal((await files.read('cases', reborn.file)).steps[0].action, 'New step');
+
+  const kept = await service.handle(client, { profileId: 'uat', dir: 'cases', file: keep.file, direction: 'pull' });
+  assert.ok('id' in kept);
+  assert.equal(kept.id, '55');
 });

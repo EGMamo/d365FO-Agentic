@@ -6,7 +6,7 @@ import { it } from 'node:test';
 import { publishOnce } from '../devops/publication.js';
 import { replayFilters } from '../replay/replay.js';
 import type { TestResult } from '../testing/types.js';
-import { REPORT_FILES, RunHistory } from '../ui/history.js';
+import { MAX_KEPT, REPORT_FILES, RunHistory } from '../ui/history.js';
 import { RunArchive } from './archive.js';
 import { readSavedResults } from './saved.js';
 
@@ -146,4 +146,52 @@ it('records error metadata on fail() and serializes concurrent compatibility exp
   for (const name of REPORT_FILES) {
     assert.match(await readFile(join(dir, name), 'utf8'), new RegExp(winnerMarker), `${name} must belong to latest.json (${latest.id})`);
   }
+});
+
+it('keeps the oldest run that finishes last readable for upload, and still prunes an unprotected run', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'archive-retain-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const row = (title: string, startedAt: string): TestResult => ({
+    testCaseId: '1', runState: 'completed', executionMode: 'live', title, outcome: 'passed',
+    startedAt, finishedAt: startedAt, durationMs: 1, steps: [], artifacts: [],
+  });
+  const meta = (startedAt: string) => ({ startedAt, args: [] as string[], status: 'passed' as const, mode: 'live' as const });
+
+  const oldest = await RunArchive.start(dir, '2020-01-01T00:00:00.000Z');
+  await oldest.hold();
+  const ancient = await RunArchive.start(dir, '2019-01-01T00:00:00.000Z');
+  await ancient.finish([row('ANCIENT', '2019-01-01T00:00:00.000Z')], meta('2019-01-01T00:00:00.000Z'));
+  for (let i = 0; i < MAX_KEPT; i++) {
+    const startedAt = new Date(Date.UTC(2024, 0, 1) + i * 1000).toISOString();
+    const run = await RunArchive.start(dir, startedAt);
+    await run.finish([row('NEWER', startedAt)], meta(startedAt));
+  }
+  await assert.rejects(readFile(join(ancient.dir, 'results.json')), /ENOENT/);
+
+  await oldest.finish([row('OLDEST-EVIDENCE', '2020-01-01T00:00:00.000Z')], meta('2020-01-01T00:00:00.000Z'));
+  assert.equal((JSON.parse(await readFile(join(dir, 'latest.json'), 'utf8')) as { id: string }).id, oldest.id);
+  assert.match(await readFile(join(oldest.dir, 'results.json'), 'utf8'), /OLDEST-EVIDENCE/);
+
+  const gapStarted = '2026-06-01T00:00:00.000Z';
+  const gap = await RunArchive.start(dir, gapStarted);
+  await Promise.all([
+    gap.finish([row('GAP', gapStarted)], meta(gapStarted)),
+    new RunHistory(async () => dir).prune(),
+  ]);
+  assert.equal((JSON.parse(await readFile(join(dir, 'latest.json'), 'utf8')) as { id: string }).id, gap.id);
+  assert.match(await readFile(join(oldest.dir, 'results.json'), 'utf8'), /OLDEST-EVIDENCE/);
+
+  const receipt = await publishOnce(oldest.dir, 'plan', async () => {
+    await new RunHistory(async () => dir).prune();
+    assert.match(await readFile(join(oldest.dir, 'results.json'), 'utf8'), /OLDEST-EVIDENCE/);
+    return { runId: 1, url: 'https://example.test/run', warnings: [] };
+  });
+  assert.equal(receipt.runId, 1);
+
+  await oldest.release();
+  await new RunHistory(async () => dir).prune();
+  await assert.rejects(readFile(join(oldest.dir, 'results.json')), /ENOENT/);
+  const kept = await new RunHistory(async () => dir).list();
+  assert.ok(kept.length <= MAX_KEPT);
+  assert.ok(kept.some((run) => run.id === gap.id));
 });

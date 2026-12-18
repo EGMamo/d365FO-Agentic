@@ -1,6 +1,6 @@
 import { createHash, randomInt } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, mkdir, open, readFile, realpath, rm, stat, unlink } from 'node:fs/promises';
+import { copyFile, mkdir, open, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import type { TestResult } from '../testing/types.js';
 import { REPORT_FILES, runId, RunHistory, totals, type RunMeta } from '../ui/history.js';
@@ -63,6 +63,17 @@ export class RunArchive {
       await archive.checkpoint('running');
       return archive;
     }
+  }
+
+  /** Keep this archive through finalization and publication, including a prune started by another run. */
+  async hold(): Promise<void> {
+    await writeFile(join(this.dir, 'retain.lock'), '');
+  }
+
+  async release(): Promise<void> {
+    await unlink(join(this.dir, 'retain.lock')).catch((e) => {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    });
   }
 
   private async checkpoint(state: string, extra = {}) {
