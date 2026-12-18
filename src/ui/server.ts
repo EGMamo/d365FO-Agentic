@@ -10,7 +10,7 @@ import { defaultRepoRoot } from '../runtime/paths.js';
 import { FIELD_CATALOG, GROUP_INFO, PROVIDER_LABELS } from '../profiles/catalog.js';
 import { FAILURE_CATEGORY_HINTS } from '../testing/triage.js';
 import { serverFile, tokenFile, legacyToolTokenFile, toolTokenFile } from '../profiles/paths.js';
-import { ID as PROFILE_ID, isSecretKey, MASK, ProfileError, ProfileStore } from '../profiles/store.js';
+import { ID as PROFILE_ID, ID_KEY, isSecretKey, MASK, ProfileError, ProfileStore } from '../profiles/store.js';
 import { AiSettings, isAllowedApiUrl } from '../profiles/ai.js';
 import { publicationBlock } from '../core/verdict.js';
 import { discoverTestCases } from '../core/runner.js';
@@ -1218,6 +1218,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         }
         if (method === 'DELETE' && file) {
           await caseFiles.delete(dir, file);
+          const profiles: string[] = [];
+          for (const summary of await store.list()) {
+            const id = (await store.read(summary.name, true).catch(() => [])).find((entry) => entry.key === ID_KEY)?.value;
+            if (id && PROFILE_ID.test(id)) profiles.push(id);
+          }
+          await sync.forget(dir, file, profiles);
           return send(res, 200, { deleted: file });
         }
       }

@@ -22,20 +22,42 @@ export class CaseSync {
   private preview?: { token: string; digest: string; expires: number };
   constructor(private home: string, private files: TestCaseFiles) {}
 
+  private linkFile(profile: unknown, key: string, file: string): string {
+    return join(this.home, 'case-link-' + hash([profile, key, file]) + '.json');
+  }
+
+  /** Canonical key plus the older folder spellings a link may still be stored under. */
+  private mappingFiles(profile: unknown, dir: string, file: string): { primary: string; legacy: string[] } {
+    const canonicalDir = this.files.resolveDir(dir);
+    const primary = this.linkFile(profile, canonicalDir, file);
+    const rel = this.files.relativeDir(canonicalDir);
+    const relOrDot = rel || '.';
+    const candidates = [normalize(dir), rel, relOrDot, relOrDot + sep].filter(Boolean);
+    const legacy = [...new Set(candidates.map((key) => this.linkFile(profile, key, file)))].filter((path) => path !== primary);
+    return { primary, legacy };
+  }
+
+  /** Drop Azure links for a deleted local file, including older folder spellings. Other files are left alone. */
+  async forget(dir: string, file: string, profiles: readonly string[]): Promise<void> {
+    const paths = new Set<string>();
+    for (const profile of profiles) {
+      if (!profile) continue;
+      const mapped = this.mappingFiles(profile, dir, file);
+      paths.add(mapped.primary);
+      for (const path of mapped.legacy) paths.add(path);
+    }
+    await Promise.all([...paths].map(async (path) => {
+      try { await unlink(path); }
+      catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+    }));
+  }
+
   async handle(client: Client, body: Request) {
     const { destination } = client;
     const profile = body.profileId;
     const dir = typeof body.dir === 'string' ? body.dir.trim() : '';
     const file = typeof body.file === 'string' ? body.file : '';
-    const canonicalDir = file || body.direction === 'pull' ? this.files.resolveDir(dir) : '';
-    const linkPath = (name: string) => join(this.home, 'case-link-' + hash([profile, canonicalDir, name]) + '.json');
-    const legacyPaths = (name: string) => {
-      const rel = canonicalDir ? this.files.relativeDir(canonicalDir) : '';
-      const relOrDot = rel || '.';
-      const candidates = [normalize(dir), rel, relOrDot, relOrDot + sep].filter(Boolean);
-      const primary = linkPath(name);
-      return [...new Set(candidates.map(d => join(this.home, 'case-link-' + hash([profile, d, name]) + '.json')))].filter(p => p !== primary);
-    };
+    const mapped = file ? this.mappingFiles(profile, dir, file) : undefined;
     const loaded = file ? await this.files.readWithRaw(dir, file) : undefined;
     const original = loaded?.draft;
     const originalRaw = loaded?.raw;
@@ -48,11 +70,11 @@ export class CaseSync {
     const local = original && validateDraft(original);
     let link: Link | undefined;
     let legacyLinkPath: string | undefined;
-    if (file) {
-      try { link = JSON.parse(await readFile(linkPath(file), 'utf8')); }
+    if (file && mapped) {
+      try { link = JSON.parse(await readFile(mapped.primary, 'utf8')); }
       catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
-        for (const candidate of legacyPaths(file)) {
+        for (const candidate of mapped.legacy) {
           try {
             link = JSON.parse(await readFile(candidate, 'utf8'));
             legacyLinkPath = candidate;
@@ -108,7 +130,7 @@ export class CaseSync {
     if (!item) throw new TestCaseFileError('Missing Azure case ID.');
     if (savedFile) {
       const next: Link = { destination, plan, suite, ...item, base: hash(content(draft)) };
-      try { await atomicWrite(linkPath(savedFile), JSON.stringify(next)); }
+      try { await atomicWrite(this.mappingFiles(profile, dir, savedFile).primary, JSON.stringify(next)); }
       catch { throw new TestCaseFileError('Case ' + item.id + ' was saved but the local link failed. Check both copies before retrying.', 409); }
       if (legacyLinkPath) await unlink(legacyLinkPath).catch(() => {});
     }

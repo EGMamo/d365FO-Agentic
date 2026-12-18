@@ -12,7 +12,7 @@ import type { TestResult } from '../testing/types.js';
 export const REPORT_FILES = ['results.json', 'report.html', 'results.junit.xml'] as const;
 export type ReportFile = (typeof REPORT_FILES)[number];
 const RUN_ID = /^\d{8}-\d{6}-\d{1,6}$/;
-const MAX_KEPT = 200;
+export const MAX_KEPT = 200;
 
 export interface RunMeta {
   id: string;
@@ -141,8 +141,26 @@ export class RunHistory {
   }
 
   async prune(): Promise<void> {
+    const root = await this.reportDir();
+    const keep = new Set<string>();
+    try {
+      const latest = JSON.parse(await readFile(join(root, 'latest.json'), 'utf8')) as { id?: unknown };
+      if (typeof latest.id === 'string' && isRunId(latest.id)) keep.add(latest.id);
+    } catch { /* no latest pointer yet */ }
+    let names: string[] = [];
+    try { names = (await readdir(await this.dir())).filter(isRunId); } catch { /* no history yet */ }
+    await Promise.all(names.map(async (id) => {
+      for (const lock of ['retain.lock', 'publish.lock']) {
+        try {
+          await stat(join(await this.dir(), id, lock));
+          keep.add(id);
+          return;
+        } catch { /* this run is not held */ }
+      }
+    }));
     const all = await this.list();
     for (const old of all.slice(MAX_KEPT)) {
+      if (keep.has(old.id)) continue;
       if (old.publishState && old.publishState !== 'completed') continue;
       await this.delete(old.id);
     }
