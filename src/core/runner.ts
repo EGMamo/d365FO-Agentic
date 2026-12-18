@@ -102,13 +102,34 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
   }
   if (points.length && source.source === 'devops') source.casePoints = points;
   const plan = iterationPlan(filtered, opts);
+  const baseMeta = {
+    args: [], ...opts.history, startedAt, source,
+    destination: cfg.AZDO_ORG_URL && cfg.AZDO_PROJECT ? cfg.AZDO_ORG_URL.replace(/\/$/, '') + '/' + encodeURIComponent(cfg.AZDO_PROJECT) : undefined,
+    company: cfg.D365_COMPANY, profileId: cfg.PROFILE_ID ?? null,
+    mode: (cfg.AGENT_DRY_RUN ? 'dry-run' : 'live') as 'dry-run' | 'live',
+  };
   if (filtered.length === 0) {
-    return {
-      source,
-      cases: filtered,
-      results: [],
-      reportPaths: await writeReports(cfg.REPORT_DIR, []),
-    };
+    // Same archive as a normal finish, so latest.json and the compatibility copies agree. No model, browser, or upload.
+    const archive = await RunArchive.start(cfg.REPORT_DIR, startedAt);
+    await archive.hold();
+    let savedArchive = false;
+    try {
+      const reportPaths = await archive.finish([], {
+        ...baseMeta,
+        finishedAt: new Date().toISOString(),
+        status: cfg.AGENT_DRY_RUN ? 'diagnostic' : 'passed',
+      });
+      savedArchive = true;
+      opts.onSaved?.(archive.id);
+      return { source, cases: filtered, results: [], reportPaths };
+    } catch (err) {
+      if (!savedArchive && await archive.fail([], { ...baseMeta, finishedAt: new Date().toISOString(), status: 'error' })) {
+        opts.onSaved?.(archive.id);
+      }
+      throw err;
+    } finally {
+      await archive.release();
+    }
   }
 
   const llm = createLlmProvider(cfg);
@@ -117,12 +138,6 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
   const archive = await RunArchive.start(cfg.REPORT_DIR, startedAt);
   // Held before metadata exists so a full history cannot delete this run between save and upload.
   await archive.hold();
-  const baseMeta = {
-    args: [], ...opts.history, startedAt, source,
-    destination: cfg.AZDO_ORG_URL && cfg.AZDO_PROJECT ? cfg.AZDO_ORG_URL.replace(/\/$/, '') + '/' + encodeURIComponent(cfg.AZDO_PROJECT) : undefined,
-    company: cfg.D365_COMPANY, profileId: cfg.PROFILE_ID ?? null,
-    mode: (cfg.AGENT_DRY_RUN ? 'dry-run' : 'live') as 'dry-run' | 'live',
-  };
   const partialResults: TestResult[] = [];
   let savedArchive = false;
   let execution: Awaited<ReturnType<typeof runPlan>>;
