@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { AzureDevOpsClient, worstOutcome } from './client.js';
+import { addedResults } from './publication.js';
 import type { AppConfig } from '../config/index.js';
 import { RunArchive } from '../reporting/archive.js';
 import type { TestResult } from '../testing/types.js';
@@ -127,6 +128,52 @@ describe('Azure DevOps iteration publishing', () => {
     await assert.rejects(new AzureDevOpsClient(cfg).publishResults('7', [localA, localB], uncertainRun.dir), /reading back result/);
     await assert.rejects(new AzureDevOpsClient(cfg).publishResults('7', [localA, localB], uncertainRun.dir), /Unconfirmed operation: add results/);
     assert.equal(postCount, 1);
+  });
+
+  it('matches an out-of-order raw Add Results array and does not repeat the accepted POST', async (t) => {
+    assert.deepEqual(addedResults([{ id: 902, automatedTestName: 'TC-BETA' }, { id: 901, automatedTestName: 'TC-ALPHA' }]).map((r) => r.id), [902, 901]);
+    assert.deepEqual(addedResults({ count: 2, value: [{ id: 901 }, { id: 902 }] }).map((r) => r.id), [901, 902]);
+    assert.deepEqual(addedResults({ count: 1, value: [{ id: 901 }, { id: 902 }] }), []);
+    assert.deepEqual(addedResults({ id: 901 }), []);
+
+    const dir = await mkdtemp(join(tmpdir(), 'pub-raw-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const run = await RunArchive.start(dir, new Date().toISOString());
+    await writeFile(join(run.dir, 'meta.json'), '{}');
+    const localA: TestResult = { ...row(1, 'passed'), testCaseId: 'TC-ALPHA', title: 'Same display title', testPointId: undefined, rev: undefined };
+    const localB: TestResult = { ...row(1, 'failed'), testCaseId: 'TC-BETA', title: 'Same display title', testPointId: undefined, rev: undefined };
+    let resultPosts = 0;
+    let readBacks = 0;
+    const patches: any[] = [];
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
+      if (method === 'POST' && /\/_apis\/test\/runs\?/.test(url)) return json({ id: 77, url: 'run' });
+      if (method === 'POST' && /\/Runs\/77\/results\?/.test(url)) {
+        resultPosts++;
+        return json([{ id: 902, automatedTestName: 'TC-BETA' }, { id: 901, automatedTestName: 'TC-ALPHA' }]);
+      }
+      if (method === 'GET' && /\/Runs\/77\/results\/\d+/.test(url)) { readBacks++; return json({ id: 0 }); }
+      if (method === 'PATCH' && /\/Runs\/77\/results\?/.test(url)) {
+        patches.push(JSON.parse(String(init?.body)));
+        return json({ value: [] });
+      }
+      if (method === 'PATCH' && /\/_apis\/test\/runs\/77\?/.test(url)) return json({ id: 77 });
+      throw new Error(`Unexpected request ${method} ${url}`);
+    }) as typeof fetch;
+
+    const receipt = await new AzureDevOpsClient(cfg).publishResults('7', [localA, localB], run.dir);
+    assert.equal(receipt.runId, 77);
+    assert.equal(readBacks, 0);
+    assert.deepEqual(patches[0].map((update: { id: number }) => update.id), [901, 902]);
+    const journal = JSON.parse(await readFile(join(run.dir, 'publication.json'), 'utf8'));
+    assert.equal(journal.state, 'completed');
+    assert.equal(journal.pending, undefined);
+    assert.deepEqual(journal.ids, [901, 902]);
+    const again = await new AzureDevOpsClient(cfg).publishResults('7', [localA, localB], run.dir);
+    assert.equal(again.runId, 77);
+    assert.equal(resultPosts, 1);
   });
 
   it('clears pending attachment operations on 401 auth rejections so retries can resume', async (t) => {

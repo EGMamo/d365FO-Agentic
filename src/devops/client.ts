@@ -2,7 +2,7 @@ import { casePatch, editableCase, type Content, type RemoteCase } from './author
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { AppConfig } from '../config/index.js';
-import { isConfirmedWriteRejection, matchResultIds, publishOnce, type AzureResult, type Publication, type Receipt } from './publication.js';
+import { addedResults, isConfirmedWriteRejection, matchResultIds, publishOnce, type AzureResult, type Publication, type Receipt } from './publication.js';
 import { assertPublishable } from '../core/verdict.js';
 import type { AzurePoint, TestCase, TestResult } from '../testing/types.js';
 import { fetchWithResilience } from '../utils/http.js';
@@ -422,11 +422,11 @@ export class AzureDevOpsClient {
 
     if (!state.ids) {
       await save('add results');
-      const created = await this.request<{ value?: AzureResult[] }>(
+      const created = await this.request<unknown>(
         `/_apis/test/Runs/${run.id}/results?api-version=${this.apiVersion}`,
         { method: 'POST', body: payload },
       );
-      const returned = Array.isArray(created?.value) ? created.value : [];
+      const returned = addedResults(created);
       const resolved = await this.resolveCreatedResults(run.id, payload.length, returned);
       state.ids = matchResultIds(payload, resolved);
       await save();
