@@ -76,6 +76,21 @@ export async function publishOnce(dir: string | undefined, target: string,
 }
 
 export type AzureResult = { id: number; testCase?: { id: string }; testPoint?: { id: string }; automatedTestName?: string };
+
+/**
+ * Results - Add is typed as TestCaseResult[] and also sampled as { count, value }
+ * (https://learn.microsoft.com/en-us/rest/api/azure/devops/test/results/add?view=azure-devops-rest-7.1).
+ * A numeric count that disagrees with value is not a list that can be matched.
+ */
+export function addedResults(body: unknown): AzureResult[] {
+  if (Array.isArray(body)) return body as AzureResult[];
+  if (!body || typeof body !== 'object') return [];
+  const wrapped = body as { count?: unknown; value?: unknown };
+  if (!Array.isArray(wrapped.value)) return [];
+  if (typeof wrapped.count === 'number' && wrapped.count !== wrapped.value.length) return [];
+  return wrapped.value as AzureResult[];
+}
+
 export function matchResultIds(sent: AzureResultKey[], received: AzureResult[]) {
   if (received.length !== sent.length) throw new Error('Azure returned an incomplete result list.');
   const ids = sent.map(item => {
