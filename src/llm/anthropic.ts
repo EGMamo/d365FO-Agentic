@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type {
   LlmCompleteRequest,
   LlmCompleteResponse,
+  LlmMessage,
   LlmProvider,
   LlmToolCall,
 } from './types.js';
@@ -74,54 +75,16 @@ export class AnthropicProvider implements LlmProvider {
 
   async complete(req: LlmCompleteRequest): Promise<LlmCompleteResponse> {
     req.signal?.throwIfAborted();
-    const anthropicMessages: Anthropic.MessageParam[] = [];
-    for (const m of req.messages) {
-      if (m.role === 'system') continue; // handled via top-level `system`
-      if (m.role === 'user') {
-        anthropicMessages.push({ role: 'user', content: m.content });
-      } else if (m.role === 'assistant') {
-        const blocks: Array<
-          | { type: 'text'; text: string }
-          | { type: 'tool_use'; id: string; name: string; input: unknown }
-        > = [];
-        if (m.content) blocks.push({ type: 'text', text: m.content });
-        for (const tc of m.toolCalls ?? []) {
-          blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.arguments });
-        }
-        anthropicMessages.push({ role: 'assistant', content: blocks });
-      } else if (m.role === 'tool') {
-        anthropicMessages.push({
-          role: 'user',
-          content: [
-            {
-              type: 'tool_result',
-              tool_use_id: m.toolCallId ?? '',
-              content: m.content,
-            },
-          ],
-        });
-      }
+    let response: Anthropic.Message;
+    try {
+      response = await this.send(req, true);
+    } catch (e) {
+      // A thinking block the API will not take back (the history changed under it, or it came from another account)
+      // is refused with a 400. Every thinking block may be left out, so try once more without any.
+      if (!isThinkingRejection(e) || !req.messages.some((m) => m.providerContent?.length)) throw e;
+      req.signal?.throwIfAborted();
+      response = await this.send(req, false);
     }
-
-    if (this.promptCache) markLastBlock(anthropicMessages);
-
-    const temperature = temperatureFor(this.model, req.temperature ?? this.defaultTemperature);
-    const effort = effortFor(this.model, req.effort ?? this.defaultEffort);
-    // cache_control and output_config are accepted by the API but missing from this SDK version's request types.
-    const params = {
-      model: this.model,
-      max_tokens: req.maxTokens ?? this.defaultMaxTokens,
-      ...(temperature !== undefined ? { temperature } : {}),
-      ...(effort ? { output_config: { effort } } : {}),
-      system: req.system ? [{ type: 'text', text: req.system, ...(this.promptCache ? EPHEMERAL : {}) }] : undefined,
-      messages: anthropicMessages,
-      tools: (req.tools ?? []).map((t) => ({
-        name: t.name,
-        description: t.description,
-        input_schema: t.inputSchema as Anthropic.Tool.InputSchema,
-      })),
-    };
-    const response = await this.client.messages.create(params as never, { signal: req.signal });
     req.signal?.throwIfAborted();
 
     let text = '';
@@ -148,10 +111,12 @@ export class AnthropicProvider implements LlmProvider {
               ? 'refusal'
               : 'other';
 
+    const reasoning = response.content.some((b) => REASONING_BLOCKS.has((b as { type: string }).type));
     return {
       text,
       toolCalls,
       stopReason,
+      ...(reasoning ? { providerContent: JSON.parse(JSON.stringify(response.content)) as unknown[] } : {}),
       usage: {
         inputTokens: response.usage?.input_tokens,
         outputTokens: response.usage?.output_tokens,
@@ -160,6 +125,78 @@ export class AnthropicProvider implements LlmProvider {
       },
     };
   }
+  private async send(req: LlmCompleteRequest, keepReasoning: boolean): Promise<Anthropic.Message> {
+    const anthropicMessages = toAnthropicMessages(req.messages, keepReasoning);
+    if (this.promptCache) markLastBlock(anthropicMessages);
+
+    const temperature = temperatureFor(this.model, req.temperature ?? this.defaultTemperature);
+    const effort = effortFor(this.model, req.effort ?? this.defaultEffort);
+    // cache_control and output_config are accepted by the API but missing from this SDK version's request types.
+    const params = {
+      model: this.model,
+      max_tokens: req.maxTokens ?? this.defaultMaxTokens,
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(effort ? { output_config: { effort } } : {}),
+      system: req.system ? [{ type: 'text', text: req.system, ...(this.promptCache ? EPHEMERAL : {}) }] : undefined,
+      messages: anthropicMessages,
+      tools: (req.tools ?? []).map((t) => ({
+        name: t.name,
+        description: t.description,
+        input_schema: t.inputSchema as Anthropic.Tool.InputSchema,
+      })),
+    };
+    return this.client.messages.create(params as never, { signal: req.signal });
+  }
+}
+
+/** Content block types that carry the model's reasoning and must go back unchanged. */
+const REASONING_BLOCKS = new Set(['thinking', 'redacted_thinking']);
+
+/**
+ * Builds the Messages API history. An assistant turn with provider content is sent back exactly as the API returned
+ * it (a copy, so cache markers never reach the stored history); without it, or with keepReasoning off, the turn is
+ * rebuilt from its text and tool calls, which leaves out every thinking block, as the API allows.
+ */
+export function toAnthropicMessages(messages: LlmMessage[], keepReasoning: boolean): Anthropic.MessageParam[] {
+  const out: Anthropic.MessageParam[] = [];
+  for (const m of messages) {
+    if (m.role === 'system') continue; // handled via top-level `system`
+    if (m.role === 'user') {
+      out.push({ role: 'user', content: m.content });
+    } else if (m.role === 'assistant') {
+      if (keepReasoning && m.providerContent?.length) {
+        out.push({ role: 'assistant', content: JSON.parse(JSON.stringify(m.providerContent)) });
+        continue;
+      }
+      const blocks: Array<
+        | { type: 'text'; text: string }
+        | { type: 'tool_use'; id: string; name: string; input: unknown }
+      > = [];
+      if (m.content) blocks.push({ type: 'text', text: m.content });
+      for (const tc of m.toolCalls ?? []) {
+        blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.arguments });
+      }
+      out.push({ role: 'assistant', content: blocks });
+    } else if (m.role === 'tool') {
+      out.push({
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: m.toolCallId ?? '',
+            content: m.content,
+          },
+        ],
+      });
+    }
+  }
+  return out;
+}
+
+/** A 400 that names a thinking block or its signature. */
+function isThinkingRejection(e: unknown): boolean {
+  const err = e as { status?: number; message?: string };
+  return err?.status === 400 && /thinking|signature/i.test(err.message ?? '');
 }
 
 function cacheTokens(usage: unknown, key: 'cache_read_input_tokens' | 'cache_creation_input_tokens'): number | undefined {

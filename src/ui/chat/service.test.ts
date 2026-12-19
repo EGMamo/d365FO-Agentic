@@ -103,6 +103,20 @@ describe('ChatService', () => {
     assert.deepEqual((await s.repository.get(s.id)).messages.map((m) => m.role), ['user']);
   });
 
+  it('keeps the model\'s reasoning with its turn, and sends it back only while the history is whole', async () => {
+    const reasoning = [{ type: 'thinking', thinking: '', signature: 's' }, { type: 'text', text: 'First answer.' }];
+    const s = await setup([{ ...answer('First answer.'), providerContent: reasoning }, answer('Second answer.')]);
+    await s.service.send(s.id, 'One', undefined, s.publish);
+    assert.deepEqual((await s.repository.get(s.id)).messages[1].providerContent, reasoning);
+    await s.service.send(s.id, 'Two', undefined, s.publish);
+    assert.deepEqual(s.requests[1].messages[1].providerContent, reasoning);
+
+    const repository = s.repository;
+    const trimmed = new ChatService({ repository, provider: () => ({ name: 'fake', async complete(req) { s.requests.push(structuredClone(req)); return answer('Third.'); } }), tools: () => [], maxContextChars: 30 });
+    await trimmed.send(s.id, 'Three', undefined, s.publish);
+    assert.ok(s.requests.at(-1)!.messages.every((m) => m.providerContent === undefined), 'a trimmed history goes without reasoning');
+  });
+
   it('settles every tool call when the user stops in the middle of a batch', async () => {
     const controller = new AbortController();
     const executed: string[] = [];

@@ -26,10 +26,10 @@ export function createChatController(deps: ChatHttpDependencies) {
       }
       throw new ProfileError('Method not allowed.', 405);
     }
-    if (!action && method === 'GET') return deps.send(res, 200, await deps.repository.get(id)), true;
+    if (!action && method === 'GET') return deps.send(res, 200, forPage(await deps.repository.get(id))), true;
     if (!action && method === 'PATCH') {
       const body = await deps.readJson(req);
-      return deps.send(res, 200, await deps.repository.rename(id, String(body.title ?? ''))), true;
+      return deps.send(res, 200, forPage(await deps.repository.rename(id, String(body.title ?? '')))), true;
     }
     if (!action && method === 'DELETE') {
       active.get(id)?.abort();
@@ -64,7 +64,7 @@ export function createChatController(deps: ChatHttpDependencies) {
       if (!res.writableEnded) controller.abort();
     });
     const publish = (event: ChatEvent): void => {
-      if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(event)}\n\n`);
+      if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(event, hideProviderContent)}\n\n`);
     };
     try {
       await deps.service.send(id, String(body.text ?? ''), controller.signal, publish);
@@ -85,4 +85,13 @@ export function createChatController(deps: ChatHttpDependencies) {
       active.clear();
     },
   };
+}
+
+/** The model's kept reasoning blocks stay in the service; the page shows text and tool calls only. */
+function hideProviderContent(key: string, value: unknown): unknown {
+  return key === 'providerContent' ? undefined : value;
+}
+
+function forPage<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value, hideProviderContent)) as T;
 }

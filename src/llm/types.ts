@@ -27,6 +27,22 @@ export interface LlmMessage {
   /** For tool-result messages. */
   toolCallId?: string;
   toolName?: string;
+  /**
+   * For assistant messages: the provider's own content blocks for this turn, sent back unchanged so the model keeps
+   * its reasoning between turns (Claude's signed `thinking` blocks). Opaque to everything but the provider that
+   * returned it; other providers ignore it. Drop it from every message once earlier history is edited or trimmed
+   * (see withoutProviderContent).
+   */
+  providerContent?: unknown[];
+}
+
+/** The same history with no provider content, so a provider rebuilds each turn from text and tool calls. */
+export function withoutProviderContent<T extends LlmMessage>(messages: T[]): T[] {
+  return messages.map((m) => {
+    if (m.providerContent === undefined) return m;
+    const { providerContent: _dropped, ...rest } = m;
+    return rest as T;
+  });
 }
 
 export interface LlmToolCall {
@@ -55,6 +71,8 @@ export interface LlmCompleteResponse {
   toolCalls: LlmToolCall[];
   /** `refusal`: the provider's safety check declined the request; the text explains, if it says anything. */
   stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'other';
+  /** The provider content to keep on the assistant message for this turn; see LlmMessage.providerContent. */
+  providerContent?: unknown[];
   usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number };
 }
 
