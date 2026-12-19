@@ -266,6 +266,55 @@ describe('scrubbing', () => {
     assert.deepEqual(r.divergences, []);
   });
 
+  it('replaces listed terms in data row keys too, such as a parameter or OData field name', () => {
+    const capture = {
+      kind: 'capture', version: 1, capturedAt: '2026-12-19T00:00:00.000Z', mcpServers: [], tools: {}, config: {},
+      testCase: { id: 'X', source: 'local', title: 't', steps: [], parameterData: [{ names: ['PrivateCustomer'], rows: [{ PrivateCustomer: 'C-1' }] }] },
+      events: [{ type: 'odata', query: { entity: 'Customers', select: 'PrivateCustomer' }, result: { entity: 'Customers', count: 1, rows: [{ PrivateCustomer: 'C-1', id: 7 }] } }],
+      observed: { outcome: 'passed', steps: [] }, context: {},
+    } as unknown as Capture;
+    const { fixture, report } = scrubCapture(capture, { expect: 'passed', terms: [{ term: 'PrivateCustomer', replacement: 'Customer' }, { term: 'id' }] });
+    const odata = fixture.events[0] as unknown as { query: { select: string }; result: { rows: Array<Record<string, unknown>> } };
+    assert.deepEqual(fixture.testCase.parameterData?.[0], { names: ['Customer'], rows: [{ Customer: 'Value1' }] });
+    assert.equal(odata.query.select, 'Customer');
+    // Only data rows have their keys replaced: the fixture's own fields (`id` here) stay.
+    assert.deepEqual(odata.result.rows, [{ Customer: 'Value1', Term2: 7 }]);
+    assert.equal(fixture.testCase.id, 'X');
+    assert.deepEqual(report.leaks, []);
+  });
+
+  it('finds the F&O host and Azure DevOps organization when they are set without https://', () => {
+    const capture = {
+      kind: 'capture', version: 1, capturedAt: '2026-12-19T00:00:00.000Z', mcpServers: [], tools: {},
+      config: { D365_BASE_URL: 'private-uat.sandbox.operations.dynamics.com' },
+      testCase: { id: 'X', source: 'local', title: 't', steps: [] },
+      events: [{ type: 'tool', server: 'playwright', tool: 'browser_navigate', args: { url: 'https://private-uat.sandbox.operations.dynamics.com/?cmp=CO01' }, result: { content: 'private-uat, private-org', isError: false } }],
+      observed: { outcome: 'passed', steps: [] }, context: { d365BaseUrl: 'private-uat.sandbox.operations.dynamics.com', azdoOrgUrl: 'dev.azure.com/private-org' },
+    } as unknown as Capture;
+    const { fixture, report } = scrubCapture(capture, { expect: 'passed' });
+    const text = stringsIn(fixture).join('\n');
+    for (const leftover of ['private-uat', 'private-org']) assert.equal(text.includes(leftover), false, leftover);
+    assert.equal(fixture.config.D365_BASE_URL, 'fno-env.sandbox.operations.dynamics.com');
+    assert.deepEqual(report.leaks, []);
+  });
+
+  it('keeps an unfilled value a placeholder, replacing only the words around it', async () => {
+    const { findPlaceholders } = await import('../agent/preflight.js');
+    const steps = (vendor: string) => [{ index: 1, action: `Select vendor ${vendor}`, expected: 'Selected' }];
+    const capture = {
+      kind: 'capture', version: 1, capturedAt: '2026-12-19T00:00:00.000Z', mcpServers: [], tools: {}, config: {}, events: [],
+      testCase: {
+        id: 'X', source: 'local', title: 't', steps: [...steps('TBC'), { index: 2, action: 'Group TBC - confirm Fabrikam group', expected: 'Set' }],
+        parameterData: [{ names: ['Vendor', 'Group'], rows: [{ Vendor: 'TBC', Group: 'TBC - confirm Fabrikam group' }] }],
+      },
+      observed: { outcome: 'blocked', steps: [] }, context: {},
+    } as unknown as Capture;
+    const { fixture, report } = scrubCapture(capture, { expect: 'blocked' });
+    assert.deepEqual(fixture.testCase.parameterData?.[0].rows, [{ Vendor: 'TBC', Group: 'TBC - Value1' }]);
+    assert.deepEqual(findPlaceholders(fixture.testCase).map((p) => p.text), ['TBC', 'TBC - Value1']);
+    assert.deepEqual(report.leaks, []);
+  });
+
   it('reads terms files', () => {
     assert.deepEqual(parseTerms('# customers\nContoso Ltd => Customer A\n\nFabrikam\n'), [{ term: 'Contoso Ltd', replacement: 'Customer A' }, { term: 'Fabrikam' }]);
   });
