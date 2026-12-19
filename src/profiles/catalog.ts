@@ -133,7 +133,7 @@ export const FIELD_CATALOG: FieldSpec[] = [
     placeholder: 'http://127.0.0.1:11434/v1',
     help: 'Leave empty for Anthropic. For a local server or company gateway, paste its address; model names are discovered from it.',
   },
-  { group: 'AI model', key: 'LLM_MODEL', label: 'Model', placeholder: 'claude-opus-4-5-20251101' },
+  { group: 'AI model', key: 'LLM_MODEL', label: 'Model', placeholder: 'claude-opus-5-5' },
   {
     group: 'AI model',
     key: 'ANTHROPIC_API_KEY',

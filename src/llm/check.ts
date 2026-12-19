@@ -1,5 +1,6 @@
 import type { AppConfig } from '../config/index.js';
 import { createLlmProvider } from './index.js';
+import { retirementWarning } from './models.js';
 import type { LlmProvider } from './types.js';
 
 export interface ModelCheck {
@@ -19,12 +20,13 @@ export async function checkModel(cfg: AppConfig, secrets: string[] = [], make: (
   try {
     const provider = make(cfg);
     const answer = await Promise.race([
-      provider.complete({ system: 'Answer with the single word OK.', messages: [{ role: 'user', content: 'Say OK.' }], maxTokens: 16 }),
+      provider.complete({ system: 'Answer with the single word OK.', messages: [{ role: 'user', content: 'Say OK.' }], maxTokens: 512, effort: 'low' }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`No answer within ${TIMEOUT_MS / 1000} seconds.`)), TIMEOUT_MS);
       }),
     ]);
-    return { ok: true, detail: `The model answered${answer.text.trim() ? `: "${scrub(answer.text.trim()).slice(0, 40)}"` : ''}.`, at };
+    const retiring = retirementWarning(cfg.LLM_MODEL);
+    return { ok: true, detail: `The model answered${answer.text.trim() ? `: "${scrub(answer.text.trim()).slice(0, 40)}"` : ''}.${retiring ? ` ${retiring}` : ''}`, at };
   } catch (e) {
     const message = scrub((e as Error).message.split('\n')[0]);
     if (/\b(401|403)\b|unauthori[sz]ed|forbidden|invalid.*(key|token)|incorrect api key/i.test(message)) {

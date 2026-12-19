@@ -37,6 +37,27 @@ describe('OpenAI-compatible gateway adapter', () => {
   });
   after(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
+  it('lets a gateway in front of a current Claude model choose its tool, and sends it no temperature', async () => {
+    handler = (_req, _body, res) => json(res, 200, { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
+    await llm({ model: 'claude-opus-5-5', temperature: undefined }).complete({
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ name: 'get_run', description: 'Run', inputSchema: { type: 'object', properties: {} } }],
+    });
+    const sent = seen.at(-1)!.body;
+    assert.equal(sent.tool_choice, 'auto');
+    assert.ok(!('temperature' in sent));
+    assert.ok(!('reasoning_effort' in sent));
+  });
+
+  it('sends no temperature to an unknown gateway model unless one is configured', async () => {
+    handler = (_req, _body, res) => json(res, 200, { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] });
+    const answer = await llm({ model: 'company-default', temperature: undefined }).complete({ messages: [{ role: 'user', content: 'hi' }] });
+    assert.ok(!('temperature' in seen.at(-1)!.body));
+    assert.equal(answer.stopReason, 'refusal');
+    await llm({ model: 'company-default', temperature: 0.2 }).complete({ messages: [{ role: 'user', content: 'hi' }] });
+    assert.equal(seen.at(-1)!.body.temperature, 0.2);
+  });
+
   it('normalizes the pasted gateway address', () => {
     assert.equal(normalizeOpenAiBaseUrl('https://gw.example'), 'https://gw.example/v1');
     assert.equal(normalizeOpenAiBaseUrl('https://gw.example/v1/'), 'https://gw.example/v1');

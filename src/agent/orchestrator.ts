@@ -617,6 +617,13 @@ export class AgentOrchestrator {
           this.log(`tokens: in=${u.inputTokens ?? '?'} out=${u.outputTokens ?? '?'}${u.cacheReadTokens ? ` cached=${u.cacheReadTokens}` : ''}`);
         }
 
+        if (response.stopReason === 'refusal') {
+          if (response.text || response.toolCalls.length) messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls });
+          overallError = this.clean(`The model declined to continue this case (safety refusal)${response.text?.trim() ? `: ${response.text.trim()}` : '.'} No verdict was reached.`, LIMITS.error);
+          outcome = 'blocked';
+          break;
+        }
+
         if (response.toolCalls.length === 0) {
           if (!emptyResponseNudge) {
             emptyResponseNudge = true;
