@@ -81,7 +81,7 @@ export function assertSafeEnvironment(cfg: ProductionCfg): void {
   if (issue) throw new Error(issue);
 }
 
-function hostMatches(host: string, pattern: string): boolean {
+export function hostMatches(host: string, pattern: string): boolean {
   const p = pattern.toLowerCase();
   return p.startsWith('*.') ? host === p.slice(2) || host.endsWith(p.slice(1)) : host === p;
 }

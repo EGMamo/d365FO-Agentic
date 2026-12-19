@@ -20,7 +20,9 @@
     "test": "npm run build && node scripts/run-tests.mjs",
     "test:offline": "npm run build && node scripts/run-tests.mjs --offline",
     "test:ui": "npm run build && playwright test scripts/ui.spec.mjs --workers=1 --output=screenshots/ui-tests",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "eval": "npm run build && node dist/cli/index.js eval",
+    "eval:fixtures": "npm run build && node scripts/make-eval-fixtures.mjs"
   },
   "engines": {
     "node": ">=20"
