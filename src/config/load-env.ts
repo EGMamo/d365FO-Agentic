@@ -37,7 +37,14 @@ function nameForId(dir: string, id: string): string | undefined {
 
 /** Only reports without ownership metadata may inherit the active environment. */
 function savedProfile(home: string, input: string): ProfileSelection | undefined {
-  const file = join(dirname(resolve(input)), 'meta.json');
+  const reportFolder = dirname(resolve(input));
+  let file = join(reportFolder, 'meta.json');
+  if (!existsSync(file)) {
+    try {
+      const id = JSON.parse(readFileSync(input, 'utf8'))?.[0]?.runId;
+      if (typeof id === 'string' && /^\d{8}-\d{6}-\d{1,6}$/.test(id)) file = join(reportFolder, 'history', id, 'meta.json');
+    } catch { return undefined; } // The report reader handles invalid input.
+  }
   let meta: { profileId?: string | null; profile?: string | null };
   try {
     meta = JSON.parse(readFileSync(file, 'utf8'));

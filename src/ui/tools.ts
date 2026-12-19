@@ -53,7 +53,7 @@ export function openApiSpec(serverUrl: string): Record<string, unknown> {
         },
       },
       '/testcases': {
-        get: { operationId: 'list_test_cases', summary: 'List the local test-case files in a folder, with id, title and step count.', parameters: [query('dir', 'Local test-case folder.'), query('plan', 'Azure DevOps plan ID.'), query('suite', 'Azure DevOps suite ID, required with plan.')], responses: ok('Test cases') },
+        get: { operationId: 'list_test_cases', summary: 'List the local test-case files in a folder or the Azure DevOps cases in a plan and suite, with id, title, step count and available Azure test points (configurations).', parameters: [query('dir', 'Local test-case folder.'), query('plan', 'Azure DevOps plan ID.'), query('suite', 'Azure DevOps suite ID, required with plan.')], responses: ok('Test cases') },
       },
       '/testcases/file': {
         get: {
@@ -82,7 +82,7 @@ export function openApiSpec(serverUrl: string): Record<string, unknown> {
         post: {
           operationId: 'start_run',
           summary:
-            'Start a test run with the profile in use after the user confirms a real run. Use source "local" with a folder, or source "devops" with a plan id and suite id from list_devops_plans and list_devops_suites. Returns at once; then call get_run with waitSeconds 240 and do what its "next" field says until the run has finished.',
+            'Start a test run with the profile in use after the user confirms a real run. Use source "local" with a folder, or source "devops" with a plan id and suite id from list_devops_plans and list_devops_suites. When list_test_cases returns multiple points (configurations) for an Azure DevOps case, pass casePoints as "<caseId>:<pointId>" to choose each configuration. Returns at once; then call get_run with waitSeconds 240 and do what its "next" field says until the run has finished.',
           requestBody: jsonBody(
             obj(
               {
@@ -92,6 +92,7 @@ export function openApiSpec(serverUrl: string): Record<string, unknown> {
                 suite: { ...str, description: 'Azure DevOps test suite id (optional).' },
                 caseId: { ...str, description: 'Run only this test case id (optional).' },
                 cases: { type: 'array', items: { type: 'string' }, description: 'Run only these test case ids (optional).' },
+                casePoints: { type: 'array', items: { type: 'string' }, description: 'Azure DevOps test point selections for cases with multiple configurations, formatted as "<caseId>:<pointId>" from list_test_cases (optional).' },
                 dryRun: { ...bool, description: 'Diagnostic only: skip clicks and typing; does not verify the business workflow.' },
               },
               ['source'],
@@ -300,11 +301,13 @@ export interface RunComparison {
 
 /** How a run's outcomes changed against an earlier run. Skipped and interrupted cases establish no verdict. */
 export function compareResults(current: TestResult[], previous: TestResult[], previousId: string): RunComparison {
-  const key = (r: TestResult) => `${r.testCaseId}:${r.iteration?.row ?? 1}`;
-  const before = new Map(previous.filter((r) => !r.interrupted && r.outcome !== 'skipped').map((r) => [key(r), r.outcome]));
+  const key = (r: TestResult) => JSON.stringify([r.testCaseId, r.iteration?.row ?? 1, r.testPointId, r.company]);
+  const comparable = (r: TestResult) => !r.interrupted && r.outcome !== 'skipped' && r.executionMode !== 'diagnostic' &&
+    (!r.executionState || r.executionState === 'completed');
+  const before = new Map(previous.filter(comparable).map((r) => [key(r), r.outcome]));
   const out: RunComparison = { previous: previousId, fixed: [], regressed: [], stillFailing: [], added: [], unchanged: 0 };
   for (const r of current) {
-    if (r.interrupted || r.outcome === 'skipped') continue;
+    if (!comparable(r)) continue;
     const was = before.get(key(r));
     const label = r.iteration && r.iteration.count > 1 ? `${r.testCaseId} (row ${r.iteration.row})` : r.testCaseId;
     if (was === undefined) out.added.push(label);

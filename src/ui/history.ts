@@ -1,4 +1,6 @@
+import { atomicWrite } from '../utils/atomic.js';
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { RunSource } from '../core/runner.js';
 import type { TestResult } from '../testing/types.js';
@@ -10,8 +12,37 @@ import type { TestResult } from '../testing/types.js';
  */
 export const REPORT_FILES = ['results.json', 'report.html', 'results.junit.xml'] as const;
 export type ReportFile = (typeof REPORT_FILES)[number];
+/** A hold from another machine, or one that cannot be read, expires after this long. */
+export const RETAIN_LOCK_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Whether a run's retain.lock still protects it. A lock written on this machine expires as soon as its process
+ * is gone, so a crash mid-run does not keep that run out of pruning for ever.
+ */
+export async function retainHeld(path: string, now = Date.now()): Promise<boolean> {
+  let raw: string;
+  let modified: number;
+  try {
+    [raw, modified] = await Promise.all([readFile(path, 'utf8'), stat(path).then((s) => s.mtimeMs)]);
+  } catch {
+    return false;
+  }
+  let owner: { pid?: unknown; host?: unknown } = {};
+  try { owner = JSON.parse(raw); } catch { /* an older, empty lock */ }
+  if (typeof owner.pid === 'number' && owner.host === hostname()) {
+    try {
+      process.kill(owner.pid, 0);
+      return true;
+    } catch (e) {
+      // EPERM means the process exists but belongs to another user.
+      return (e as NodeJS.ErrnoException).code === 'EPERM';
+    }
+  }
+  return now - modified < RETAIN_LOCK_MAX_AGE_MS;
+}
+
 const RUN_ID = /^\d{8}-\d{6}-\d{1,6}$/;
-const MAX_KEPT = 200;
+export const MAX_KEPT = 200;
 
 export interface RunMeta {
   id: string;
@@ -19,6 +50,11 @@ export interface RunMeta {
   args: string[];
   /** Absent on older runs and jobs that failed before discovery. */
   source?: RunSource;
+  company?: string;
+  destination?: string;
+  metrics?: Record<string, number>;
+  publishWarnings?: string[];
+  publishState?: 'pending' | 'publishing' | 'completed' | 'partial' | 'uncertain';
   /** The profile the run belongs to (display name when it ran) and its permanent id. Uploads use this profile. */
   profile?: string | null;
   profileId?: string | null;
@@ -69,7 +105,10 @@ export class RunHistory {
     await mkdir(dest, { recursive: true });
     const started = new Date(meta.startedAt).getTime();
     let full: RunMeta = { ...meta, id };
-    for (const f of REPORT_FILES) {
+    // The fallback is only for legacy CLIs. Never adopt another execution's latest export.
+    const archived = await readFile(join(src, 'results.json'), 'utf8')
+      .then(text => !!JSON.parse(text)?.[0]?.runId).catch(() => false);
+    for (const f of archived ? [] : REPORT_FILES) {
       try {
         if (Math.ceil((await stat(join(src, f))).mtimeMs) < started) continue;
         await copyFile(join(src, f), join(dest, f));
@@ -110,7 +149,7 @@ export class RunHistory {
   async update(id: string, patch: Partial<RunMeta>): Promise<void> {
     const m = await this.meta(id);
     if (!m) return;
-    await writeFile(join(await this.dir(), id, 'meta.json'), JSON.stringify({ ...m, ...patch, id }, null, 2));
+    await atomicWrite(join(await this.dir(), id, 'meta.json'), JSON.stringify({ ...m, ...patch, id }, null, 2));
   }
 
   /** Absolute path of one of a run's report files, if it exists. */
@@ -131,9 +170,31 @@ export class RunHistory {
     return true;
   }
 
-  private async prune(): Promise<void> {
+  async prune(): Promise<void> {
+    const root = await this.reportDir();
+    const keep = new Set<string>();
+    try {
+      const latest = JSON.parse(await readFile(join(root, 'latest.json'), 'utf8')) as { id?: unknown };
+      if (typeof latest.id === 'string' && isRunId(latest.id)) keep.add(latest.id);
+    } catch { /* no latest pointer yet */ }
+    let names: string[] = [];
+    try { names = (await readdir(await this.dir())).filter(isRunId); } catch { /* no history yet */ }
+    const dir = await this.dir();
+    await Promise.all(names.map(async (id) => {
+      // An interrupted upload keeps its lock until someone checks Azure, so publish.lock always protects the run.
+      try {
+        await stat(join(dir, id, 'publish.lock'));
+        keep.add(id);
+        return;
+      } catch { /* not publishing */ }
+      if (await retainHeld(join(dir, id, 'retain.lock'))) keep.add(id);
+    }));
     const all = await this.list();
-    for (const old of all.slice(MAX_KEPT)) await this.delete(old.id);
+    for (const old of all.slice(MAX_KEPT)) {
+      if (keep.has(old.id)) continue;
+      if (old.publishState && old.publishState !== 'completed') continue;
+      await this.delete(old.id);
+    }
   }
 }
 
@@ -226,6 +287,8 @@ export class HistoryIndex {
     const me = all[at];
     const owner = me.profileId ?? me.profile ?? null;
     for (const m of all.slice(at + 1)) {
+      if (m.mode === 'dry-run' || m.args?.includes('--dry-run') || m.status === 'error' || m.status === 'stopped') continue;
+      if (m.destination && me.destination && m.destination !== me.destination) continue;
       if ((m.profileId ?? m.profile ?? null) === owner && m.totals?.total && (await this.file(m.id, 'results.json'))) return m;
     }
     return undefined;

@@ -1,3 +1,5 @@
+import { replayableStep } from './checks.js';
+import { caseFingerprint } from '../core/verdict.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolve } from 'node:path';
@@ -8,7 +10,15 @@ import type { CapturedVar, RecordedStep } from './recording.js';
 
 export type { CapturedVar, RecordedStep } from './recording.js';
 export type DataRow = Record<string, string>;
-export type ReplayProjectConfig = Pick<AppConfig, 'D365_BASE_URL' | 'D365_STORAGE_STATE' | 'PW_BROWSER' | 'PW_HEADLESS' | 'PW_ACTION_TIMEOUT_MS'> & { AGENT_REPLAY_DIR?: string; REPORT_DIR: string };
+export type ReplayProjectConfig = Pick<AppConfig, 'D365_BASE_URL' | 'D365_STORAGE_STATE' | 'PW_BROWSER' | 'PW_HEADLESS' | 'PW_ACTION_TIMEOUT_MS'> & { D365_COMPANY?: string; AGENT_REPLAY_DIR?: string; REPORT_DIR: string };
+
+const FINGERPRINT_PREFIX = '// Case fingerprint: ';
+
+/** Reads the leading case-fingerprint header, tolerating LF or CRLF line endings. */
+export function readSpecFingerprint(source: string): string | undefined {
+  const firstLine = source.split(/\r?\n/, 1)[0] ?? '';
+  return firstLine.startsWith(FINGERPRINT_PREFIX) ? firstLine.slice(FINGERPRINT_PREFIX.length) : undefined;
+}
 
 export interface SpecInput {
   cfg: ReplayProjectConfig & { testsDir: string };
@@ -349,9 +359,11 @@ export function renderSpec(input: SpecInput): string {
   };
 
   const failed = result.outcome !== 'passed';
+  const incomplete = !tc.steps.length || tc.steps.some(s => !replayableStep(steps.find(r => r.index === s.index)?.code, s.expected).ok);
   const fileId = `TC-${slug(tc.id)}`;
   const body: string[] = [];
   body.push('const vars: Record<string, string> = {};');
+  if (incomplete) body.push("test.skip(true, 'Incomplete recording. Review missing actions and checks.');");
   const opening = block(setup, -1);
   if (opening.length) {
     body.push(`await test.step('Open application', async () => {`);
@@ -374,7 +386,8 @@ export function renderSpec(input: SpecInput): string {
   const testFn = failed ? 'test.fixme' : 'test';
   const source = tc.source === 'devops' ? 'Azure DevOps' : 'Local';
   const annotations = [{ type: 'test-case-id', description: tc.id }, ...(tc.source === 'devops' ? [{ type: 'ado-test-case', description: tc.id }] : []), ...(tc.url ? [{ type: 'test-case-url', description: tc.url }] : [])];
-  return `/**
+  return `// Case fingerprint: ${caseFingerprint(tc, input.cfg.D365_COMPANY)}
+/**
  * ${source} test case ${comment(tc.id)}: ${comment(tc.title)}
  * Source:    ${comment(tc.url ?? 'local test case')}${tc.rev ? ` (revision ${tc.rev})` : ''}
  * Recorded:  ${new Date().toISOString()} by d365fo-agentic (allowlisted Playwright MCP calls)
@@ -428,7 +441,18 @@ export function writeSpec(input: SpecInput): { specFile: string; dataFile: strin
   // The first passing recording is authoritative. Later rows add data but cannot replace it with a failing/incomplete
   // recording; a fixme draft may be replaced by a newer draft or by the first pass.
   const existing = fs.existsSync(specFile) ? fs.readFileSync(specFile, 'utf8') : '';
-  if (!existing || existing.includes('test.fixme(`TC ')) fs.writeFileSync(specFile, renderSpec(input), 'utf8');
+  const expectedFingerprint = caseFingerprint(input.testCase, input.cfg.D365_COMPANY);
+  const stale = Boolean(existing) && readSpecFingerprint(existing) !== expectedFingerprint;
+  if (stale) {
+    let backup = `${specFile}.${Date.now()}.bak`;
+    let seq = 1;
+    while (fs.existsSync(backup)) backup = `${specFile}.${Date.now()}-${seq++}.bak`;
+    fs.copyFileSync(specFile, backup, fs.constants.COPYFILE_EXCL);
+  }
+  const incomplete = existing.includes("test.skip(true, 'Incomplete recording.");
+  if (stale || !existing || (incomplete && input.result.outcome === 'passed') || existing.includes('test.fixme(`TC ')) {
+    fs.writeFileSync(specFile, renderSpec(input), 'utf8');
+  }
   return { specFile, dataFile: writeData(input) };
 }
 

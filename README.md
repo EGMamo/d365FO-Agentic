@@ -7,7 +7,7 @@ A desktop assistant for testing Microsoft Dynamics 365 Finance & Operations sand
 The app has four pages.
 
 - **Chat** can check setup, help choose cases, follow a run and explain its results. Conversations are saved locally.
-- **Tests** lets you edit local cases or load an Azure DevOps plan and suite. You can follow progress and stop a run from any page.
+- **Tests** lets you edit local cases, choose Azure test configurations and [sync cases with Azure DevOps](docs/azure-devops.md#review-and-sync-cases). You can follow progress and stop a run from any page.
 - **Results** shows step observations, failures and evidence. You can download HTML, JSON and JUnit reports or upload a run to Azure DevOps.
 - **Settings** manages environment profiles, the AI connection, and optional Azure DevOps sign-in.
 
@@ -20,8 +20,14 @@ Use the desktop installer, or build it as described in [desktop/README.md](deskt
 1. Follow the first-run wizard or choose **Settings → Add environment**. Enter your F&O sandbox URL, sign-in and legal entity. Use a saved browser session for accounts requiring MFA.
 2. For Claude, enter your API key and choose **Save and check**. For a local model or company gateway, leave the key blank, choose **Save environment → Set up AI**, then configure **AI connection**. Choose **Save** and **Test connection**. See [provider settings](docs/providers.md) for gateways, proxies and certificates.
 3. Look for **In use** on the environment card. Choose **Use** to switch environments and **Check** to verify setup.
-4. In **Tests**, load a local folder or an Azure DevOps plan and suite. Filtering keeps existing selections. Choose **Select only shown** to run just the filtered list. Review the count and confirm the run.
+4. In **Tests**, load a local folder or an Azure DevOps plan and suite. Filtering keeps existing selections. Choose **Select only shown** to run just the filtered list. Review the order, environment, company and data rows. Choose a configuration for each case that has several test points, then confirm the run.
 5. In **Results**, review the evidence and rerun failed or blocked cases if needed. A rerun targets the affected data rows. Upload a selected run explicitly when needed.
+
+**Diagnostic only** skips clicks and typing. Navigation and inspection still run. A successful diagnostic is marked skipped and stays local. Use a live sandbox run for a business verdict.
+
+Each execution that reaches the runner writes its reports and evidence under `<report folder>/history/<run ID>/`. The top-level reports are compatibility copies of the latest run. Use the saved run in **Results** to inspect timings or publish its original evidence. History normally keeps 200 runs per folder. Protect this folder like other UAT data because screenshots and traces may contain business records.
+
+For verification without starting a server, run `npm run test:offline`. To check the shared interface at desktop and phone widths, run `node scripts/offline-ui.mjs` with Chromium installed. The browser test intercepts every request using local fixtures.
 
 Azure DevOps supports Microsoft-account sign-in through the Azure CLI, or a PAT under Advanced. See [docs/azure-devops.md](docs/azure-devops.md).
 

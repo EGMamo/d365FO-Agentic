@@ -1,7 +1,10 @@
+import { casePatch, editableCase, type Content, type RemoteCase } from './authoring.js';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { AppConfig } from '../config/index.js';
-import type { TestCase, TestResult } from '../testing/types.js';
+import { addedResults, isConfirmedWriteRejection, matchResultIds, publishOnce, type AzureResult, type Publication, type Receipt } from './publication.js';
+import { assertPublishable } from '../core/verdict.js';
+import type { AzurePoint, TestCase, TestResult } from '../testing/types.js';
 import { fetchWithResilience } from '../utils/http.js';
 import { AzureCliTokenSource, azdoAuthMode, type AzRunner } from './auth.js';
 import { decodeEntities } from './entities.js';
@@ -62,6 +65,30 @@ export class AzureDevOpsClient {
     }
   }
 
+  get destination() { return this.orgUrl + '/' + encodeURIComponent(this.project); }
+
+  async reviewCase(plan: string, suite: string, id?: string) {
+    const target = (await this.listSuites(plan)).find(s => s.id === suite);
+    if (!target || target.type?.toLowerCase() !== 'statictestsuite') throw new Error('Choose a static Azure DevOps suite for editing.');
+    if (!id) return;
+    const members = await this.pages<{testCase: {id: string}}>('/_apis/test/Plans/' + plan + '/Suites/' + suite + '/testcases?api-version=7.1');
+    if (!members.some(m => String(m.testCase.id) === id)) throw new Error('The case no longer belongs to this suite.');
+    return editableCase(id, await this.request('/_apis/wit/workitems/' + id + '?$expand=Relations&api-version=7.1'));
+  }
+
+  async saveCase(content: Content, previous?: RemoteCase) {
+    const item = await this.request<{id: number; rev: number}>('/_apis/wit/workitems/' + (previous?.id ?? '$Test%20Case') + '?api-version=7.1', {
+      method: previous ? 'PATCH' : 'POST', body: casePatch(content, previous), headers: { 'content-type': 'application/json-patch+json' },
+    });
+    if (!Number.isSafeInteger(item.id) || !Number.isSafeInteger(item.rev)) throw new Error('Check Azure DevOps before retrying. Missing case ID or revision.');
+    return { id: String(item.id), rev: item.rev };
+  }
+
+  async attachCase(plan: string, suite: string, id: string) {
+    await this.request('/_apis/testplan/Plans/' + plan + '/Suites/' + suite + '/TestCase?api-version=7.1',
+      { method: 'POST', body: [{ workItem: { id: Number(id) } }] });
+  }
+
   private async request<T>(path: string, init?: { method?: string; body?: unknown; headers?: Record<string, string>; orgLevel?: boolean }): Promise<T> {
     const res = await this.send(path, init);
     if (res.status === 204) return undefined as T;
@@ -76,7 +103,8 @@ export class AzureDevOpsClient {
       const res = await this.send(token ? `${path}&continuationToken=${encodeURIComponent(token)}` : path);
       all.push(...(((await res.json()) as { value?: T[] }).value ?? []));
       token = res.headers.get('x-ms-continuationtoken');
-      if (!token) break;
+      if (!token) return all;
+      if (i + 1 === maxPages) throw new Error('Azure DevOps returned too many pages. The list is incomplete.');
     }
     return all;
   }
@@ -98,7 +126,8 @@ export class AzureDevOpsClient {
       { method: init?.method ?? 'GET', headers, body },
       {
         timeoutMs: this.cfg.AZDO_HTTP_TIMEOUT_MS,
-        maxRetries: this.cfg.AZDO_HTTP_MAX_RETRIES,
+        // A lost response does not mean the server rejected a write.
+        maxRetries: !init?.method || init.method === 'GET' ? this.cfg.AZDO_HTTP_MAX_RETRIES : 0,
         retryBaseMs: this.cfg.AZDO_HTTP_RETRY_BASE_MS,
       },
     );
@@ -143,11 +172,12 @@ export class AzureDevOpsClient {
       testCase: { id: string };
       workItem?: { id: number; name: string; workItemFields?: Array<Record<string, string>> };
     }
-    const list = await this.request<{ value: SuiteEntry[] }>(
+    const list = await this.pages<SuiteEntry>(
       `/_apis/test/Plans/${planId}/Suites/${suiteId}/testcases?api-version=${this.apiVersion}`,
     );
 
-    const ids = list.value.map((v) => v.testCase.id).filter(Boolean);
+    const ids = [...new Set(list.map(v => String(v.testCase.id)))];
+    if (ids.some(id => !/^\d+$/.test(id))) throw new Error('Invalid Azure test case ID.');
     if (ids.length === 0) return [];
     const points = await this.testPoints(planId, suiteId);
 
@@ -158,9 +188,19 @@ export class AzureDevOpsClient {
       relations?: Array<{ rel?: string; url?: string }>;
     }
     // `$expand=relations` cannot be combined with `fields`, so every field comes back; the links to shared parameter sets are in the relations.
-    const items = await this.request<{ value: WorkItem[] }>(
-      `/_apis/wit/workitems?ids=${ids.join(',')}&$expand=relations&api-version=${this.apiVersion}`,
-    );
+    const items = { value: [] as WorkItem[] };
+    for (let start = 0; start < ids.length; start += 200) {
+      const batch = ids.slice(start, start + 200);
+      const response = await this.request<{ value: WorkItem[] }>(
+        `/_apis/wit/workitems?ids=${batch.join(',')}&$expand=relations&api-version=${this.apiVersion}`,
+      );
+      const found = new Map(response.value.map(w => [String(w.id), w]));
+      for (const id of batch) {
+        const item = found.get(id);
+        if (!item) throw new Error(`Azure DevOps omitted case ${id}. Reload the suite and check access.`);
+        items.value.push(item);
+      }
+    }
     const shared = await this.sharedParameterSets(items.value);
 
     // Direct shared-step references are fetched together (at most 200 work items per request); nested references are
@@ -224,7 +264,8 @@ export class AzureDevOpsClient {
         sourceSteps,
         parameterData: sources,
         rev: typeof wi.rev === 'number' ? wi.rev : undefined,
-        ...(points.get(String(wi.id)) !== undefined ? { testPointId: points.get(String(wi.id)) } : {}),
+        points: points.get(String(wi.id)) ?? [],
+        ...(points.get(String(wi.id))?.length === 1 ? { testPointId: points.get(String(wi.id))![0].id } : {}),
         url: `${this.orgUrl}/${encodeURIComponent(this.project)}/_workitems/edit/${wi.id}`,
         ...(summary ? { parameters: summary } : {}),
         ...(problems.length ? { problems: [...new Set(problems)] } : {}),
@@ -233,19 +274,26 @@ export class AzureDevOpsClient {
     return out;
   }
 
-  /** Suite test points, keyed by test case id. Planned results are rejected without a point id. A failure leaves the map empty. */
-  private async testPoints(planId: string, suiteId: string): Promise<Map<string, number>> {
-    const out = new Map<string, number>();
-    try {
-      const points = await this.pages<{ id?: number; testCase?: { id?: string } }>(
-        `/_apis/test/Plans/${encodeURIComponent(planId)}/Suites/${encodeURIComponent(suiteId)}/points?api-version=${this.apiVersion}`,
+  /** Test points have their own offset pagination contract. Keep all configurations. */
+  private async testPoints(planId: string, suiteId: string) {
+    const out = new Map<string, AzurePoint[]>();
+    const seen = new Set<number>();
+    type Point = { id: number; testCase?: { id: string }; configuration?: { id: string; name: string } };
+    for (let offset = 0; ; offset += 200) {
+      const page = await this.pages<Point>(
+        `/_apis/test/Plans/${planId}/Suites/${suiteId}/points?api-version=${this.apiVersion}&$skip=${offset}&$top=200`,
       );
-      for (const point of points) {
-        const caseId = point.testCase?.id;
-        if (caseId && typeof point.id === 'number' && !out.has(String(caseId))) out.set(String(caseId), point.id);
+      const before = seen.size;
+      for (const point of page) {
+        if (!point.testCase?.id || !Number.isSafeInteger(point.id) || seen.has(point.id)) continue;
+        seen.add(point.id);
+        const id = String(point.testCase.id);
+        const group = out.get(id) ?? [];
+        group.push({ id: point.id, configurationId: point.configuration && String(point.configuration.id), name: point.configuration?.name });
+        out.set(id, group);
       }
-    } catch (e) {
-      console.warn(`warning: could not read suite test points (${(e as Error).message.split('\n')[0].slice(0, 200)}); planned results may be rejected.`);
+      if (page.length < 200) break;
+      if (before === seen.size) throw new Error('Azure test point pagination stalled. Reload the suite.');
     }
     return out;
   }
@@ -268,15 +316,18 @@ export class AzureDevOpsClient {
       ...Object.entries(fields).map(([k, v]) => (v === undefined ? { op: 'remove', path: `/fields/${k}` } : { op: 'add', path: `/fields/${k}`, value: v })),
     ];
     const write = (fields: Record<string, string | undefined>, rev?: number) =>
-      this.request(`/_apis/wit/workitems/${caseId}?api-version=${this.apiVersion}`, { method: 'PATCH', headers: { 'content-type': 'application/json-patch+json' }, body: patch(fields, rev) });
-    await write({ [PARAMETERS_FIELD]: renderParameters(data.names), [DATASOURCE_FIELD]: renderDataSource(data.names, data.rows) }, before.rev);
+      this.request<{ rev?: number }>(`/_apis/wit/workitems/${caseId}?api-version=${this.apiVersion}`, { method: 'PATCH', headers: { 'content-type': 'application/json-patch+json' }, body: patch(fields, rev) });
+    if (!Number.isSafeInteger(before.rev)) throw new Error('Azure returned no revision. Reload before saving.');
+    const written = await write({ [PARAMETERS_FIELD]: renderParameters(data.names), [DATASOURCE_FIELD]: renderDataSource(data.names, data.rows) }, before.rev);
 
-    const after = parseParameterData((await this.request<{ fields: Record<string, unknown> }>(path)).fields);
+    const current = await this.request<{ rev?: number; fields: Record<string, unknown> }>(path);
+    if (!written?.rev || written.rev !== current.rev) throw new Error('The case changed during verification. Review Azure before retrying. No rollback attempted.');
+    const after = parseParameterData(current.fields);
     const intact = saved.every((n) => after.rows[0]?.[n] === data.rows[0][n]) && data.names.every((n) => after.names.includes(n))
       && existingRowsKept(parseParameterData(before.fields), after);
     if (!intact) {
       const original = (k: string): string | undefined => (typeof before.fields[k] === 'string' ? (before.fields[k] as string) : undefined);
-      await write({ [PARAMETERS_FIELD]: original(PARAMETERS_FIELD), [DATASOURCE_FIELD]: original(DATASOURCE_FIELD) });
+      await write({ [PARAMETERS_FIELD]: original(PARAMETERS_FIELD), [DATASOURCE_FIELD]: original(DATASOURCE_FIELD) }, written.rev);
       throw new Error(`Azure DevOps stored the parameter values differently from what was sent, so test case ${caseId} was put back as it was. Nothing was saved.`);
     }
     return { saved, skipped };
@@ -305,13 +356,23 @@ export class AzureDevOpsClient {
    * Creates a test run in the configured Test Plan, publishes per-case results,
    * uploads any artifacts as attachments, and marks the run complete.
    */
-  async publishResults(planId: string, all: TestResult[]): Promise<{ runId: number; url: string }> {
-    // A case stopped by Ctrl+C has no verdict, so it is never published.
-    const results = all.filter((r) => !r.interrupted);
-    if (!results.length) throw new Error('Nothing to upload: no case finished before the run was interrupted.');
+  async publishResults(planId: string, results: TestResult[], directory?: string): Promise<Receipt> {
+    assertPublishable(results);
+    if (!/^\d+$/.test(planId)) throw new Error('Choose a numeric Azure plan.');
+    const points = new Map<string, number | undefined>();
+    for (const row of results) {
+      if (points.has(row.testCaseId) && points.get(row.testCaseId) !== row.testPointId) throw new Error('Mixed test configurations in a single case.');
+      points.set(row.testCaseId, row.testPointId);
+    }
+    return publishOnce(directory, JSON.stringify([this.orgUrl, this.project, planId]),
+      (state, save) => this.publish(planId, results, state, save));
+  }
+
+  private async publish(planId: string, results: TestResult[], state: Publication, save: (pending?: string) => Promise<void>): Promise<Receipt> {
     const startedDate = results[0]?.startedAt ?? new Date().toISOString();
     const completedDate = results.at(-1)?.finishedAt ?? new Date().toISOString();
-    const run = await this.request<{ id: number; url: string }>(
+    if (!state.runId) await save('create run');
+    const run = state.runId ? { id: state.runId } : await this.request<{ id: number; url: string }>(
       `/_apis/test/runs?api-version=${this.apiVersion}`,
       {
         method: 'POST',
@@ -325,6 +386,9 @@ export class AzureDevOpsClient {
       },
     );
 
+    if (!Number.isSafeInteger(run.id)) throw new Error('Azure returned no run ID.');
+    state.runId = run.id;
+    await save();
     const outcomeMap: Record<string, string> = {
       passed: 'Passed',
       failed: 'Failed',
@@ -345,7 +409,7 @@ export class AzureDevOpsClient {
         testCaseTitle: first.title,
         ...(first.rev !== undefined ? { testCaseRevision: first.rev } : {}),
         ...(first.testPointId !== undefined ? { testPoint: { id: String(first.testPointId) } } : {}),
-        automatedTestName: first.title,
+        automatedTestName: first.testCaseId,
         outcome: outcomeMap[worstOutcome(rows)] ?? 'Failed',
         state: 'Completed',
         startedDate: rows.map((r) => r.startedAt).sort()[0],
@@ -356,13 +420,20 @@ export class AzureDevOpsClient {
       };
     });
 
-    const created = await this.request<{ value: Array<{ id: number }> }>(
-      `/_apis/test/Runs/${run.id}/results?api-version=${this.apiVersion}`,
-      { method: 'POST', body: payload },
-    );
-
+    if (!state.ids) {
+      await save('add results');
+      const created = await this.request<unknown>(
+        `/_apis/test/Runs/${run.id}/results?api-version=${this.apiVersion}`,
+        { method: 'POST', body: payload },
+      );
+      const returned = addedResults(created);
+      const resolved = await this.resolveCreatedResults(run.id, payload.length, returned);
+      state.ids = matchResultIds(payload, resolved);
+      await save();
+    }
+    const ids = state.ids;
     const updates = groups.flatMap((rows, i) => {
-      const id = created.value[i]?.id;
+      const id = ids[i];
       if (!id || (rows.length === 1 && !rows[0].steps.some((s) => s.actionPath))) return [];
       return [{
         id,
@@ -388,10 +459,12 @@ export class AzureDevOpsClient {
         }),
       }];
     });
-    if (updates.length) {
+    if (updates.length && !state.details) {
       try {
         await this.request(`/_apis/test/Runs/${run.id}/results?api-version=${this.apiVersion}`, { method: 'PATCH', body: updates });
       } catch (e) {
+        if (!/Azure DevOps 400 .*iterationDetails/i.test((e as Error).message)) throw e;
+        state.warnings.push('Azure rejected iteration details. Only case outcomes were saved.');
         // Older/on-prem APIs can reject iteration/action details. Keep the case-level rollup and attachments.
         console.warn(`Azure DevOps rejected iteration details; uploading case-level outcomes instead: ${(e as Error).message.split('\n')[0].slice(0, 200)}`);
         await this.request(`/_apis/test/Runs/${run.id}/results?api-version=${this.apiVersion}`, {
@@ -400,15 +473,23 @@ export class AzureDevOpsClient {
       }
     }
 
+    state.details = true;
+    await save();
     for (let i = 0; i < groups.length; i++) {
-      const resultId = created.value[i]?.id;
+      const resultId = ids[i];
       if (!resultId) continue;
       for (const artifact of [...new Set(groups[i].flatMap((r) => r.artifacts))]) {
+        const key = resultId + '/' + artifact;
+        if (state.attached.includes(key)) continue;
+        await save('attach ' + basename(artifact));
         try {
           await this.attachToResult(run.id, resultId, artifact);
-        } catch (e) {
-          console.warn(`Failed to attach ${artifact}: ${(e as Error).message}`);
+        } catch (error) {
+          if (isConfirmedWriteRejection(error)) await save();
+          throw new Error(`Azure run ${run.id} is incomplete. Attachment ${basename(artifact)} failed. ${(error as Error).message}`);
         }
+        state.attached.push(key);
+        await save();
       }
     }
 
@@ -417,7 +498,29 @@ export class AzureDevOpsClient {
       body: { state: 'Completed', completedDate },
     });
 
-    return { runId: run.id, url: `${this.orgUrl}/${encodeURIComponent(this.project)}/_testManagement/runs?runId=${run.id}` };
+    return { runId: run.id, warnings: state.warnings, url: `${this.orgUrl}/${encodeURIComponent(this.project)}/_testManagement/runs?runId=${run.id}` };
+  }
+
+  private async resolveCreatedResults(runId: number, expectedCount: number, returned: AzureResult[]): Promise<AzureResult[]> {
+    if (expectedCount <= 1 || returned.length !== expectedCount || returned.some((r) => !Number.isSafeInteger(r?.id))) return returned;
+    const hasIdentifier = (r: AzureResult) => r.testPoint?.id != null || r.testCase?.id != null || Boolean(r.automatedTestName);
+    const out: AzureResult[] = [];
+    for (const item of returned) {
+      if (hasIdentifier(item)) {
+        out.push(item);
+        continue;
+      }
+      try {
+        const hydrated = await this.request<AzureResult>(
+          `/_apis/test/Runs/${runId}/results/${item.id}?api-version=${this.apiVersion}`,
+        );
+        out.push({ ...item, ...hydrated, id: hydrated?.id ?? item.id });
+      } catch (e) {
+        // Keep the journal uncertain: the POST already created results, so a failed read-back must never allow retrying POST.
+        throw new Error(`Azure run ${runId} created results, but reading back result ${item.id} failed: ${(e as Error).message}`);
+      }
+    }
+    return out;
   }
 
   private async attachToResult(runId: number, resultId: number, filePath: string): Promise<void> {

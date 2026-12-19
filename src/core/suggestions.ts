@@ -14,7 +14,7 @@ export interface ParameterSuggestion {
 export function parameterSuggestions(results: TestResult[], onlyCases?: string[]): ParameterSuggestion[] {
   return results
     .filter((r) => (r.iteration?.row ?? 1) === 1)
-    .filter((r) => !r.interrupted && r.outcome === 'passed' && /^\d+$/.test(r.testCaseId) && r.suggestedParameters?.length)
+    .filter((r) => r.executionMode !== 'diagnostic' && !r.interrupted && r.outcome === 'passed' && /^\d+$/.test(r.testCaseId) && r.suggestedParameters?.length)
     .filter((r) => !onlyCases?.length || onlyCases.includes(r.testCaseId))
     .map((r) => ({ caseId: r.testCaseId, title: r.title, values: r.suggestedParameters! }));
 }

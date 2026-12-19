@@ -1,11 +1,23 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { executeTestRun, resolveRunSource, runCases, selectCases, unknownCaseIds } from './runner.js';
+import { RunArchive } from '../reporting/archive.js';
+import { REPORT_FILES } from '../ui/history.js';
 import { parseConfig } from '../config/index.js';
 import type { TestCase, TestResult } from '../testing/types.js';
+
+const waitFor = async (read: () => Promise<string | undefined>): Promise<string> => {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    const found = await read();
+    if (found !== undefined) return found;
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for the empty archive.');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+};
 
 const tc = (id: string, over: Partial<TestCase> = {}): TestCase => ({ id, source: 'local', title: id, steps: [], ...over });
 const cases = [
@@ -70,6 +82,88 @@ describe('runCases', () => {
     await assert.rejects(executeTestRun(cfg, { local }), /duplicate case ID B/);
     await assert.rejects(executeTestRun(cfg, { local, caseId: 'A' }), /API key or token/);
     assert.ok(!(await readdir(local)).includes('reports'));
+  });
+
+  it('archives a run that matches no cases so latest reports replace the previous run', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'empty-selection-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const local = join(root, 'cases');
+    const reports = join(root, 'reports');
+    await mkdir(local, { recursive: true });
+    await writeFile(join(local, 'one.json'), JSON.stringify({ id: 'A', title: 'Alpha', steps: [{ action: 'Read' }] }));
+    const cfg = parseConfig({ D365_BASE_URL: 'https://demo.sandbox.operations.dynamics.com', REPORT_DIR: reports });
+    const prior = await RunArchive.start(reports, '2024-01-01T00:00:00.000Z');
+    const startedAt = '2024-01-01T00:00:00.000Z';
+    await prior.finish([{
+      testCaseId: 'OLD', title: 'PRIOR-ONLY', outcome: 'passed', runState: 'completed', executionMode: 'live',
+      startedAt, finishedAt: startedAt, durationMs: 1, steps: [], artifacts: [],
+    }], { startedAt, args: [], status: 'passed', mode: 'live' });
+
+    // Unknown ids and an explicit empty --case fail before any archive or compatibility write.
+    await assert.rejects(executeTestRun(cfg, { local, caseId: 'NOPE' }), /Unavailable case IDs: NOPE/);
+    await assert.rejects(executeTestRun(cfg, { local, caseId: '' }), /at least one case ID/);
+    assert.equal(JSON.parse(await readFile(join(reports, 'latest.json'), 'utf8')).id, prior.id);
+    assert.deepEqual(await readdir(join(reports, 'history')), [prior.id]);
+
+    // Hold the shared export lock so publication cannot update latest until the empty archive is ready.
+    const lockPath = join(reports, 'latest.lock');
+    const lock = await open(lockPath, 'wx');
+    let saved: string | undefined;
+    let emptyId = '';
+    const pending = executeTestRun(cfg, { local, tags: ['missing-tag'], upload: true, onSaved: (id) => { saved = id; } });
+    try {
+      emptyId = await waitFor(async () => {
+        for (const id of await readdir(join(reports, 'history'))) {
+          if (id === prior.id) continue;
+          try {
+            if ((await readFile(join(reports, 'history', id, 'results.json'), 'utf8')).trim() === '[]') return id;
+          } catch { /* finish has not written the archive yet */ }
+        }
+        return undefined;
+      });
+      assert.equal(JSON.parse(await readFile(join(reports, 'latest.json'), 'utf8')).id, prior.id);
+    } finally {
+      await lock.close();
+      await unlink(lockPath).catch(() => {});
+    }
+    const execution = await pending;
+    assert.equal(execution.cases.length, 0);
+    assert.deepEqual(execution.results, []);
+    assert.equal(execution.upload, undefined);
+    // createLlmProvider rejects a selected run that has no API key before any browser install.
+    assert.equal(cfg.ANTHROPIC_API_KEY, undefined);
+    assert.equal(cfg.AGENT_DRY_RUN, false);
+    const latest = JSON.parse(await readFile(join(reports, 'latest.json'), 'utf8')) as { id: string };
+    assert.equal(latest.id, saved);
+    assert.equal(latest.id, emptyId);
+    // Nothing ran, so history must not show this run as passing.
+    assert.equal(JSON.parse(await readFile(join(reports, 'history', latest.id, 'meta.json'), 'utf8')).status, 'empty');
+    assert.notEqual(latest.id, prior.id);
+    assert.ok(!(await readdir(reports)).includes('latest.lock'));
+    for (const name of REPORT_FILES) {
+      const archived = await readFile(join(reports, 'history', latest.id, name), 'utf8');
+      assert.equal(await readFile(join(reports, name), 'utf8'), archived, name);
+      assert.equal(archived, await readFile(execution.reportPaths[name === 'results.junit.xml' ? 'junit' : name === 'report.html' ? 'html' : 'json'], 'utf8'));
+      assert.doesNotMatch(archived, /PRIOR-ONLY/);
+    }
+    assert.equal((await readFile(execution.reportPaths.json, 'utf8')).trim(), '[]');
+    assert.match(await readFile(execution.reportPaths.junit, 'utf8'), /tests="0"/);
+    assert.match(await readFile(join(prior.dir, 'results.json'), 'utf8'), /PRIOR-ONLY/);
+
+    const later = await RunArchive.start(reports, '2024-01-03T00:00:00.000Z');
+    await later.finish([{
+      testCaseId: 'NEW', title: 'LATER-NONEMPTY', outcome: 'passed', runState: 'completed', executionMode: 'live',
+      startedAt, finishedAt: startedAt, durationMs: 1, steps: [], artifacts: [],
+    }], { startedAt, args: [], status: 'passed', mode: 'live' });
+    const replaced = JSON.parse(await readFile(join(reports, 'latest.json'), 'utf8')) as { id: string };
+    assert.equal(replaced.id, later.id);
+    for (const name of REPORT_FILES) {
+      const archived = await readFile(join(later.dir, name), 'utf8');
+      assert.equal(await readFile(join(reports, name), 'utf8'), archived, name);
+      assert.match(archived, /LATER-NONEMPTY/);
+    }
+    assert.equal((await readFile(join(reports, 'history', latest.id, 'results.json'), 'utf8')).trim(), '[]');
+    assert.match(await readFile(join(prior.dir, 'results.json'), 'utf8'), /PRIOR-ONLY/);
   });
 
   it('checks row availability before requiring a model or preparing a browser', async () => {
