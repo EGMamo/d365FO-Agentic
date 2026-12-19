@@ -73,6 +73,11 @@ export interface LlmCompleteResponse {
   stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'other';
   /** The provider content to keep on the assistant message for this turn; see LlmMessage.providerContent. */
   providerContent?: unknown[];
+  /**
+   * The provider refused the reasoning kept on earlier messages and answered without it. The caller drops
+   * providerContent from every message before this turn, or each later turn is refused and retried again.
+   */
+  reasoningReset?: boolean;
   usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number };
 }
 
