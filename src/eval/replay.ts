@@ -125,14 +125,19 @@ class RecordedRun {
       callTool: async (server, tool, args) => {
         const named = (e: EvalEvent): e is ToolEvent => e.type === 'tool' && e.server === server && e.tool === tool;
         let i = this.first((e) => named(e) && sameJson(e.args, args));
-        if (i < 0) {
+        if (i >= 0) return answer(this.take(i) as ToolEvent);
+        if (this.strict) {
           i = this.first(named);
           if (i >= 0) this.divergences.push(`${tool} was called with ${short(args)}; the recording has ${short((this.events[i] as ToolEvent).args)}`);
+          this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
+          return notRecorded(`this ${tool} call`);
         }
-        if (i < 0 && !this.strict) {
+        i = this.first(named);
+        if (i < 0) {
           const last = this.events.filter(named).at(-1);
           if (last) return answer(last);
         }
+        if (i >= 0) this.divergences.push(`${tool} was called with ${short(args)}; the recording has ${short((this.events[i] as ToolEvent).args)}`);
         if (i < 0) {
           this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
           return notRecorded(`this ${tool} call`);
