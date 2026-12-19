@@ -218,6 +218,22 @@ describe('scrubbing', () => {
     assert.deepEqual(report.leaks, []);
   });
 
+  it('replaces test data and listed terms that appear JSON-escaped', () => {
+    const name = 'Customer "Private"';
+    const escaped = JSON.stringify(name).slice(1, -1);
+    const capture = {
+      kind: 'capture', version: 1, capturedAt: '2026-12-19T00:00:00.000Z', mcpServers: [], tools: {}, config: {},
+      testCase: { id: 'X', source: 'local', title: 't', steps: [], parameterData: [{ names: ['Name'], rows: [{ Name: name }] }] },
+      events: [{ type: 'tool', server: 'playwright', tool: 'browser_run_code', args: { code: `fill("${escaped}"); find("Back\\slash Ltd")` }, result: { content: JSON.stringify({ name }), isError: false } }],
+      observed: { outcome: 'passed', steps: [] }, context: {},
+    } as unknown as Capture;
+    const { fixture, report } = scrubCapture(capture, { expect: 'passed', terms: [{ term: 'Back\\slash Ltd', replacement: 'Company B' }] });
+    const text = stringsIn(fixture).join('\n');
+    for (const leftover of ['Private', 'Back']) assert.equal(text.includes(leftover), false, leftover);
+    assert.match(text, /fill\("Value1"\); find\("Company B"\)/);
+    assert.deepEqual(report.leaks, []);
+  });
+
   it('reads terms files', () => {
     assert.deepEqual(parseTerms('# customers\nContoso Ltd => Customer A\n\nFabrikam\n'), [{ term: 'Contoso Ltd', replacement: 'Customer A' }, { term: 'Fabrikam' }]);
   });
