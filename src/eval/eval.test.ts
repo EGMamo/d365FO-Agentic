@@ -84,7 +84,7 @@ describe('seed fixtures', () => {
 
 describe('recording', () => {
   it('keeps only behaviour settings, never secrets, paths or accounts', () => {
-    const cfg = baseCfg('/tmp/x', { ANTHROPIC_API_KEY: 'sk-ant-xyz', AZDO_PAT: 'pat', AGENT_REPLAY_DIR: '/r', LLM_MODEL: 'claude-opus-5-5' });
+    const cfg = baseCfg('/tmp/x', { ANTHROPIC_API_KEY: 'sk-ant-xyz', AZDO_PAT: 'pat', AGENT_REPLAY_DIR: '/r', LLM_MODEL: 'claude-opus-5-5', AGENT_MAX_TOKENS_PER_TEST: 50000 });
     const kept = behaviourConfig(cfg) as Record<string, unknown>;
     for (const key of ['ANTHROPIC_API_KEY', 'AZDO_PAT', 'REPORT_DIR', 'KB_DIR', 'AGENT_REPLAY_DIR', 'AGENT_LEARN_PAGES']) {
       assert.equal(key in kept, false, key);
@@ -95,6 +95,9 @@ describe('recording', () => {
     assert.equal(kept.D365_COMPANY, 'ACME');
     assert.equal(kept.LLM_MODEL, 'claude-opus-5-5');
     assert.equal(kept.AGENT_PREFLIGHT, 'off');
+    // Token limits change when a case stops, so they are kept although their names contain TOKEN.
+    assert.equal(kept.AGENT_MAX_TOKENS_PER_TEST, 50000);
+    assert.equal(kept.LLM_MAX_TOKENS, 16000);
   });
 
   it('records model answers, browser results and errors in order, and passes errors on', async () => {

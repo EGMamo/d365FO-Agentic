@@ -83,7 +83,8 @@ export const SECRET_PLACEHOLDER = '[secret]';
 export function behaviourConfig(cfg: AppConfig): Partial<AppConfig> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(cfg)) {
-    if (!BEHAVIOUR.test(key) || NOT_BEHAVIOUR.has(key) || SECRET_NAME.test(key) || value === undefined) continue;
+    // A credential is text; a name like AGENT_MAX_TOKENS_PER_TEST that holds a number is a limit, and kept.
+    if (!BEHAVIOUR.test(key) || NOT_BEHAVIOUR.has(key) || (SECRET_NAME.test(key) && typeof value === 'string') || value === undefined) continue;
     out[key] = value;
   }
   if (cfg.D365_USERNAME) out.D365_USERNAME = cfg.D365_USERNAME;
