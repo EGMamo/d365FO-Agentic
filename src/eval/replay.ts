@@ -72,6 +72,8 @@ function describe(e: EvalEvent): string {
 class RecordedRun {
   private used = new Set<number>();
   private orderReported = false;
+  /** The recorded run's time: when the last answer served came back. */
+  private time = 0;
 
   constructor(private events: EvalEvent[], private tools: Fixture['tools'], private strict: boolean, private divergences: string[]) {}
 
@@ -88,7 +90,13 @@ class RecordedRun {
       }
     }
     this.used.add(i);
+    this.time = Math.max(this.time, this.events[i].at ?? this.time);
     return this.events[i];
+  }
+
+  /** The clock for the case's time budget: in `replay` mode the recorded time, so a case that ran out of time does again. */
+  clock(): (() => number) | undefined {
+    return this.strict ? () => this.time : undefined;
   }
 
   llm(): LlmProvider {
@@ -168,8 +176,6 @@ function replayConfig(f: Fixture, dir: string, llmConfig: Partial<AppConfig> = {
     AGENT_REPLAY_FIRST: false,
     AGENT_LEARN_PAGES: false,
     AGENT_VERBOSE: false,
-    // A wall-clock limit would make the result depend on how fast this machine is.
-    AGENT_TEST_TIMEOUT_MS: undefined,
   };
 }
 
@@ -183,7 +189,7 @@ export async function replayFixture(f: Fixture, opts: ReplayOptions = {}): Promi
       await mkdir(cfg.KB_DIR, { recursive: true });
       await writeFile(join(cfg.KB_DIR, MENU_ITEM_FILE), JSON.stringify(f.menuItems), 'utf8');
     }
-    const orchestrator = new AgentOrchestrator({ cfg, llm: opts.llm ?? run.llm(), mcp: run.mcp(), mcpServers: f.mcpServers, odata: run.odata() });
+    const orchestrator = new AgentOrchestrator({ cfg, llm: opts.llm ?? run.llm(), mcp: run.mcp(), mcpServers: f.mcpServers, odata: run.odata(), ...(run.clock() ? { clock: run.clock() } : {}) });
     const result = await orchestrator.runTestCase(structuredClone(f.testCase));
     if (!opts.llm) {
       if (run.unused('model')) divergences.push(`${run.unused('model')} recorded model answer(s) were not used`);

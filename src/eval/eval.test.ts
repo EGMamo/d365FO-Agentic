@@ -100,16 +100,17 @@ describe('recording', () => {
     assert.equal(kept.LLM_MAX_TOKENS, 16000);
   });
 
-  it('records model answers, browser results and errors in order, and passes errors on', async () => {
-    const recorder = new EvalRecorder();
+  it('records model answers, browser results and errors in order with their time, and passes errors on', async () => {
+    const times = [1000, 1500, 3200];
+    const recorder = new EvalRecorder(() => times.shift() ?? 0);
     const llm = recorder.llm({ name: 'x', async complete() { throw Object.assign(new Error('overloaded'), { status: 529 }); } });
     await assert.rejects(llm.complete({ messages: [] }), /overloaded/);
     const mcp = recorder.mcp({ async listTools() { return []; }, async callTool() { throw new Error('MCP error -32001: Request timed out'); } });
     await assert.rejects(mcp.callTool('playwright', 'browser_click', { ref: 'e1' }), /timed out/);
     const capture = await recorder.capture({ id: '1', source: 'local', title: 't', steps: [] }, { outcome: 'blocked', steps: [], finishedAt: 'now' } as never, baseCfg('/tmp/x'), []);
     assert.deepEqual(capture.events, [
-      { type: 'model', error: { name: 'Error', message: 'overloaded', status: 529 } },
-      { type: 'tool', server: 'playwright', tool: 'browser_click', args: { ref: 'e1' }, error: { name: 'Error', message: 'MCP error -32001: Request timed out' } },
+      { type: 'model', error: { name: 'Error', message: 'overloaded', status: 529 }, at: 500 },
+      { type: 'tool', server: 'playwright', tool: 'browser_click', args: { ref: 'e1' }, error: { name: 'Error', message: 'MCP error -32001: Request timed out' }, at: 2200 },
     ]);
     assert.equal(capture.context.username, 'qa.lead@acme.com');
   });
@@ -197,6 +198,23 @@ describe('scrubbing', () => {
     const text = stringsIn(fixture).join('\n');
     assert.equal(text.includes(escaped), false);
     assert.equal(text.includes(secret), false);
+    assert.deepEqual(report.leaks, []);
+  });
+
+  it('scrubs a wildcard allowed host and the hosts under it the same way, so they still match', async () => {
+    const { hostMatches } = await import('../d365fo/environment.js');
+    const capture = {
+      kind: 'capture', version: 1, capturedAt: '2026-12-19T00:00:00.000Z', testCase: { id: 'X', source: 'local', title: 't', steps: [] },
+      config: { AGENT_ALLOWED_HOSTS: ['*.contoso.com'] }, mcpServers: [], tools: {},
+      events: [{ type: 'tool', server: 'playwright', tool: 'browser_navigate', args: { url: 'https://portal.contoso.com/home' }, result: { content: 'ok', isError: false } }],
+      observed: { outcome: 'passed', steps: [] }, context: { allowedHosts: ['*.contoso.com'] },
+    } as unknown as Capture;
+    const { fixture, report } = scrubCapture(capture, { expect: 'passed' });
+    const [pattern] = fixture.config.AGENT_ALLOWED_HOSTS ?? [];
+    const url = String((fixture.events[0] as unknown as { args: { url: string } }).args.url);
+    assert.equal(pattern, '*.allowed-1.example.com');
+    assert.equal(url, 'https://portal.allowed-1.example.com/home');
+    assert.equal(hostMatches(new URL(url).hostname, pattern), true);
     assert.deepEqual(report.leaks, []);
   });
 

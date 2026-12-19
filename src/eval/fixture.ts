@@ -16,10 +16,11 @@ export const EVAL_VERSION = 1;
 
 export interface RecordedError { name: string; message: string; status?: number }
 
-export type EvalEvent =
+/** `at`: milliseconds from the start of the case to when the answer came back, so a replay can reproduce the time budget. */
+export type EvalEvent = { at?: number } & (
   | { type: 'model'; response?: LlmCompleteResponse; error?: RecordedError }
   | { type: 'tool'; server: string; tool: string; args: Record<string, unknown>; result?: { content: unknown; isError: boolean }; error?: RecordedError }
-  | { type: 'odata'; query: ODataQuery; result?: ODataResult; error?: RecordedError };
+  | { type: 'odata'; query: ODataQuery; result?: ODataResult; error?: RecordedError });
 
 export interface Verdict {
   outcome: StepStatus;

@@ -142,7 +142,8 @@
           "inputTokens": 1200,
           "outputTokens": 80
         }
-      }
+      },
+      "at": 2000
     },
     {
       "type": "tool",
@@ -159,7 +160,8 @@
           }
         ],
         "isError": false
-      }
+      },
+      "at": 4000
     },
     {
       "type": "model",
@@ -177,7 +179,8 @@
           "inputTokens": 1200,
           "outputTokens": 80
         }
-      }
+      },
+      "at": 6000
     },
     {
       "type": "tool",
@@ -192,7 +195,8 @@
           }
         ],
         "isError": false
-      }
+      },
+      "at": 8000
     },
     {
       "type": "model",
@@ -215,7 +219,8 @@
           "inputTokens": 1200,
           "outputTokens": 80
         }
-      }
+      },
+      "at": 10000
     },
     {
       "type": "model",
@@ -235,7 +240,8 @@
           "inputTokens": 1200,
           "outputTokens": 80
         }
-      }
+      },
+      "at": 12000
     }
   ],
   "observed": {

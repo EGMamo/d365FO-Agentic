@@ -17,18 +17,28 @@ type OData = Pick<ODataClient, 'query'>;
 export class EvalRecorder {
   private events: EvalEvent[] = [];
   private tools = new Map<string, McpToolDescriptor[]>();
+  private readonly startedAt: number;
+
+  /** Create it just before the case starts: event times count from here. */
+  constructor(private now: () => number = Date.now) {
+    this.startedAt = now();
+  }
+
+  private push(e: EvalEvent): void {
+    this.events.push({ ...e, at: this.now() - this.startedAt });
+  }
 
   llm(inner: LlmProvider): LlmProvider {
-    const events = this.events;
+    const push = (e: EvalEvent) => this.push(e);
     return {
       name: inner.name,
       async complete(req) {
         try {
           const response = await inner.complete(req);
-          events.push({ type: 'model', response: structuredClone(response) });
+          push({ type: 'model', response: structuredClone(response) });
           return response;
         } catch (e) {
-          events.push({ type: 'model', error: errorRecord(e) });
+          push({ type: 'model', error: errorRecord(e) });
           throw e;
         }
       },
@@ -36,7 +46,8 @@ export class EvalRecorder {
   }
 
   mcp(inner: McpTools): McpTools {
-    const { events, tools } = this;
+    const tools = this.tools;
+    const push = (e: EvalEvent) => this.push(e);
     return {
       async listTools(server, signal) {
         const list = await inner.listTools(server, signal);
@@ -47,10 +58,10 @@ export class EvalRecorder {
         const recorded = { type: 'tool' as const, server, tool, args: structuredClone(args) };
         try {
           const result = await inner.callTool(server, tool, args, timeoutMs, signal);
-          events.push({ ...recorded, result: structuredClone(result) });
+          push({ ...recorded, result: structuredClone(result) });
           return result;
         } catch (e) {
-          events.push({ ...recorded, error: errorRecord(e) });
+          push({ ...recorded, error: errorRecord(e) });
           throw e;
         }
       },
@@ -59,17 +70,17 @@ export class EvalRecorder {
 
   /** `inner` is created on first use, as the orchestrator does, so a run without OData never signs in for it. */
   odata(inner: () => OData): OData {
-    const events = this.events;
+    const push = (e: EvalEvent) => this.push(e);
     let client: OData | undefined;
     return {
       async query(query, signal) {
         try {
           client ??= inner();
           const result = await client.query(query, signal);
-          events.push({ type: 'odata', query: structuredClone(query), result: structuredClone(result) });
+          push({ type: 'odata', query: structuredClone(query), result: structuredClone(result) });
           return result;
         } catch (e) {
-          events.push({ type: 'odata', query: structuredClone(query), error: errorRecord(e) });
+          push({ type: 'odata', query: structuredClone(query), error: errorRecord(e) });
           throw e;
         }
       },

@@ -194,6 +194,10 @@ interface RunOptions {
   mcpServers: string[];
   /** Reads F&O data for `d365_odata_query`. Built from the configuration when not given; tests pass a fake. */
   odata?: Pick<ODataClient, 'query'>;
+  /** Writes the standalone recordings. Shared when one run uses several orchestrators, so data rows add up. */
+  recordings?: RecordingWriter;
+  /** The clock the case's time budget is measured with. A replay passes the recorded run's time. */
+  clock?: () => number;
 }
 
 /** Starts with "Run interrupted" so triage files it under infrastructure, not as a test failure. */
@@ -277,12 +281,14 @@ export class AgentOrchestrator {
   /** Keep earlier captures when a later iteration rewrites the same case's data file. */
   private recordings: RecordingWriter;
   private tools: ToolDispatcher;
+  private clock?: () => number;
 
   constructor(opts: RunOptions) {
     this.cfg = opts.cfg;
     this.llm = opts.llm;
     this.mcp = opts.mcp;
-    this.recordings = new RecordingWriter(opts.cfg);
+    this.recordings = opts.recordings ?? new RecordingWriter(opts.cfg);
+    this.clock = opts.clock;
     this.tools = new ToolDispatcher(opts.cfg, opts.mcp);
     this.mcpServers = opts.mcpServers;
     this.guardrails = new Guardrails(opts.cfg, opts.mcpServers);
@@ -578,7 +584,7 @@ export class AgentOrchestrator {
       ...this.cfg,
       AGENT_TEST_TIMEOUT_MS: budget?.timeMs ?? timeBudget(this.cfg.AGENT_TEST_TIMEOUT_MS, tc.steps.length),
       AGENT_MAX_TOKENS_PER_TEST: budget?.tokens ?? tokenBudget(this.cfg.AGENT_MAX_TOKENS_PER_TEST, tc.steps.length),
-    });
+    }, this.clock);
     const maxTurns = budget ? Math.max(this.cfg.AGENT_MAX_STEPS, budget.turns) : turnBudget(this.cfg.AGENT_MAX_STEPS, tc.steps.length);
     let turns = 0;
     let finished = false;
