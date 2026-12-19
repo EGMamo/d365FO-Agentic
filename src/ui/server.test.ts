@@ -1041,3 +1041,26 @@ describe('secrets saved with the operating system protection', () => {
     }
   });
 });
+
+describe('secrets this computer cannot unlock', () => {
+  it('still opens Settings, lists the profile and says what to re-enter', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'd365ui-locked-'));
+    const home = join(dir, 'home');
+    const sealedElsewhere = `sealed:v1:${Buffer.from('from another user').toString('base64')}`;
+    await mkdir(join(home, 'profiles'), { recursive: true });
+    await writeFile(join(home, 'profiles', 'Moved.env'), `D365_BASE_URL=https://moved.example\nD365_USERNAME=me\nD365_PASSWORD=${sealedElsewhere}\n`);
+    await writeFile(join(home, 'ai.env'), `LLM_PROVIDER=anthropic\nANTHROPIC_API_KEY=${sealedElsewhere}\n`);
+    const secretCipher = { encrypt: async (plain: string) => Buffer.from(plain), decrypt: async () => { throw new Error('wrong user'); } };
+    const ui = await startUiServer({ home, port: 0, cliPath: join(dir, 'cli.mjs'), root: dir, childEnv: () => ({}), secretCipher });
+    try {
+      const res = await fetch(`http://127.0.0.1:${ui.port}/api/state`, { headers: { cookie: `d365fo_ui=${ui.token}`, 'x-requested-with': 'd365fo-ui' } });
+      assert.equal(res.status, 200);
+      const state = (await res.json()) as { aiConfigured: boolean; profiles: Array<{ name: string; host: string; signIn: string }> };
+      assert.equal(state.aiConfigured, true, 'the key is there, even if it has to be entered again');
+      assert.deepEqual(state.profiles.map((p) => [p.name, p.host, p.signIn]), [['Moved', 'moved.example', 'password']]);
+    } finally {
+      await ui.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
