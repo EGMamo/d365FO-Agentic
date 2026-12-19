@@ -12,6 +12,7 @@ import { buildDefaultManager } from '../mcp/registry.js';
 import { AgentOrchestrator } from '../agent/orchestrator.js';
 import { ODataClient, odataEnabled } from '../d365fo/odata.js';
 import { EvalRecorder, writeCapture } from '../eval/record.js';
+import { RecordingWriter } from '../replay/writer.js';
 import type { LlmProvider } from '../llm/types.js';
 import type { McpTools } from '../mcp/manager.js';
 import { priorValuesFor } from './carry.js';
@@ -216,11 +217,13 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
  * recording. An interrupted case is not saved: it has no verdict to check.
  */
 export function capturingOrchestrator(cfg: AppConfig, llm: LlmProvider, mcp: McpTools, mcpServers: string[], dir: string): Pick<AgentOrchestrator, 'runTestCase'> {
+  // One writer for the whole run, as without --capture: the data rows of a case's iterations add up in its recording.
+  const recordings = new RecordingWriter(cfg);
   return {
     async runTestCase(tc, signal) {
       const recorder = new EvalRecorder();
       const odata = odataEnabled(cfg) ? recorder.odata(() => new ODataClient(cfg)) : undefined;
-      const orchestrator = new AgentOrchestrator({ cfg, llm: recorder.llm(llm), mcp: recorder.mcp(mcp), mcpServers, ...(odata ? { odata } : {}) });
+      const orchestrator = new AgentOrchestrator({ cfg, llm: recorder.llm(llm), mcp: recorder.mcp(mcp), mcpServers, recordings, ...(odata ? { odata } : {}) });
       const result = await orchestrator.runTestCase(tc, signal);
       if (!result.interrupted) {
         const file = await writeCapture(dir, await recorder.capture(tc, result, cfg, mcpServers), tc.parameters?.row);

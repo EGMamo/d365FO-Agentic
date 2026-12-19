@@ -156,7 +156,8 @@ export function scrubCapture(capture: Capture, opts: ScrubOptions): { fixture: F
   add(ctx.company, 'CO01', 'company code', 3);
   add(azdoOrg(ctx.azdoOrgUrl), 'example-org', 'Azure DevOps organization', 3);
   add(ctx.azdoProject, 'Example Project', 'Azure DevOps project', 3);
-  (ctx.allowedHosts ?? []).forEach((h, i) => add(h, `allowed-${i + 1}.example.com`, 'allowed host'));
+  // `*.contoso.com` allows every host under contoso.com: replace the domain, so `*.` and the hosts under it still match.
+  (ctx.allowedHosts ?? []).forEach((h, i) => add(h.replace(/^\*\./, ''), `allowed-${i + 1}.example.com`, 'allowed host'));
   (opts.terms ?? []).forEach((t, i) => add(t.term, t.replacement?.trim() || `Term${i + 1}`, 'listed term', 2));
   dataValues(capture).forEach((v, i) => add(v, /^\d+$/.test(v) ? String(9 * 10 ** (v.length - 1) + i + 1).slice(0, v.length) : `Value${i + 1}`, 'test data value'));
   r.terms.sort((a, b) => b.original.length - a.original.length);

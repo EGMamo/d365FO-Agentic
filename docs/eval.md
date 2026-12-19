@@ -94,7 +94,7 @@ recording gets the closest recorded result or an error, so read accuracy and fal
 ## Limits
 
 - Replay is strict about order: model answers, browser calls and OData queries must come in the recorded order.
-- Waiting on the F&O splash screen depends on time, so a run that hit it may replay with a different number of
+- The case time limit is replayed on the recorded time (each answer is stamped with when it came back), so a case that ran out of time does so again. Waiting on the F&O splash screen still depends on time, so a run that hit it may replay with a different number of
   snapshots. It shows as a divergence.
 - A fixture holds no screenshots, so a model that needs to see the page image in `--with-model` mode sees only the
   page text.

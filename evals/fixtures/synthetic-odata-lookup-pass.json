@@ -131,7 +131,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_49",
+            "id": "call_60",
             "name": "playwright__browser_navigate",
             "arguments": {
               "url": "https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage"
@@ -142,7 +142,8 @@
           "inputTokens": 1200,
           "outputTokens": 80
         }
-      }
+      },
+      "at": 2000
     },
     {
       "type": "tool",
@@ -159,7 +160,8 @@
           }
         ],
         "isError": false
-      }
+      },
+      "at": 4000
     },
     {
       "type": "model",
@@ -168,7 +170,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_50",
+            "id": "call_61",
             "name": "playwright__browser_click",
             "arguments": {
               "element": "New",
@@ -180,7 +182,8 @@
           "inputTokens": 1200,
           "outputTokens": 80
         }
-      }
+      },
+      "at": 6000
     },
     {
       "type": "tool",
@@ -198,7 +201,8 @@
           }
         ],
         "isError": false
-      }
+      },
+      "at": 8000
     },
     {
       "type": "model",
@@ -207,7 +211,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_51",
+            "id": "call_62",
             "name": "report_step",
             "arguments": {
               "index": 1,
@@ -219,7 +223,8 @@
           "inputTokens": 1200,
           "outputTokens": 80
         }
-      }
+      },
+      "at": 10000
     },
     {
       "type": "model",
@@ -228,7 +233,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_52",
+            "id": "call_63",
             "name": "begin_step",
             "arguments": {
               "index": 2
@@ -239,7 +244,8 @@
           "inputTokens": 1200,
           "outputTokens": 80
         }
-      }
+      },
+      "at": 12000
     },
     {
       "type": "model",
@@ -248,7 +254,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_53",
+            "id": "call_64",
             "name": "d365_odata_query",
             "arguments": {
               "entity": "VendorsV2",
@@ -261,7 +267,8 @@
           "inputTokens": 1200,
           "outputTokens": 80
         }
-      }
+      },
+      "at": 14000
     },
     {
       "type": "odata",
@@ -279,7 +286,8 @@
             "VendorOrganizationName": "Value2"
           }
         ]
-      }
+      },
+      "at": 14000
     },
     {
       "type": "model",
@@ -288,7 +296,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_54",
+            "id": "call_65",
             "name": "report_step",
             "arguments": {
               "index": 2,
@@ -302,7 +310,8 @@
           "inputTokens": 1200,
           "outputTokens": 80
         }
-      }
+      },
+      "at": 16000
     },
     {
       "type": "model",
@@ -311,7 +320,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_55",
+            "id": "call_66",
             "name": "finish_test",
             "arguments": {
               "outcome": "passed"
@@ -322,7 +331,8 @@
           "inputTokens": 1200,
           "outputTokens": 80
         }
-      }
+      },
+      "at": 18000
     }
   ],
   "observed": {

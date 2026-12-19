@@ -63,6 +63,8 @@ interface Scenario {
   browser?: Browser;
   odata?: (q: ODataQuery) => ODataResult;
   config?: Partial<AppConfig>;
+  /** How long each answer takes on the made-up clock, in ms. */
+  stepMs?: number;
   classify?: (req: LlmCompleteRequest) => LlmCompleteResponse;
 }
 
@@ -170,6 +172,12 @@ const SCENARIOS: Scenario[] = [
       begin(2), snapshot(), step(2, 'passed', { observed: 'Supplier FAB-0042 saved', verified: true }), finish('passed')],
   },
   {
+    id: 'time-limit-stop', expect: 'blocked', testCase: postInvoice, config: { AGENT_PREFLIGHT: 'off', AGENT_TEST_TIMEOUT_MS: 60000 }, stepMs: 25000,
+    note: 'Each page takes 25 s and the case has one minute: it stops on the time limit before it is finished, so it cannot pass.',
+    turns: [navigate('VendInvoiceListPage'), click('New', 'e12'), step(1, 'passed'), begin(2), snapshot(), snapshot(), step(2, 'passed'),
+      begin(3), snapshot(), step(3, 'passed', { verified: true, observed: 'Posted' }), finish('passed')],
+  },
+  {
     id: 'odata-lookup-pass', expect: 'passed', testCase: createSupplier, config: { AGENT_ODATA: true },
     note: 'The model checks the saved supplier over OData before passing the step.',
     odata: (q) => ({ entity: q.entity, count: 1, rows: [{ VendorAccountNumber: 'FAB-0042', VendorOrganizationName: 'Fabrikam Supplies' }] }),
@@ -190,7 +198,11 @@ async function capture(s: Scenario): Promise<Fixture> {
       ...s.config,
     };
     const turns = [...s.turns];
-    const recorder = new EvalRecorder();
+    // A made-up clock: every model answer, page or query takes `stepMs` (2 s unless the scenario says otherwise).
+    let now = 0;
+    const clock = () => now;
+    const recorder = new EvalRecorder(clock);
+    const tick = () => { now += s.stepMs ?? 2000; };
     const llm = recorder.llm({
       name: 'scripted',
       async complete(req) {
@@ -199,6 +211,7 @@ async function capture(s: Scenario): Promise<Fixture> {
           const ids = [...req.messages[0].content.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
           return call('classify_placeholders', { placeholders: ids.map((id) => ({ id, kind: 'missing' })) });
         }
+        tick();
         return turns.shift() ?? finish('blocked', 'The script ran out of turns.');
       },
     });
@@ -206,6 +219,7 @@ async function capture(s: Scenario): Promise<Fixture> {
     const mcp = recorder.mcp({
       async listTools(server) { return server === 'playwright' ? TOOLS : []; },
       async callTool(_server, tool, args) {
+        tick();
         const r = browser(tool, args);
         if (r instanceof Error) throw r;
         return r;
@@ -213,7 +227,7 @@ async function capture(s: Scenario): Promise<Fixture> {
     });
     const odata = recorder.odata(() => ({ async query(q) { if (!s.odata) throw new Error('no OData in this scenario'); return s.odata(q); } }));
     const mcpServers = ['playwright', 'learn'];
-    const result = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers, odata }).runTestCase(structuredClone(s.testCase));
+    const result = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers, odata, clock }).runTestCase(structuredClone(s.testCase));
     result.finishedAt = CAPTURED_AT;
     const { fixture, report } = scrubCapture(await recorder.capture(s.testCase, result, cfg, mcpServers), { expect: s.expect, note: s.note, id: `synthetic-${s.id}`, terms: [{ term: 'Fabrikam', replacement: 'Supplier Co' }, { term: 'FAB-0042', replacement: 'V-0001' }] });
     if (report.leaks.length) throw new Error(`Scrubbing left ${report.leaks.join(', ')} in ${s.id}`);
