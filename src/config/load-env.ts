@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import { AI_KEYS } from '../profiles/ai.js';
 import { agentHome, profilesDir, stateFile } from '../profiles/paths.js';
 import { ID, ID_KEY } from '../profiles/store.js';
+import { isSealed, lockedMessage, UNLOCKED_ENV } from '../profiles/secrets.js';
 import { argvValue } from '../utils/argv.js';
 
 /**
@@ -113,6 +114,49 @@ if (existsSync(sharedFile)) {
   for (const key of AI_KEYS) if (!presetKeys.has(key)) delete process.env[key];
   loaded = { ...loaded, ...shared };
   for (const [key, value] of Object.entries(shared)) if (!presetKeys.has(key)) process.env[key] = value;
+}
+
+// A secret the desktop app saved encrypted: use what the app unlocked for this command, or leave it unset and say
+// how to provide it. The handed-over values are not passed on to anything this process starts.
+/** Secrets saved encrypted by the desktop app that this process could not read (set them in the environment). */
+export const lockedKeys: readonly string[] = loaded ? unlockSealed(loaded, process.env, presetKeys) : [];
+delete process.env[UNLOCKED_ENV];
+// The desktop app's own process reads its secrets through the settings store, so only a command warns.
+const desktopMain = Boolean(process.versions.electron) && !process.env.ELECTRON_RUN_AS_NODE;
+if (!desktopMain) for (const key of lockedKeys) console.warn(`[config] ${lockedMessage(key)}`);
+
+/**
+ * Replaces each encrypted value in `loaded`, and in `env` where the real environment did not set it, with what the
+ * app unlocked (env[UNLOCKED_ENV]). One it did not unlock is removed. Returns those not set in the environment.
+ */
+export function unlockSealed(loaded: Record<string, string>, env: NodeJS.ProcessEnv, preset: ReadonlySet<string>): string[] {
+  const unlocked = parseUnlocked(env[UNLOCKED_ENV]);
+  const locked: string[] = [];
+  for (const [key, value] of Object.entries(loaded)) {
+    if (!isSealed(value)) continue;
+    const plain = unlocked[value];
+    if (plain !== undefined) {
+      loaded[key] = plain;
+      if (!preset.has(key)) env[key] = plain;
+      continue;
+    }
+    delete loaded[key];
+    if (!preset.has(key)) {
+      delete env[key];
+      locked.push(key);
+    }
+  }
+  return locked;
+}
+
+function parseUnlocked(raw: string | undefined): Record<string, string> {
+  try {
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter((e): e is [string, string] => typeof e[1] === 'string'));
+  } catch {
+    return {};
+  }
 }
 
 /** Variables this process took from its settings file (a profile or `.env`), as opposed to its real environment. */

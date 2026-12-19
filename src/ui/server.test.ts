@@ -1009,3 +1009,35 @@ it('exposes casePoints in start_run schema, resolves effectiveCompany, and flags
   const spec = await (await fetch(`${ui.url}tools/openapi.json`)).json() as any;
   assert.equal(spec.paths['/runs'].post.requestBody.content['application/json'].schema.properties.casePoints.type, 'array');
 });
+
+describe('secrets saved with the operating system protection', () => {
+  it('saves them encrypted, and hands the commands it starts what they need', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'd365ui-sealed-'));
+    const loadEnv = new URL('../config/load-env.js', import.meta.url).href;
+    await writeFile(join(dir, 'cli.mjs'), [
+      `await import(${JSON.stringify(loadEnv)});`,
+      "console.log(`PASSWORD_OK=${process.env.D365_PASSWORD === 'Secret#99'} HANDED_ON=${process.env.D365FO_UNLOCKED_SECRETS !== undefined}`);",
+    ].join('\n'));
+    const secretCipher = {
+      encrypt: async (plain: string) => Buffer.from([...plain].reverse().join(''), 'utf8'),
+      decrypt: async (data: Buffer) => [...data.toString('utf8')].reverse().join(''),
+    };
+    const home = join(dir, 'home');
+    const ui = await startUiServer({ home, port: 0, cliPath: join(dir, 'cli.mjs'), root: dir, childEnv: () => ({ PATH: process.env.PATH }), secretCipher });
+    const call = (path: string, method = 'GET', body?: unknown): Promise<Response> =>
+      fetch(`http://127.0.0.1:${ui.port}${path}`, {
+        method,
+        headers: { cookie: `d365fo_ui=${ui.token}`, 'x-requested-with': 'd365fo-ui', ...(body ? { 'content-type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+    try {
+      assert.equal((await call('/api/profiles', 'POST', { name: 'Sealed', entries: [{ key: 'D365_PASSWORD', value: 'Secret#99' }] })).status, 201);
+      assert.ok(!(await readFile(join(home, 'profiles', 'Sealed.env'), 'utf8')).includes('Secret#99'), 'no plain-text password on disk');
+      const check = (await (await call('/api/profiles/Sealed/check', 'POST')).json()) as { output: string };
+      assert.equal(check.output, 'PASSWORD_OK=true HANDED_ON=false');
+    } finally {
+      await ui.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

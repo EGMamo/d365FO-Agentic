@@ -12,6 +12,7 @@ import {
   serialize,
   type ProfileEntry,
 } from './store.js';
+import { isSealed, SecretBox } from './secrets.js';
 
 export const DEFAULT_MODEL = 'claude-opus-5-5';
 export const AI_KEYS = [
@@ -44,15 +45,43 @@ export function isAllowedApiUrl(value: string): boolean {
 
 /** One connection shared by app-owned Chat and every test run. Legacy files are never deleted. */
 export class AiSettings {
-  constructor(readonly home: string) {}
+  /** `secrets` encrypts the key and token where the computer can protect them (the desktop app); see SecretBox. */
+  constructor(
+    readonly home: string,
+    readonly secrets: SecretBox = new SecretBox(),
+  ) {}
 
+  /** The connection, with secrets masked unless `reveal` is set; revealed secrets are decrypted. */
   async read(reveal = false): Promise<ProfileEntry[]> {
+    const entries = await this.stored();
+    if (!reveal) return entries.map((e) => (isSecretKey(e.key) && e.value ? { key: e.key, value: MASK } : e));
+    return Promise.all(entries.map(async (e) => (isSecretKey(e.key) ? { key: e.key, value: await this.secrets.open(e.key, e.value) } : e)));
+  }
+
+  /** The connection as saved, secrets still encrypted. */
+  private async stored(): Promise<ProfileEntry[]> {
     if (!existsSync(aiFile(this.home))) return [];
-    const data = dotenv.parse(await readFile(aiFile(this.home), 'utf8'));
-    return Object.entries(data).map(([key, value]) => ({
-      key,
-      value: !reveal && isSecretKey(key) && value ? MASK : value,
-    }));
+    return Object.entries(dotenv.parse(await readFile(aiFile(this.home), 'utf8'))).map(([key, value]) => ({ key, value }));
+  }
+
+  /** Encrypts a key or token still saved as plain text, and unlocks the saved ones. Returns the problems. */
+  async protectAll(): Promise<string[]> {
+    const problems: string[] = [];
+    const entries = await this.stored();
+    for (const e of entries) {
+      if (isSecretKey(e.key)) await this.secrets.open(e.key, e.value).catch((err: Error) => problems.push(`AI connection: ${err.message}`));
+    }
+    if (this.secrets.protects && entries.some((e) => isSecretKey(e.key) && e.value && !isSealed(e.value))) await this.save(entries);
+    return problems;
+  }
+
+  private async save(entries: ProfileEntry[]): Promise<void> {
+    const sealed = await Promise.all(entries.map(async (e) => (isSecretKey(e.key) ? { ...e, value: await this.secrets.seal(e.value) } : e)));
+    await mkdir(this.home, { recursive: true, mode: 0o700 });
+    const target = aiFile(this.home);
+    await writeFile(`${target}.tmp`, serialize(sealed), { mode: 0o600 });
+    await rename(`${target}.tmp`, target);
+    await chmod(target, 0o600);
   }
 
   async write(entries: unknown): Promise<void> {
@@ -61,7 +90,7 @@ export class AiSettings {
       throw new ProfileError('Only Claude connection settings belong here.');
     if (checked.some((e) => e.key === 'LLM_PROVIDER' && e.value && e.value !== 'anthropic'))
       throw new ProfileError('This release uses Claude. Your previous connections remain in the settings backup.');
-    const old = new Map((await this.read(true)).map((e) => [e.key, e.value]));
+    const old = new Map((await this.stored()).map((e) => [e.key, e.value]));
     const final = checked
       .filter((e) => e.key !== 'LLM_PROVIDER' && !(['LLM_MODEL', 'LLM_MAX_TOKENS', 'LLM_API_FORMAT'].includes(e.key) && !e.value.trim()))
       .map((e) => ({ ...e, value: e.value === MASK && isSecretKey(e.key) ? (old.get(e.key) ?? '') : e.value }));
@@ -72,13 +101,7 @@ export class AiSettings {
     if (url && !isAllowedApiUrl(url)) {
       throw new ProfileError('The API URL must be an HTTPS address, or plain HTTP on this machine (localhost, 127.0.0.1 or [::1]) for a local model server.');
     }
-    await mkdir(this.home, { recursive: true, mode: 0o700 });
-    const target = aiFile(this.home);
-    await writeFile(`${target}.tmp`, serialize([{ key: 'LLM_PROVIDER', value: 'anthropic' }, ...final]), {
-      mode: 0o600,
-    });
-    await rename(`${target}.tmp`, target);
-    await chmod(target, 0o600);
+    await this.save([{ key: 'LLM_PROVIDER', value: 'anthropic' }, ...final]);
   }
 
   /** Back up configuration once, then prefer the explicitly selected chat model, else the active profile. */
