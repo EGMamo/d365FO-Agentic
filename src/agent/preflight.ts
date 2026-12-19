@@ -71,6 +71,16 @@ const DESCRIPTION_END = /[)\]}"”;\n]|\.\s|\.$/;
 const MAX_PLACEHOLDERS = 60;
 const MAX_TEXT = 160;
 
+/**
+ * The text of a value outside its placeholders, in pieces: `TBC - confirm Fabrikam group` gives `confirm Fabrikam group`,
+ * a plain value gives itself, and a bare `TBC` or `{{group}}` gives nothing.
+ */
+export function placeholderFreeParts(text: string): string[] {
+  const rest = text.replace(MARKER_WORDS, '\n').replace(BRACKETED, '\n').replace(PARAMETER, '\n');
+  if (rest === text) return [text.trim()].filter(Boolean);
+  return rest.split('\n').map((p) => p.replace(/^[\s\-–—:=()\[\]{}"'“”,;.]+|[\s\-–—:=()\[\]{}"'“”,;.]+$/g, '')).filter(Boolean);
+}
+
 /** Every placeholder in the case's steps, expected results and preconditions, in order. Pure text matching: no model call. */
 export function findPlaceholders(tc: TestCase): Placeholder[] {
   const out: Placeholder[] = [];
