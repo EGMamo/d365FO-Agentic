@@ -137,3 +137,15 @@ describe('compactHistory', () => {
     assert.ok(peak <= 6, `at most 2x keepRecent full results, saw ${peak}`);
   });
 });
+
+describe('compactHistory and the model\'s kept reasoning', () => {
+  it('keeps reasoning while the history is untouched, and drops all of it once a collapse edits the history', () => {
+    const msgs = snapshots(5);
+    msgs[1] = { ...msgs[1], providerContent: [{ type: 'thinking', thinking: '', signature: 'sig1' }] };
+    assert.equal(compactHistory(msgs, 10), 0);
+    assert.ok(msgs[1].providerContent, 'nothing collapsed, nothing dropped');
+    assert.ok(compactHistory(msgs, 2) > 0);
+    assert.ok(msgs.every((m) => m.providerContent === undefined));
+    assert.deepEqual(msgs[1].toolCalls?.map((c) => c.id), ['c1'], 'the turn itself is kept');
+  });
+});

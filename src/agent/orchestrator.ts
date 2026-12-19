@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AppConfig } from '../config/index.js';
 import type { LlmProvider } from '../llm/index.js';
-import type { LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
+import { withoutProviderContent, type LlmCompleteResponse, type LlmMessage, type LlmTool, type LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
 import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, refFor, refLabels, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
@@ -606,6 +606,8 @@ export class AgentOrchestrator {
           signal,
         }));
         usage.modelMs += Date.now() - askedAt;
+        // The provider refused the kept reasoning; drop it from the history so later turns do not hit the same refusal.
+        if (response.reasoningReset) messages.splice(0, messages.length, ...withoutProviderContent(messages));
         usage.turns++;
         usage.inputTokens += response.usage?.inputTokens ?? 0;
         usage.outputTokens += response.usage?.outputTokens ?? 0;
@@ -618,7 +620,7 @@ export class AgentOrchestrator {
         }
 
         if (response.stopReason === 'refusal') {
-          if (response.text || response.toolCalls.length) messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls });
+          if (response.text || response.toolCalls.length) messages.push(assistantTurn(response));
           overallError = this.clean(`The model declined to continue this case (safety refusal)${response.text?.trim() ? `: ${response.text.trim()}` : '.'} No verdict was reached.`, LIMITS.error);
           outcome = 'blocked';
           break;
@@ -627,7 +629,7 @@ export class AgentOrchestrator {
         if (response.toolCalls.length === 0) {
           if (!emptyResponseNudge) {
             emptyResponseNudge = true;
-            if (response.text?.trim()) messages.push({ role: 'assistant', content: response.text });
+            if (response.text?.trim()) messages.push(assistantTurn(response));
             if (this.cfg.AGENT_VERBOSE) this.log('model returned no tool call; nudging once to continue with a tool');
             messages.push({
               role: 'user',
@@ -636,13 +638,13 @@ export class AgentOrchestrator {
             });
             continue;
           }
-          messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls });
+          messages.push(assistantTurn(response));
           overallError = this.clean(response.text || 'Model produced no tool calls and no final verdict.', LIMITS.error);
           outcome = 'blocked';
           break;
         }
 
-        messages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls });
+        messages.push(assistantTurn(response));
         if (this.cfg.AGENT_VERBOSE && response.text) this.log(`model: ${response.text}`);
 
         let acted = false;
@@ -1900,6 +1902,16 @@ export class AgentOrchestrator {
 }
 
 /** AGENT_TEST_TIMEOUT_MS when it is set; otherwise four minutes, or more for a case long enough to need it. */
+/** The assistant message for a model response, keeping the provider's own blocks so its reasoning carries over. */
+function assistantTurn(response: LlmCompleteResponse): LlmMessage {
+  return {
+    role: 'assistant',
+    content: response.text,
+    ...(response.toolCalls.length ? { toolCalls: response.toolCalls } : {}),
+    ...(response.providerContent ? { providerContent: response.providerContent } : {}),
+  };
+}
+
 export function timeBudget(timeoutMs: number | undefined, stepCount: number): number {
   return timeoutMs ?? Math.max(DEFAULT_TEST_TIMEOUT_MS, stepCount * SECONDS_PER_STEP * 1000);
 }

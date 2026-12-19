@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator, rollupOutcome } from './orchestrator.js';
 import type { AppConfig } from '../config/index.js';
-import type { LlmCompleteRequest, LlmCompleteResponse } from '../llm/types.js';
+import type { LlmCompleteRequest, LlmCompleteResponse, LlmMessage } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
 
 const call = (name: string, args: Record<string, unknown>, id = name): LlmCompleteResponse => ({ text: '', stopReason: 'tool_use', toolCalls: [{ id, name, arguments: args }] });
@@ -405,3 +405,24 @@ describe('a safety refusal from the model', () => {
     assert.match(result.errorMessage ?? '', /declined to continue this case \(safety refusal\)\. No verdict was reached\./);
   });
 });
+
+describe('reasoning the model refused to take back', () => {
+  it('is dropped from the whole history, so later turns do not hit the same refusal', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-reason-'));
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 10, REPORT_DIR: dir, D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_COMPANY: 'USMF', AGENT_FNO_AUTO_WAIT: false, AGENT_LEARN_PAGES: false, AGENT_PREFLIGHT: 'off' } as AppConfig;
+    const reasoning = [{ type: 'thinking', thinking: '', signature: 's' }];
+    const turns: LlmCompleteResponse[] = [
+      { ...call('playwright__browser_snapshot', {}, 'a'), providerContent: reasoning },
+      { ...call('playwright__browser_snapshot', {}, 'b'), reasoningReset: true },
+      finish('blocked'),
+    ];
+    const seen: LlmMessage[][] = [];
+    const llm = { name: 'fake', async complete(req: { messages: LlmMessage[] }) { seen.push(structuredClone(req.messages)); return turns.shift() ?? finish('blocked'); } };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: 'page', isError: false }; } };
+    await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(plain);
+    assert.ok(seen.length >= 3);
+    assert.ok(seen[1].some((m) => m.providerContent), 'the reasoning is sent back while the API takes it');
+    assert.ok(seen[2].every((m) => m.providerContent === undefined), 'after the API refused it, none is sent');
+  });
+});
+

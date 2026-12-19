@@ -56,7 +56,7 @@ export class ChatService {
         throw new ProfileError('The model declined to answer this message. Rephrase it and try again.', 502);
       }
       if (!answer.toolCalls.length && !answer.text.trim()) throw new ProfileError('The model returned an empty answer. Try again.', 502);
-      conversation = await repository.append(id, [{ role: 'assistant', content: answer.text, ...(answer.toolCalls.length ? { toolCalls: answer.toolCalls } : {}) }]);
+      conversation = await repository.append(id, [{ role: 'assistant', content: answer.text, ...(answer.toolCalls.length ? { toolCalls: answer.toolCalls } : {}), ...(answer.providerContent ? { providerContent: answer.providerContent } : {}), ...(answer.reasoningReset ? { reasoningReset: true } : {}) }]);
       publish({ type: 'message', conversation });
       if (!answer.toolCalls.length) {
         publish({ type: 'done', conversation });
@@ -128,19 +128,40 @@ function modelError(e: unknown): string {
   return errorMessage(e) || 'The model did not answer.';
 }
 
-/** Removes transport/persistence metadata without losing model semantics. */
-function toModelMessages(messages: ChatMessage[]): LlmMessage[] {
-  return messages.map(({ role, content, toolCallId, toolCalls, toolName }) => ({ role, content, toolCallId, toolCalls, toolName }));
+/**
+ * Removes transport/persistence metadata without losing model semantics. Reasoning is kept only from index
+ * `reasoningFrom` on; leaving out a leading run of it is allowed, a gap in the middle is not.
+ */
+function toModelMessages(messages: ChatMessage[], reasoningFrom: number): LlmMessage[] {
+  return messages.map(({ role, content, toolCallId, toolCalls, toolName, providerContent }, index) => ({
+    role, content, toolCallId, toolCalls, toolName, ...(index >= reasoningFrom && providerContent ? { providerContent } : {}),
+  }));
+}
+
+/** Where the reasoning that may still be sent back starts: after the provider last refused it, or the beginning. */
+function reasoningStart(messages: ChatMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index--) if (messages[index].reasoningReset) return index;
+  return 0;
+}
+
+function reasoningChars(message: ChatMessage): number {
+  return message.providerContent ? JSON.stringify(message.providerContent).length : 0;
 }
 
 /**
- * Bounds the provider prompt without losing persisted history. Trimming always starts at a user turn so an
- * assistant tool_use is never separated from its tool_result; a single oversized turn is left intact and
- * reported honestly by the provider instead of silently corrupting the protocol.
+ * Bounds the provider prompt without losing persisted history. The whole history goes with its kept reasoning when
+ * both fit. Otherwise the reasoning is left out, because it is only valid after the exact history that produced
+ * it, and trimming always starts at a user turn so an assistant tool_use is never separated from its tool_result;
+ * a single oversized turn is left intact and reported honestly by the provider instead of silently corrupting the
+ * protocol.
  */
 function modelContext(messages: ChatMessage[], maxChars = DEFAULT_MAX_CONTEXT_CHARS): LlmMessage[] {
-  let start = 0;
+  const reasoningFrom = reasoningStart(messages);
   let total = messages.reduce((sum, message) => sum + message.content.length, 0);
+  const withReasoning = messages.reduce((sum, message, index) => sum + (index >= reasoningFrom ? reasoningChars(message) : 0), total);
+  if (withReasoning <= maxChars) return toModelMessages(messages, reasoningFrom);
+
+  let start = 0;
   while (total > maxChars && start < messages.length - 1) {
     total -= messages[start].content.length;
     start++;
@@ -154,5 +175,5 @@ function modelContext(messages: ChatMessage[], maxChars = DEFAULT_MAX_CONTEXT_CH
       }
     }
   }
-  return toModelMessages(messages.slice(start));
+  return toModelMessages(messages.slice(start), Infinity);
 }
