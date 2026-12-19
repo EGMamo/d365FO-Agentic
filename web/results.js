@@ -79,7 +79,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       return;
     }
     if (request !== results.request) return;
-    const { rows, source, rerun, suggestions = [] } = detail;
+    const { rows, source, rerun, suggestions = [], publishBlock, uploadBlock } = detail;
     if (!meta && !rows.length) {
       const running = run.current?.kind === 'run' && !run.current.settled;
       box.replaceChildren(el('div', { class: 'empty' },
@@ -100,7 +100,8 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       el('h2', { style: 'margin:0' }, meta ? new Date(meta.startedAt).toLocaleString() : 'Latest results'),
       meta ? el('div', { class: 'muted' }, [
         meta.profile || 'No environment',
-        meta.mode === 'dry-run' ? 'Diagnostic run' : 'Live run',
+        meta.mode === 'dry-run' ? 'Diagnostic run' : meta.mode === 'live' ? 'Live run' : 'Mode unknown',
+        meta.company,
         meta.finishedAt ? `took ${duration(new Date(meta.finishedAt) - new Date(meta.startedAt))}` : null,
       ].filter(Boolean).join(' · ')) : null,
     );
@@ -110,8 +111,8 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       { class: 'actions' },
       failedCount ? el('button', { class: 'primary', onclick: (e) => busy(e.currentTarget, () => rerunFailed(meta, rerun)) }, `Rerun ${plural(failedCount, 'case')}`) : null,
       meta && rows.length ? el('button', { onclick: (e) => busy(e.currentTarget, () => compareRun(meta)) }, 'Compare with previous') : null,
-      meta && !missingOwner && rows.some((r) => !r.interrupted)
-        ? el('button', { onclick: (e) => busy(e.currentTarget, () => uploadRun(meta, destination, source?.plan)) }, meta.upload ? 'Upload again' : 'Upload to Azure DevOps')
+      meta && !missingOwner && !uploadBlock && !publishBlock && meta.mode !== 'dry-run' && !['completed', 'publishing', 'uncertain'].includes(meta.publishState) && rows.some((r) => !r.interrupted)
+        ? el('button', { onclick: (e) => busy(e.currentTarget, () => uploadRun(meta, destination, source?.plan)) }, meta.publishState === 'partial' ? 'Resume upload' : meta.upload ? 'Upload again' : 'Upload to Azure DevOps')
         : null,
       el('span', { class: 'spacer' }),
       rows.length ? el('a', { href: '/report' + q, target: '_blank', rel: 'noopener' }, 'HTML report') : null,
@@ -131,7 +132,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       el('a', { href: meta.upload.url, target: '_blank', rel: 'noopener' }, meta.upload.runId ? `run #${meta.upload.runId}` : 'run'),
       ` on ${new Date(meta.upload.at).toLocaleString()}.`,
     ) : null;
-    const params = !missingOwner && suggestions.length
+    const params = !missingOwner && !publishBlock && suggestions.length
       ? el(
           'div',
           { class: 'callout info' },
@@ -142,7 +143,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
         )
       : null;
     if (!rows.length) {
-      box.replaceChildren(head, actions, el('div', { class: 'empty' }, el('strong', {}, 'No test results in this run'), meta?.status === 'stopped' ? 'It was stopped before a case finished.' : 'It ended before a case finished; the run log has the reason.'));
+      box.replaceChildren(head, actions, el('div', { class: 'empty' }, el('strong', {}, 'No test results in this run'), meta?.status === 'stopped' ? 'It was stopped before a case finished.' : meta?.status === 'empty' ? 'No cases matched the selection.' : 'It ended before a case finished; the run log has the reason.'));
       return;
     }
     const counts = {};
@@ -171,7 +172,14 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       ),
     );
     const diagnostic = meta?.mode === 'dry-run' ? el('div', { class: 'callout info' }, 'Diagnostic only. Clicks and typing were skipped, so these results do not verify the business workflow.') : null;
-    box.replaceChildren(...[head, actions, diagnostic, ownerNotice, upload, params, el('div', { id: 'comparison' }), filters, list].filter(Boolean));
+    const notice = (publishBlock || uploadBlock) && !diagnostic ? el('div', { class: 'callout info' }, publishBlock || uploadBlock) : null;
+    const stats = meta?.metrics;
+    const metrics = stats ? el('div', { class: 'muted run-metrics' },
+      `Model ${duration(stats.modelMs)} · Browser ${duration(stats.browserMs)} · Lookups ${duration(stats.lookupMs)} · ${stats.snapshots} snapshots · ${stats.replayed} of ${stats.replays} replays completed`) : null;
+    const warnings = (meta?.publishWarnings || []).map(message => el('div', { class: 'callout info' }, message));
+    const publishing = meta?.publishState && meta.publishState !== 'completed'
+      ? el('div', { class: 'callout info' }, `Upload ${meta.publishState}. Review the run in Azure DevOps before retrying.`) : null;
+    box.replaceChildren(...[head, actions, metrics, notice, publishing, ...warnings, diagnostic, ownerNotice, upload, params, el('div', { id: 'comparison' }), filters, list].filter(Boolean));
     filterRows('all');
   }
   function usageSummary({ turns = 0, inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0 }) {
@@ -225,6 +233,8 @@ export function createResultsPage({ state, run, showTab, startJob }) {
           { class: 'stats', style: 'margin-top:10px' },
           el('span', {}, `${r.steps?.length ?? 0} steps reported`),
           r.artifacts?.length ? el('span', {}, plural(r.artifacts.length, 'evidence file') + ' (in the HTML report)') : null,
+          r.testPointId && el('span', {}, 'Point ' + r.testPointId),
+          r.metrics && el('span', {}, r.metrics.actions + ' actions · ' + (r.metrics.repeated || 0) + ' repeated calls · ' + (r.metrics.held || 0) + ' held'),
           usage ? el('span', { title: 'Model turns and tokens used' }, usageSummary(usage)) : null,
         ),
       ),

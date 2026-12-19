@@ -10,6 +10,7 @@ import { startUiServer, type RunningUi, type ToolActionApproval } from './server
 import { MASK, ProfileStore } from '../profiles/store.js';
 import { RunHistory } from './history.js';
 import { TestCaseFiles } from '../testing/store.js';
+import { chatToolCatalog } from './chat/catalog.js';
 
 it('Tests and Chat read the same Azure DevOps suite through the existing REST client', async () => {
   const remote = createServer((req, res) => {
@@ -597,11 +598,11 @@ describe('OpenAPI integration endpoint', () => {
   });
 
   it('allows chat to read cases, with writing reserved for the Tests screen', async () => {
-    const { TestCaseFiles } = await import('../testing/store.js');
-    const saved = await new TestCaseFiles(dir).save('cases', { title: 'Post invoice', steps: [{ action: 'Open invoice journal', expected: 'Journal list shown' }] });
-    assert.equal((await tcall('/testcases?dir=cases', { method: 'PUT', body: '{}' })).status, 404);
-    assert.deepEqual(((await (await tcall('/testcases?dir=cases')).json()) as any[]).map((c) => c.title), ['Post invoice']);
-    assert.equal(((await (await tcall(`/testcases/file?dir=cases&file=${saved.file}`)).json()) as any).steps.length, 1);
+    const folder = 'read-cases';
+    const saved = await new TestCaseFiles(dir).save(folder, { title: 'Post invoice', steps: [{ action: 'Open invoice journal', expected: 'Journal list shown' }] });
+    assert.equal((await tcall(`/testcases?dir=${folder}`, { method: 'PUT', body: '{}' })).status, 404);
+    assert.deepEqual(((await (await tcall(`/testcases?dir=${folder}`)).json()) as any[]).map((c) => c.title), ['Post invoice']);
+    assert.equal(((await (await tcall(`/testcases/file?dir=${folder}&file=${saved.file}`)).json()) as any).steps.length, 1);
     assert.equal((await tcall('/testcases?dir=../..')).status, 400);
   });
 
@@ -618,12 +619,15 @@ describe('OpenAPI integration endpoint', () => {
     for (const id of ['TC-1', 'TC-2']) await new TestCaseFiles(dir).save('cases', { id, title: id, steps: [{ action: 'Read a list' }] });
     assert.equal(((await (await tcall('/results')).json()) as any).error !== undefined, true);
     assert.equal((await tcall('/runs', { method: 'POST', body: JSON.stringify({ source: 'devops', plan: '1;x' }) })).status, 400);
-    assert.equal((await tcall('/runs', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases', dryRun: true }) })).status, 200);
+    assert.equal((await tcall('/runs', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases', dryRun: false }) })).status, 200);
     // One call waits for the run to end and hands back its results, so the chat needs no second call.
     const followed = (await (await tcall('/runs/current?waitSeconds=30&tail=5')).json()) as any;
     const run = followed.run;
     assert.equal(run.status, 'passed');
-    assert.ok(run.log.some((l: string) => /ran run --local cases --dry-run/.test(l)));
+    const runArgs = (run.log as string[]).find((line) => line.startsWith('ran run '))?.split(' ');
+    assert.ok(runArgs, run.log.join('\n'));
+    assert.equal(runArgs[runArgs.indexOf('--local') + 1], 'cases');
+    assert.equal(runArgs[runArgs.indexOf('--case') + 1], 'TC-1,TC-2');
     assert.equal(run.progress.total, 2);
     assert.deepEqual(followed.results.totals, { total: 2, passed: 1, failed: 1, blocked: 0, skipped: 0 });
     assert.match(followed.next, /finished and its results are included/);
@@ -742,7 +746,7 @@ describe('atomic job reservations and native tool approval', () => {
       { testCaseId: 'TC-2', title: 'Two', outcome: 'failed', steps: [], durationMs: 1 },
     ]));
     savedId = (await new RunHistory(async () => reportDir).record({
-      profile: 'Alpha', profileId, status: 'failed', args: ['run', '--local', 'cases'], startedAt: new Date(Date.now() - 5000).toISOString(),
+      profile: 'Alpha', profileId, mode: 'live', status: 'failed', args: ['run', '--local', 'cases'], startedAt: new Date(Date.now() - 5000).toISOString(),
     }, 41)).id;
     for (const id of ['TC-1', 'TC-2']) await new TestCaseFiles(dir).save('cases', { id, title: id, steps: [{ action: 'Read a list' }] });
     await writeFile(join(dir, 'cli.mjs'), [
@@ -896,6 +900,7 @@ describe('atomic job reservations and native tool approval', () => {
     await wait((s) => s?.settled);
     assert.match(await readFile(join(dir, 'spawned.log'), 'utf8'), /--plan 101 --suite 202 --case 12/);
     await history.update(savedId, { mode: 'dry-run' });
+    assert.equal((await call(`/api/history/${savedId}/upload`, 'POST', {})).status, 400);
     const dry = await (await call(`/api/history/${savedId}`)).json() as any;
     assert.deepEqual(dry.suggestions, []);
   });
@@ -968,4 +973,39 @@ describe('atomic job reservations and native tool approval', () => {
       assert.doesNotMatch(args, /TC-3/);
     } finally { release.resolve(); }
   });
+});
+
+it('exposes casePoints in start_run schema, resolves effectiveCompany, and flags legacy missing test points', async (t) => {
+  const startRun = chatToolCatalog(async () => ({})).find((tool) => tool.definition.name === 'start_run');
+  assert.ok(startRun?.definition.inputSchema);
+  assert.equal((startRun.definition.inputSchema.properties as any)?.casePoints?.type, 'array');
+
+  const dir = await mkdtemp(join(tmpdir(), 'server-review-fixes-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const home = join(dir, 'home');
+  const store = new ProfileStore(home);
+  await store.write('DefaultCo', [{ key: 'D365_BASE_URL', value: 'https://demo.sandbox.operations.dynamics.com' }], 'create');
+  const pid = await store.idOf('DefaultCo');
+  const reports = join(dir, 'reports', pid);
+  const history = new RunHistory(async () => reports);
+  const startedAt = new Date().toISOString();
+  const saved = await history.record({
+    status: 'passed', args: ['--plan', '10', '--suite', '20'], source: { source: 'devops', plan: '10', suite: '20' },
+    profile: 'DefaultCo', profileId: pid, mode: 'live', startedAt,
+  }, 1);
+  await writeFile(join(reports, 'history', saved.id, 'results.json'), JSON.stringify([
+    { testCaseId: '42', title: 'Missing point', outcome: 'passed', executionMode: 'live', runState: 'completed', startedAt, finishedAt: startedAt, durationMs: 1, steps: [], artifacts: [] },
+  ]));
+
+  const ui = await startUiServer({ home, root: dir, port: 0, childEnv: () => ({}) });
+  t.after(() => ui.close());
+  const headers = { cookie: `d365fo_ui=${ui.token}` };
+  const state = await (await fetch(`${ui.url}api/state`, { headers })).json() as any;
+  assert.equal(state.profiles.find((p: any) => p.name === 'DefaultCo').effectiveCompany, 'USMF');
+
+  const detail = await (await fetch(`${ui.url}api/history/${saved.id}`, { headers })).json() as any;
+  assert.match(detail.uploadBlock, /Azure test point/);
+
+  const spec = await (await fetch(`${ui.url}tools/openapi.json`)).json() as any;
+  assert.equal(spec.paths['/runs'].post.requestBody.content['application/json'].schema.properties.casePoints.type, 'array');
 });

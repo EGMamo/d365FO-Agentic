@@ -263,7 +263,7 @@ test('rejects an environment change while confirming writes for an ownerless CLI
   const dir = join(workspace, 'reports');
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'results.json'), JSON.stringify([
-    { testCaseId: '11', title: 'Purchase order', steps: [], outcome: 'passed', suggestedParameters: [{ name: 'Company', value: 'USMF' }] },
+    { testCaseId: '11', testPointId: 102, title: 'Purchase order', steps: [], outcome: 'passed', suggestedParameters: [{ name: 'Company', value: 'USMF' }] },
   ]));
   const meta = await new RunHistory(async () => dir).record({
     profileId: null, profile: null, origin: 'cli', mode: 'live', args: ['run', '--case', '11'],
@@ -292,10 +292,10 @@ test('keeps the reports readable after deleting and reusing an environment name'
   const dir = join(workspace, 'reports', activeId);
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'results.json'), JSON.stringify([
-    { testCaseId: '11', title: 'Purchase order', steps: [], outcome: 'passed', suggestedParameters: [{ name: 'Company', value: 'USMF' }] },
+    { testCaseId: '11', testPointId: 102, title: 'Purchase order', steps: [], outcome: 'passed', suggestedParameters: [{ name: 'Company', value: 'USMF' }] },
   ]));
   await new RunHistory(async () => dir).record({
-    profileId: activeId, profile: 'demo', args: ['run', '--plan', '100', '--suite', '101'],
+    profileId: activeId, profile: 'demo', mode: 'live', args: ['run', '--plan', '100', '--suite', '101'],
     startedAt: new Date(Date.now() - 10000).toISOString(), status: 'passed',
   }, 1);
   await app.click('[data-tab=results]');

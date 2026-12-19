@@ -1,3 +1,5 @@
+import { caseFingerprint, rollupOutcome, verifiedCaseVerdict } from '../core/verdict.js';
+export { rollupOutcome, unverifiedSteps, verifiedCaseVerdict } from '../core/verdict.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { finishTrace, snapshotFiles, traceOutputDir, tracingEnabled } from '../mcp/playwright-trace.js';
 import { join } from 'node:path';
@@ -23,10 +25,11 @@ import { planBudget, type CaseBudget } from './budget.js';
 import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, forgetLast, forgetPage, malformedQuery, isBrowserScreenshot, isBrowserFind, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
-import { needsLookup, replayProjectConfig, writeSpec, type DataRow } from '../replay/spec.js';
+import { replayProjectConfig } from '../replay/spec.js';
 import { loadReplayPlan, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
 import { valuesForRow } from '../devops/parameters.js';
-import { iterationCount } from '../core/iterations.js';
+import { RecordingWriter } from '../replay/writer.js';
+import { ToolDispatcher, withCancellation, isMutatingBrowserTool } from './tool-dispatch.js';
 
 const DEFAULT_MAX_REPEATED_CALLS = 3;
 const DEFAULT_CONTEXT_KEEP_RECENT = 3;
@@ -197,6 +200,7 @@ interface RunOptions {
 export const INTERRUPTED_MESSAGE = 'Run interrupted, not a test result: stopped (Ctrl+C or SIGTERM) before the case finished.';
 
 interface AttemptResult {
+  replay?: TestResult['replay'];
   interrupted?: boolean;
   outcome: StepStatus;
   runState: RunState;
@@ -271,12 +275,15 @@ export class AgentOrchestrator {
   /** The control each snapshot ref named, so an action on a ref F&O re-rendered can find the control again. */
   private seenRefs = new Map<string, string>();
   /** Keep earlier captures when a later iteration rewrites the same case's data file. */
-  private lastRecording?: { id: string; recordedRow: number; rows: DataRow[] };
+  private recordings: RecordingWriter;
+  private tools: ToolDispatcher;
 
   constructor(opts: RunOptions) {
     this.cfg = opts.cfg;
     this.llm = opts.llm;
     this.mcp = opts.mcp;
+    this.recordings = new RecordingWriter(opts.cfg);
+    this.tools = new ToolDispatcher(opts.cfg, opts.mcp);
     this.mcpServers = opts.mcpServers;
     this.guardrails = new Guardrails(opts.cfg, opts.mcpServers);
     this.odata = opts.odata;
@@ -293,6 +300,7 @@ export class AgentOrchestrator {
   /** Cancellation stops in-flight requests and prevents dispatching any subsequent action. */
   async runTestCase(tc: TestCase, signal?: AbortSignal): Promise<TestResult> {
     const startedAt = new Date().toISOString();
+    this.tools.metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
     this.seenRefs.clear();
     let result: AttemptResult;
     try {
@@ -306,6 +314,9 @@ export class AgentOrchestrator {
           : preflight && this.cfg.AGENT_PREFLIGHT !== 'partial' && preflight.missing.length
             ? this.preflightBlocked(tc, preflight, startedAt)
             : await this.runAttempt(tc, signal, preflight, await this.caseBudget(tc, signal), replay);
+      if (replay) result.replay = replay.handoff
+        ? { outcome: 'failed', step: replay.handoff.index, error: this.clean(replay.handoff.reason, LIMITS.error) }
+        : { outcome: 'passed' };
     } catch (e) {
       if (!signal?.aborted) throw e;
       result = {
@@ -317,6 +328,16 @@ export class AgentOrchestrator {
     const category = classifyFailure(result);
     return {
       ...result, testCaseId: tc.id, title: tc.title,
+      metrics: this.tools.metrics, caseFingerprint: caseFingerprint(tc, this.cfg.D365_COMPANY),
+      executionMode: this.cfg.AGENT_DRY_RUN ? 'diagnostic' : result.replay?.outcome === 'passed' ? 'replay' : 'live',
+      executionState: result.interrupted ? 'interrupted' : 'completed',
+      ...(this.cfg.AGENT_DRY_RUN && result.outcome === 'passed' ? { outcome: 'skipped' as const } : {}),
+      verification: {
+        required: tc.steps.filter(s => s.expected?.trim()).map(s => s.index),
+        verified: result.steps.filter(s => s.verified && s.status === 'passed').map(s => s.index),
+      },
+      company: tc.legalEntity ?? this.cfg.D365_COMPANY, profileId: this.cfg.PROFILE_ID,
+      configurationId: tc.configurationId,
       ...(tc.rev !== undefined ? { rev: tc.rev } : {}),
       ...(tc.testPointId !== undefined ? { testPointId: tc.testPointId } : {}),
       ...(category ? { failureCategory: category } : {}),
@@ -352,7 +373,7 @@ export class AgentOrchestrator {
     const baseUrl = this.cfg.D365_BASE_URL;
     const outcome = await replayRecordedSteps(tc, loaded.plan, baseUrl, async (code) => {
       try {
-        const res = await this.callMcp('playwright', runCode, { code }, REPLAY_STEP_TIMEOUT_MS, signal);
+        const res = await this.tools.call('playwright', runCode, { code }, REPLAY_STEP_TIMEOUT_MS, signal);
         if (res.isError) return { ok: false, error: this.clean(redactSecrets(this.cfg, mcpErrorText(res.content).replace(/^\s*#+\s*Error\s*/i, '')), LIMITS.error) };
         const block = /###\s*Result\s*\n([\s\S]*?)(?=\n###|\s*$)/.exec(responseText(res.content))?.[1].trim();
         let vars: Record<string, string> = {};
@@ -503,7 +524,7 @@ export class AgentOrchestrator {
     if (tracingEnabled(this.cfg) && this.mcpServers.includes('playwright')) {
       try {
         traceBefore = await withCancellation(signal, () => snapshotFiles(traceOutputDir(this.cfg)));
-        await this.callMcp('playwright', 'browser_start_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
+        await this.tools.call('playwright', 'browser_start_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
       } catch (e) {
         signal?.throwIfAborted();
         traceBefore = undefined;
@@ -620,6 +641,7 @@ export class AgentOrchestrator {
         let acted = false;
         const refuse = (call: LlmToolCall, signature: string, content: string): void => {
           const first = !refused.has(signature);
+          this.tools.metrics.held++;
           refused.add(signature);
           refusedInARow += 1;
           if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${signature})`);
@@ -636,6 +658,7 @@ export class AgentOrchestrator {
           signal?.throwIfAborted();
           const callKey = `${call.name}:${JSON.stringify(call.arguments)}`;
           repeats = callKey === lastCallKey ? repeats + 1 : 1;
+          if (repeats > 1) this.tools.metrics.repeated++;
           lastCallKey = callKey;
           // A repeated data query, browser find, or browser snapshot is held and pointed at the open form. It does not end the case.
           if (maxRepeats > 0 && repeats > maxRepeats && !isDataQuery(call.name) && !isBrowserFind(call.name) && !isBrowserSnapshot(call.name)) {
@@ -825,7 +848,7 @@ export class AgentOrchestrator {
 
     if (traceBefore && !signal?.aborted) {
       try {
-        await this.callMcp('playwright', 'browser_stop_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
+        await this.tools.call('playwright', 'browser_stop_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
         artifacts.push(...(await withCancellation(signal, () => finishTrace(this.cfg, traceBefore!, outcome))));
       } catch (e) {
         console.warn(`[agent] could not finish the Playwright trace: ${(e as Error).message}`);
@@ -841,33 +864,8 @@ export class AgentOrchestrator {
     let generated: { specFile: string; dataFile: string } | undefined;
     if (!interrupted && !this.cfg.AGENT_DRY_RUN && this.cfg.AGENT_RECORD_TESTS !== false && (recording.setup.length || recording.steps.some((s) => s.code.length))) {
       try {
-        const recordedRow = Math.max(0, (tc.parameters?.row ?? 1) - 1);
-        const count = iterationCount(tc);
-        const last = this.lastRecording;
-        const previous = last?.id === tc.id && last.recordedRow < recordedRow && last.rows.length === count ? last.rows : undefined;
-        const rows = Array.from({ length: count }, (_, row) =>
-          previous && row < recordedRow ? previous[row] : valuesForRow(tc.parameterData ?? [], row));
-        for (const [key, value] of Object.entries(data)) {
-          const name = key.replace(/^@/, '');
-          const isParameter = (tc.parameters?.filled ?? []).some((p) => p.toLowerCase() === name.toLowerCase())
-            || (tc.parameters?.unresolved ?? []).some((p) => p.toLowerCase() === name.toLowerCase())
-            || rows.some((row) => name in row);
-          // A lookup or capture belongs only to the row that produced it.
-          if (isParameter && needsLookup(rows[recordedRow][name])) rows[recordedRow][name] = value;
-        }
-        const sensitive = rows.some((row) => Object.entries(row).some(([name, value]) =>
-          /(?:password|passwd|secret|credential|access.?token|api.?key)/i.test(name) || redactSecrets(this.cfg, value) !== value));
-        if (sensitive) {
-          console.warn('[agent] standalone recording was not saved because a parameter row contains secret-shaped data');
-        } else {
-          generated = writeSpec({
-            cfg: replayProjectConfig(this.cfg), testCase: tc, rows, recordedRow,
-            setup: recording.setup, steps: recording.steps, vars: recording.vars,
-            result: { outcome, summary: overallError ?? learnings.at(-1) ?? `Recording finished ${outcome}.` },
-          });
-          this.lastRecording = { id: tc.id, recordedRow, rows };
-          artifacts.push(generated.specFile, generated.dataFile);
-        }
+        generated = this.recordings.save(tc, recording, data, outcome, overallError ?? learnings.at(-1) ?? `Recording finished ${outcome}.`);
+        if (generated) artifacts.push(generated.specFile, generated.dataFile);
       } catch (e) {
         console.warn(`[agent] could not save the standalone Playwright recording: ${redactSecrets(this.cfg, (e as Error).message).slice(0, 300)}`);
       }
@@ -985,7 +983,7 @@ export class AgentOrchestrator {
         return fail('Credential entry refused: this browser does not support trusted authentication checks. Sign in with a saved browser session.');
       }
       try {
-        const res = await this.callMcp(
+        const res = await this.tools.call(
           'playwright',
           runCode,
           { code: credentialEntryCode(field as 'username' | 'password', secret, args.submit === true) },
@@ -1085,7 +1083,7 @@ export class AgentOrchestrator {
       const autoWait = fno && this.cfg.AGENT_FNO_AUTO_WAIT !== false;
       // Before the call: one that errors or times out may still have filled part of a form.
       if (fno && isMutatingBrowserTool(toolName)) ctx.browser.changed = true;
-      let res = await this.callMcp(server, toolName, args, this.toolTimeoutMs(toolName, args), ctx.signal);
+      let res = await this.tools.call(server, toolName, args, this.tools.timeoutMs(toolName, args), ctx.signal);
       let text = responseText(res.content);
       // F&O re-renders a dialog's controls as it settles, so a ref from the snapshot the agent just read can be gone.
       // Find the same control (role and name) in a fresh snapshot and do the action on it once.
@@ -1095,7 +1093,7 @@ export class AgentOrchestrator {
       if (staleRef && label && refKey) {
         const fresh = refFor(await this.snapshotText(ctx, this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000), label);
         if (fresh) {
-          res = await this.callMcp(server, toolName, { ...args, [refKey]: fresh }, this.toolTimeoutMs(toolName, args), ctx.signal);
+          res = await this.tools.call(server, toolName, { ...args, [refKey]: fresh }, this.tools.timeoutMs(toolName, args), ctx.signal);
           text = responseText(res.content);
           if (!res.isError) text = `Ref ${staleRef} had been re-rendered; did this on ${fresh}, the same ${label}.\n${text}`;
         }
@@ -1106,7 +1104,7 @@ export class AgentOrchestrator {
       if (res.isError && locatorTarget && isMissingTarget(text)) {
         if (autoWait) {
           await this.waitForFno(ctx.signal);
-          res = await this.callMcp(server, toolName, args, this.toolTimeoutMs(toolName, args), ctx.signal);
+          res = await this.tools.call(server, toolName, args, this.tools.timeoutMs(toolName, args), ctx.signal);
           text = responseText(res.content);
         }
         if (res.isError && ctx.page.key) this.pageMap?.failControl(ctx.page.key, locatorTarget);
@@ -1115,7 +1113,7 @@ export class AgentOrchestrator {
       if (fno && !res.isError && toolName === 'browser_find' && typeof args.text === 'string' && /No matches found/i.test(text)) {
         const uk = ukWording(args.text);
         if (uk !== args.text) {
-          const again = await this.callMcp(server, toolName, { ...args, text: uk }, this.toolTimeoutMs(toolName, args), ctx.signal);
+          const again = await this.tools.call(server, toolName, { ...args, text: uk }, this.tools.timeoutMs(toolName, args), ctx.signal);
           const found = responseText(again.content);
           if (!again.isError && !/No matches found/i.test(found)) text = `No match for "${args.text}". This environment says "${uk}":\n${found}`;
         }
@@ -1186,7 +1184,7 @@ export class AgentOrchestrator {
         return { content: redactSecrets(this.cfg, JSON.stringify({ error: `The F&O MCP server did not answer: ${(e as Error).message}. Use ${ODATA_TOOL_NAME} or the browser instead.` })) };
       }
       if (isTimeoutError(e)) {
-        const ms = this.toolTimeoutMs(toolName, args);
+        const ms = this.tools.timeoutMs(toolName, args);
         const note = this.clean(`${call.name} exceeded ${Math.round(ms / 1000)}s`, LIMITS.blockNote);
         ctx.timeouts.push(note);
         return {
@@ -1217,7 +1215,7 @@ export class AgentOrchestrator {
     const mode = args.mode as 'value' | 'text';
     if (!(name in ctx.data) && Object.keys(ctx.data).length >= MAX_DATA_KEYS) return fail(`At most ${MAX_DATA_KEYS} values can be recorded per run. Nothing was captured.`);
     try {
-      const res = await this.callMcp('playwright', runCode, { code: captureToolCode(control, mode, this.cfg.D365_BASE_URL) }, this.cfg.AGENT_TOOL_TIMEOUT_MS, ctx.signal);
+      const res = await this.tools.call('playwright', runCode, { code: captureToolCode(control, mode, this.cfg.D365_BASE_URL) }, this.cfg.AGENT_TOOL_TIMEOUT_MS, ctx.signal);
       if (res.isError) return { content: redactSecrets(this.cfg, JSON.stringify({ error: `The value could not be read: ${mcpErrorText(res.content)}` })), errored: true };
       const text = responseText(res.content);
       const block = /###\s*Result\s*\n([\s\S]*?)(?=\n###|\s*$)/.exec(text)?.[1].trim() ?? '';
@@ -1258,7 +1256,8 @@ export class AgentOrchestrator {
     try {
       this.odata ??= new ODataClient(this.cfg);
       const top = args.top === undefined ? undefined : Number(args.top);
-      const result = await this.odata.query({ entity: String(args.entity ?? ''), select: text(args.select), filter: text(args.filter), orderby: text(args.orderby), top, company }, ctx.signal);
+      const lookupStart = Date.now();
+      const result = await this.odata.query({ entity: String(args.entity ?? ''), select: text(args.select), filter: text(args.filter), orderby: text(args.orderby), top, company }, ctx.signal).finally(() => { this.tools.metrics.lookupMs += Date.now() - lookupStart; });
       const answer = redactSecrets(this.cfg, JSON.stringify(result));
       // Remembered so a value the agent later records can be told apart: found in F&O, or chosen another way.
       ctx.fill.seen.push(answer);
@@ -1504,8 +1503,8 @@ export class AgentOrchestrator {
     const nav = await this.dispatch({ id: call.id, name: 'playwright__browser_navigate', arguments: { url } }, ctx, { noHint: true });
     if (nav.errored || nav.policyBlocked || nav.stop) return nav;
     try {
-      await this.callMcp('playwright', 'browser_wait_for', { textGone: FNO_BUSY_TEXT }, this.cfg.AGENT_NAV_TIMEOUT_MS ?? 60000, ctx.signal);
-      const snap = await this.callMcp('playwright', 'browser_snapshot', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000, ctx.signal);
+      await this.tools.call('playwright', 'browser_wait_for', { textGone: FNO_BUSY_TEXT }, this.cfg.AGENT_NAV_TIMEOUT_MS ?? 60000, ctx.signal);
+      const snap = await this.tools.call('playwright', 'browser_snapshot', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000, ctx.signal);
       if (!snap.isError) {
         const raw = responseText(snap.content);
         this.learnFromResult('browser_snapshot', {}, raw, ctx);
@@ -1564,7 +1563,7 @@ export class AgentOrchestrator {
       }
       let ref = navigationSearchRef(snap);
       if (!ref) {
-        await this.callMcp('playwright', 'browser_press_key', { key: 'Alt+G' }, timeout, ctx.signal);
+        await this.tools.call('playwright', 'browser_press_key', { key: 'Alt+G' }, timeout, ctx.signal);
         await this.waitForFno(ctx.signal, timeout);
         snap = await this.snapshotText(ctx, timeout);
         ref = navigationSearchRef(snap);
@@ -1574,7 +1573,7 @@ export class AgentOrchestrator {
       const modulePath = stepModulePath(active?.action ?? '', words);
       let listed: { phrase: string; snap: string } | undefined;
       for (const phrase of navigationSearchPhrases(words)) {
-        const typed = await this.callMcp(
+        const typed = await this.tools.call(
           'playwright',
           'browser_type',
           browserTypeArgs(schema, { ref, element: 'Navigation search', text: phrase, submit: false }),
@@ -1587,7 +1586,7 @@ export class AgentOrchestrator {
         const options = navigationOptions(snap);
         const pick = pickNavigationOption(options, phrase, modulePath);
         if (pick) {
-          const clicked = await this.callMcp('playwright', 'browser_click', { target: pick.ref, element: pick.text }, timeout, ctx.signal);
+          const clicked = await this.tools.call('playwright', 'browser_click', { target: pick.ref, element: pick.text }, timeout, ctx.signal);
           if (!clicked.isError) {
             await this.waitForFno(ctx.signal, timeout);
             let opened = await this.snapshotText(ctx, timeout);
@@ -1632,6 +1631,7 @@ export class AgentOrchestrator {
     snapshot: string,
     ctx: Parameters<AgentOrchestrator['dispatch']>[1],
   ): Promise<{ note: string; snapshot: string } | undefined> {
+    if (this.cfg.AGENT_DRY_RUN) return undefined;
     const dialog = openDialog(snapshot);
     if (!dialog) return undefined;
     const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
@@ -1646,9 +1646,9 @@ export class AgentOrchestrator {
         const refKey = 'target' in props || !('ref' in props) ? 'target' : 'ref';
         const args: Record<string, unknown> = { [refKey]: dialog.closeRef };
         if (!schema || 'element' in props) args.element = 'Close';
-        await this.callMcp('playwright', 'browser_click', args, timeout, ctx.signal);
+        await this.tools.call('playwright', 'browser_click', args, timeout, ctx.signal);
       } else {
-        await this.callMcp('playwright', 'browser_press_key', { key: 'Escape' }, timeout, ctx.signal);
+        await this.tools.call('playwright', 'browser_press_key', { key: 'Escape' }, timeout, ctx.signal);
       }
       return {
         note: 'Closed the open dialog. Its title does not contain the words of this step. Keep looking.',
@@ -1676,7 +1676,7 @@ export class AgentOrchestrator {
     const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
     const attempt = async (code: string): Promise<boolean> => {
       try {
-        return !(await this.callMcp('playwright', runCode, { code }, timeout, ctx.signal)).isError;
+        return !(await this.tools.call('playwright', runCode, { code }, timeout, ctx.signal)).isError;
       } catch {
         ctx.signal?.throwIfAborted();
         return false;
@@ -1692,7 +1692,7 @@ export class AgentOrchestrator {
         (await attempt(staySignedInCode()));
       if (done) acted = true;
       else idle += 1;
-      await this.callMcp('playwright', 'browser_wait_for', { time: done ? 3 : 2 }, timeout, ctx.signal);
+      await this.tools.call('playwright', 'browser_wait_for', { time: done ? 3 : 2 }, timeout, ctx.signal);
       snap = await this.snapshotText(ctx, timeout);
     }
     if (!acted) return undefined;
@@ -1705,7 +1705,7 @@ export class AgentOrchestrator {
   }
 
   private async snapshotText(ctx: Parameters<AgentOrchestrator['dispatch']>[1], timeout: number): Promise<string> {
-    const snap = await this.callMcp('playwright', 'browser_snapshot', {}, timeout, ctx.signal);
+    const snap = await this.tools.call('playwright', 'browser_snapshot', {}, timeout, ctx.signal);
     const raw = responseText(snap.content);
     if (!snap.isError) {
       this.learnFromResult('browser_snapshot', {}, raw, ctx);
@@ -1806,14 +1806,14 @@ export class AgentOrchestrator {
         await delay(SPLASH_POLL_MS, undefined, { signal });
         if (!this.cfg.AGENT_DRY_RUN && !reloaded && Date.now() - started >= Math.min(budget / 2, SPLASH_RELOAD_AFTER_MS)) {
           reloaded = true;
-          await this.callMcp('playwright', 'browser_press_key', { key: 'F5' }, timeout, signal);
+          await this.tools.call('playwright', 'browser_press_key', { key: 'F5' }, timeout, signal);
           continue;
         }
-        const snap = await this.callMcp('playwright', 'browser_snapshot', {}, timeout, signal);
+        const snap = await this.tools.call('playwright', 'browser_snapshot', {}, timeout, signal);
         const raw = responseText(snap.content);
         if (snap.isError || isFnoLoading(raw, this.cfg.D365_BASE_URL)) continue;
         await this.waitForFno(signal);
-        const settled = await this.callMcp('playwright', 'browser_snapshot', {}, timeout, signal);
+        const settled = await this.tools.call('playwright', 'browser_snapshot', {}, timeout, signal);
         return settled.isError ? raw : responseText(settled.content);
       }
     } catch {
@@ -1830,7 +1830,7 @@ export class AgentOrchestrator {
     const timeout = Math.min(this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000, DISCARD_TIMEOUT_MS);
     try {
       for (const key of DISCARD_KEYS) {
-        const res = await this.callMcp('playwright', 'browser_press_key', { key }, timeout, signal);
+        const res = await this.tools.call('playwright', 'browser_press_key', { key }, timeout, signal);
         if (res.isError) {
           console.warn(`[agent] the unsaved changes of the open form may not have been discarded: ${key} failed (${this.clean(mcpErrorText(res.content), 200)})`);
           return;
@@ -1847,15 +1847,11 @@ export class AgentOrchestrator {
   /** Waits for F&O's blocking overlay to clear. Returns at once when it is not shown. */
   private async waitForFno(signal?: AbortSignal, timeoutMs?: number): Promise<void> {
     try {
-      await this.callMcp('playwright', 'browser_wait_for', { textGone: FNO_BUSY_TEXT }, timeoutMs ?? this.cfg.AGENT_NAV_TIMEOUT_MS ?? 60000, signal);
+      await this.tools.call('playwright', 'browser_wait_for', { textGone: FNO_BUSY_TEXT }, timeoutMs ?? this.cfg.AGENT_NAV_TIMEOUT_MS ?? 60000, signal);
     } catch {
       signal?.throwIfAborted();
       // The model sees the page state on its next snapshot.
     }
-  }
-
-  private callMcp(server: string, tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<{ content: unknown; isError: boolean }> {
-    return withCancellation(signal, () => this.mcp.callTool(server, tool, args, timeoutMs, signal));
   }
 
   private async savePages(): Promise<void> {
@@ -1864,13 +1860,6 @@ export class AgentOrchestrator {
     } catch (e) {
       console.warn(`[agent] could not save the learned pages: ${(e as Error).message}`);
     }
-  }
-
-  /** Time budget for one tool call: navigation gets the longer budget, and an explicit wait is never cut short. */
-  private toolTimeoutMs(tool: string, args: Record<string, unknown>): number {
-    const base = tool === 'browser_navigate' ? this.cfg.AGENT_NAV_TIMEOUT_MS : this.cfg.AGENT_TOOL_TIMEOUT_MS;
-    const budget = base ?? 60000;
-    return tool === 'browser_wait_for' && typeof args.time === 'number' ? Math.max(budget, args.time * 1000 + 5000) : budget;
   }
 
   /** Model-written text is stored in reports: scrub secrets and cap its size first. */
@@ -1919,71 +1908,7 @@ export function turnBudget(maxSteps: number, stepCount: number): number {
 }
 
 /** Also bounds fake/third-party providers that do not themselves honor AbortSignal. */
-function withCancellation<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
-  signal?.throwIfAborted();
-  if (!signal) return run();
-  return new Promise<T>((resolve, reject) => {
-    const abort = (): void => { reject(signal.reason); };
-    signal.addEventListener('abort', abort, { once: true });
-    Promise.resolve().then(() => { signal.throwIfAborted(); return run(); }).then(
-      (value) => { signal.removeEventListener('abort', abort); signal.aborted ? reject(signal.reason) : resolve(value); },
-      (error: unknown) => { signal.removeEventListener('abort', abort); reject(error); },
-    );
-  });
-}
-
-function isMutatingBrowserTool(name: string): boolean {
-  return /(click|type|fill|drag|drop|press|upload|handle_dialog|select_option|evaluate|run_code|route|_set|_delete|_clear)/i.test(name);
-}
-
 function isTimeoutError(e: unknown): boolean {
   const err = e as { code?: unknown; message?: unknown };
   return err?.code === -32001 || /request timed out|timed out/i.test(String(err?.message ?? ''));
-}
-
-/** Steps with an expected result that were not both reported as passed and marked verified (or not reported at all). */
-export function unverifiedSteps(tc: TestCase, steps: StepResult[]): number[] {
-  return tc.steps
-    .filter((t) => t.expected)
-    .filter((t) => {
-      const r = steps.find((s) => s.index === t.index);
-      if (!r) return true;
-      return r.status !== 'passed' || r.verified !== true;
-    })
-    .map((t) => t.index);
-}
-
-/**
- * The model's failed or blocked verdict made to agree with its step verdicts. "failed" claims a product defect: when
- * no step failed and a step was blocked, the case is blocked. (With no step verdicts at all there is nothing to judge
- * by, so the model's word stands.) And a case with a failed step is failed, even when the model called it blocked
- * because a later step could not run, so the defect is not hidden among data problems.
- */
-export function rollupOutcome(outcome: StepStatus, steps: StepResult[]): { outcome: StepStatus; errorMessage?: string } {
-  const failed = steps.filter((s) => s.status === 'failed').sort((a, b) => a.index - b.index);
-  const blocked = steps.filter((s) => s.status === 'blocked').sort((a, b) => a.index - b.index);
-  const detail = (s: StepResult): string => s.errorMessage ?? s.observed ?? 'no details were reported';
-  if (outcome === 'failed' && !failed.length && blocked.length) {
-    return {
-      outcome: 'blocked',
-      errorMessage: `Not counted as failed: no step failed. Step ${blocked[0].index} blocked${blocked[0].cause ? ` (${blocked[0].cause})` : ''}: ${detail(blocked[0])}`,
-    };
-  }
-  if (outcome === 'blocked' && failed.length) {
-    return { outcome: 'failed', errorMessage: `Step ${failed.map((s) => s.index).join(', ')} failed: ${detail(failed[0])}` };
-  }
-  return { outcome };
-}
-
-/** The model cannot declare a pass that contradicts the recorded required steps. */
-export function verifiedCaseVerdict(tc: TestCase, steps: StepResult[]): { outcome: StepStatus; errorMessage?: string } {
-  const failed = steps.filter((s) => s.status === 'failed');
-  if (failed.length) return { outcome: 'failed', errorMessage: `Not counted as passed: step ${failed.map((s) => s.index).join(', ')} failed.` };
-  const incomplete = tc.steps.filter((s) => steps.find((r) => r.index === s.index)?.status !== 'passed');
-  if (!tc.steps.length || incomplete.length) return {
-    outcome: 'blocked', errorMessage: `Not counted as passed: ${tc.steps.length ? `required step ${incomplete.map((s) => s.index).join(', ')} was not completed as passed` : 'the case has no required steps'}.`,
-  };
-  const unverified = unverifiedSteps(tc, steps);
-  if (unverified.length) return { outcome: 'blocked', errorMessage: `Not counted as passed: step ${unverified.join(', ')} has an expected result that was not verified against the page.` };
-  return { outcome: 'passed' };
 }

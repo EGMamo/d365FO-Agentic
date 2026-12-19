@@ -1,3 +1,4 @@
+import { atomicWrite } from '../utils/atomic.js';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -143,7 +144,25 @@ export function duplicateCaseIds(cases: { id: string; error?: string }[]): Set<s
 }
 
 export class TestCaseFiles {
+  private writeQueue: Promise<unknown> = Promise.resolve();
   constructor(private readonly root: string) {}
+
+  /** Called after this store replaces an existing file, with the replaced copy's identity. */
+  onReplace?: (dir: string, file: string, before: string | undefined) => Promise<void>;
+
+  resolveDir(dir: string): string {
+    return resolveCaseDir(this.root, dir);
+  }
+
+  relativeDir(absDir: string): string {
+    return relative(resolve(this.root), absDir);
+  }
+
+  private serializeWrite<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.writeQueue.then(work, work);
+    this.writeQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
 
   /** Resolve each component without following links imported with a case repository. */
   private async directory(dir: string, create = false): Promise<string> {
@@ -219,15 +238,31 @@ export class TestCaseFiles {
     return out;
   }
 
-  async read(dir: string, file: string): Promise<TestCaseDraft> {
+  /**
+   * Identifies this copy of a file on disk. Saving through this store or editing in place keeps the file's
+   * content changing under the same name, but a delete and recreate gives a different identity.
+   * Undefined when the file does not exist.
+   */
+  async identity(dir: string, file: string): Promise<string | undefined> {
+    try {
+      const info = await lstat(await this.file(dir, file));
+      return [info.dev, info.ino, Math.round(info.birthtimeMs)].join(':');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT' || (e instanceof TestCaseFileError && e.status === 404)) return undefined;
+      throw e;
+    }
+  }
+
+  async readWithRaw(dir: string, file: string): Promise<{ draft: TestCaseDraft; raw: string }> {
     resolveCaseDir(this.root, dir);
     checkFile(file);
     try {
-      const p = JSON.parse(await this.readFile(dir, file)) as TestCase;
+      const raw = await this.readFile(dir, file);
+      const p = JSON.parse(raw) as TestCase;
       if (!p || typeof p !== 'object' || Array.isArray(p) || !Array.isArray(p.steps)) {
         throw new TestCaseFileError('This file does not contain a test case with a list of steps.');
       }
-      return { ...p, id: fileCaseId(file, p.id), tags: p.tags ?? [] };
+      return { draft: { ...p, id: fileCaseId(file, p.id), tags: p.tags ?? [] }, raw };
     } catch (e) {
       if (e instanceof TestCaseFileError) throw e;
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new TestCaseFileError('Test case not found.', 404);
@@ -235,34 +270,63 @@ export class TestCaseFiles {
     }
   }
 
+  async read(dir: string, file: string): Promise<TestCaseDraft> {
+    return (await this.readWithRaw(dir, file)).draft;
+  }
+
   /**
    * Saves a draft. `file` is the existing file being edited; without it a new file is created from the id and an
    * existing file of that name is not overwritten.
    */
-  async save(dir: string, draft: unknown, file?: string): Promise<{ file: string; testCase: TestCaseDraft }> {
+  async save(dir: string, draft: unknown, file?: string, opts?: { expectedRaw?: string }): Promise<{ file: string; testCase: TestCaseDraft }> {
     resolveCaseDir(this.root, dir);
     const tc = validateDraft(draft);
-    const existing = await this.list(dir);
-    const clash = existing.find((c) => c.id === tc.id && c.file !== file);
-    if (clash) throw new TestCaseFileError(`Another test case (${clash.file}) already uses the id ${tc.id}.`, 409);
     const target = file ? checkFile(file) : fileNameFor(tc.id);
-    if (!file && existing.some((c) => c.file === target)) throw new TestCaseFileError(`${target} already exists.`, 409);
-    await this.directory(dir, true);
-    const path = await this.file(dir, target, true);
-    const handle = await open(path, constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0) | (file ? 0 : constants.O_EXCL), 0o600);
-    try {
-      await handle.truncate(0);
-      await handle.writeFile(`${JSON.stringify(tc, null, 2)}\n`);
-    } finally { await handle.close(); }
-    return { file: target, testCase: tc };
+    return this.serializeWrite(async () => {
+      if (file && opts?.expectedRaw !== undefined) {
+        let current: string;
+        try {
+          current = await this.readFile(dir, file);
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+            throw new TestCaseFileError('The local file changed during sync. Review both versions again.', 409);
+          }
+          throw e;
+        }
+        if (current !== opts.expectedRaw) {
+          throw new TestCaseFileError('The local file changed during sync. Review both versions again.', 409);
+        }
+      }
+      const existing = await this.list(dir);
+      const clash = existing.find((c) => c.id === tc.id && c.file !== file);
+      if (clash) throw new TestCaseFileError(`Another test case (${clash.file}) already uses the id ${tc.id}.`, 409);
+      if (!file && existing.some((c) => c.file === target)) throw new TestCaseFileError(`${target} already exists.`, 409);
+      await this.directory(dir, true);
+      const path = await this.file(dir, target, true);
+      if (file) {
+        const before = await this.identity(dir, target);
+        await atomicWrite(path, JSON.stringify(tc, null, 2) + '\n');
+        // The replacement is a new file on disk; let links that followed the old copy follow this one.
+        await this.onReplace?.(dir, target, before);
+        return { file: target, testCase: tc };
+      }
+      const handle = await open(path, constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0) | constants.O_EXCL, 0o600);
+      try {
+        await handle.truncate(0);
+        await handle.writeFile(`${JSON.stringify(tc, null, 2)}\n`);
+      } finally { await handle.close(); }
+      return { file: target, testCase: tc };
+    });
   }
 
   async delete(dir: string, file: string): Promise<void> {
-    try {
-      await unlink(await this.file(dir, file));
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new TestCaseFileError('Test case not found.', 404);
-      throw e;
-    }
+    return this.serializeWrite(async () => {
+      try {
+        await unlink(await this.file(dir, file));
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new TestCaseFileError('Test case not found.', 404);
+        throw e;
+      }
+    });
   }
 }

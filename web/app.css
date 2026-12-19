@@ -979,3 +979,41 @@ dialog#wizard {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.test-workspace, .versions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(265px, 30%);
+  gap: 18px;
+  align-items: start;
+}
+.test-workspace .card { margin: 0; min-width: 0; }
+.library-heading { margin-bottom: 14px; }
+.test-workspace h2 { font-size: 17px; margin: 0; }
+.library .case-row { grid-template-columns: 22px minmax(0, 1fr) auto; gap: 10px; }
+.library .case-row .case-name, .library .case-row:not(.head) .id, .library .case-row input, .library .case-row .meta { grid-area: auto; }
+.library .case-name { overflow-wrap: anywhere; }
+.library .case-name .title { text-align: left; font-weight: 600; }
+.library .case-name .help { margin-top: 4px; }
+.review { position: sticky; top: 76px; overflow-wrap: anywhere; }
+.review-summary, .versions section {
+  margin: 14px 0;
+  background: var(--sunken);
+  border-radius: 10px;
+  padding: 12px;
+}
+.run-order { max-height: min(36vh, 365px); overflow: auto; padding-left: 24px; }
+.run-order li { padding: 6px 0 6px 3px; }
+.run-order li::marker { color: var(--muted); }
+.run-order select { width: 100%; margin-top: 6px; }
+.review #runActions { border-top: 1px solid var(--line); padding-top: 14px; }
+.review #selectedCount, .review label, #runSelected { width: 100%; }
+.sync-preview { width: min(840px, 94vw); overflow-wrap: anywhere; }
+.versions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.versions section { max-height: 48vh; overflow: auto; white-space: pre-wrap; }
+.versions li { margin: 10px 0; }
+.sync-preview form { justify-content: end; }
+@media (max-width: 860px) {
+  .test-workspace, .versions { grid-template-columns: minmax(0, 1fr); }
+  .review { position: static; }
+  .library .case-list { max-height: 48vh; overflow: auto; }
+}

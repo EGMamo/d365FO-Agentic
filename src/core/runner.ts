@@ -1,3 +1,7 @@
+import { selectPoints } from './points.js';
+import { RunArchive } from '../reporting/archive.js';
+import { replayDir } from '../replay/spec.js';
+import type { RunMeta } from '../ui/history.js';
 import { resolve } from 'node:path';
 import type { AppConfig } from '../config/index.js';
 import { createLlmProvider } from '../llm/index.js';
@@ -33,16 +37,19 @@ export interface RunExecutionOptions extends IterationOptions {
   signal?: AbortSignal;
   dryRun?: boolean;
   upload?: boolean;
+  casePoints?: string[];
+  history?: Pick<RunMeta, 'profile' | 'args' | 'origin' | 'model' | 'modelId' | 'startedAt'>;
+  onSaved?: (id: string) => void;
 }
 
-export type RunSource = { source: 'local'; local: string } | { source: 'devops'; plan: string; suite: string };
+export type RunSource = { source: 'local'; local: string } | { source: 'devops'; plan: string; suite: string; casePoints?: string[] };
 
 export interface RunExecutionResult {
   source: RunSource;
   cases: TestCase[];
   results: TestResult[];
   reportPaths: { html: string; json: string; junit: string };
-  upload?: { runId: number; url: string };
+  upload?: { runId: number; url: string; warnings: string[] };
   /** Set when the run stopped early because the LLM provider was unavailable; remaining cases were not run. */
   aborted?: string;
   /** Set when `signal` stopped the run before every case had finished. */
@@ -73,6 +80,8 @@ export async function discoverTestCases(cfg: AppConfig, opts: SourceOptions): Pr
 
 export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions): Promise<RunExecutionResult> {
   if (opts.dryRun) cfg = { ...cfg, AGENT_DRY_RUN: true };
+  if (cfg.AGENT_DRY_RUN && opts.upload) throw new CaseSelectionError('Diagnostics stay local. Remove --upload.');
+  const startedAt = opts.history?.startedAt ?? new Date().toISOString();
   if (opts.caseRows?.length && !splitList(opts.caseId).length) throw new CaseSelectionError('--case-row requires --case to select the cases to run.');
 
   assertSafeEnvironment(cfg);
@@ -87,52 +96,108 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
   if (unknown.length) throw new CaseSelectionError(`Unavailable case IDs: ${unknown.join(', ')}. Check --case and the source. Nothing was run.`);
   const filtered = selectCases(cases, opts);
   // Validate requested rows before provider setup, browser downloads or report writes.
+  const points = selectPoints(filtered, opts.casePoints);
+  if (opts.upload && source.source === 'devops' && filtered.some(tc => !tc.testPointId)) {
+    throw new CaseSelectionError('A selected case has no Azure test point. Check suite configurations or remove --upload.');
+  }
+  if (points.length && source.source === 'devops') source.casePoints = points;
   const plan = iterationPlan(filtered, opts);
+  const baseMeta = {
+    args: [], ...opts.history, startedAt, source,
+    destination: cfg.AZDO_ORG_URL && cfg.AZDO_PROJECT ? cfg.AZDO_ORG_URL.replace(/\/$/, '') + '/' + encodeURIComponent(cfg.AZDO_PROJECT) : undefined,
+    company: cfg.D365_COMPANY, profileId: cfg.PROFILE_ID ?? null,
+    mode: (cfg.AGENT_DRY_RUN ? 'dry-run' : 'live') as 'dry-run' | 'live',
+  };
   if (filtered.length === 0) {
-    return {
-      source,
-      cases: filtered,
-      results: [],
-      reportPaths: await writeReports(cfg.REPORT_DIR, []),
-    };
+    // Same archive as a normal finish, so latest.json and the compatibility copies agree. No model, browser, or upload.
+    const archive = await RunArchive.start(cfg.REPORT_DIR, startedAt);
+    await archive.hold();
+    let savedArchive = false;
+    try {
+      const reportPaths = await archive.finish([], {
+        ...baseMeta,
+        finishedAt: new Date().toISOString(),
+        // Nothing ran, so the run neither passed nor failed.
+        status: 'empty',
+      });
+      savedArchive = true;
+      opts.onSaved?.(archive.id);
+      return { source, cases: filtered, results: [], reportPaths };
+    } catch (err) {
+      if (!savedArchive && await archive.fail([], { ...baseMeta, finishedAt: new Date().toISOString(), status: 'error' })) {
+        opts.onSaved?.(archive.id);
+      }
+      throw err;
+    } finally {
+      await archive.release();
+    }
   }
 
   const llm = createLlmProvider(cfg);
   // After the LLM check so missing credentials fail before a large download.
   await ensurePlaywrightBrowser(cfg);
-  const mcp = buildDefaultManager(cfg, activeSessionFile(cfg));
-  const orchestrator = new AgentOrchestrator({
-    cfg,
-    llm,
-    mcp,
-    mcpServers: ['playwright', 'learn', ...(mcp.has('d365') ? ['d365'] : [])],
-  });
-
+  const archive = await RunArchive.start(cfg.REPORT_DIR, startedAt);
+  // Held before metadata exists so a full history cannot delete this run between save and upload.
+  await archive.hold();
+  const partialResults: TestResult[] = [];
+  let savedArchive = false;
   let execution: Awaited<ReturnType<typeof runPlan>>;
+  let reportPaths: Awaited<ReturnType<typeof writeReports>>;
   try {
-    execution = await runPlan(orchestrator, plan, console.log, opts.signal);
+    try {
+      const session = activeSessionFile(cfg);
+      const runCfg = { ...cfg, REPORT_DIR: archive.dir, AGENT_REPLAY_DIR: replayDir(cfg) };
+      const mcp = buildDefaultManager(runCfg, session);
+      const orchestrator = new AgentOrchestrator({
+        cfg: runCfg,
+        llm,
+        mcp,
+        mcpServers: ['playwright', 'learn', ...(mcp.has('d365') ? ['d365'] : [])],
+      });
+
+      try {
+        execution = await runPlan(orchestrator, plan, console.log, opts.signal, archive, partialResults);
+      } finally {
+        await mcp.closeAll();
+      }
+
+      reportPaths = await archive.finish(execution.results, {
+        ...baseMeta,
+        finishedAt: new Date().toISOString(),
+        status: execution.interrupted ? 'stopped' : execution.aborted ? 'error' : cfg.AGENT_DRY_RUN ? 'diagnostic'
+          : execution.results.some(r => r.outcome === 'failed' || r.outcome === 'blocked') ? 'failed' : 'passed',
+      });
+      savedArchive = true;
+      opts.onSaved?.(archive.id);
+    } catch (err) {
+      if (!savedArchive) {
+        if (await archive.fail(partialResults, { ...baseMeta, finishedAt: new Date().toISOString(), status: 'error' })) {
+          opts.onSaved?.(archive.id);
+        }
+      }
+      throw err;
+    }
+
+    const { results, aborted } = execution;
+    let upload: RunExecutionResult['upload'];
+    // An outage is not a test result, so an aborted run is never published.
+    if (opts.upload && !aborted && !execution.interrupted) {
+      if (source.source === 'devops' && results.some(row => !row.testPointId)) throw new Error('A planned result is missing its Azure test point.');
+      if (!cfg.AZDO_ORG_URL || !cfg.AZDO_PROJECT) {
+        throw new Error('--upload requires AZDO_ORG_URL and AZDO_PROJECT');
+      }
+      const planId = opts.plan ?? cfg.AZDO_TEST_PLAN_ID;
+      if (!planId) {
+        throw new Error('--plan or AZDO_TEST_PLAN_ID is required to upload');
+      }
+      const client = new AzureDevOpsClient(cfg);
+      upload = await client.publishResults(planId, results, archive.dir);
+    }
+
+    return { source, cases: filtered, ...execution, reportPaths, upload };
   } finally {
-    await mcp.closeAll();
+    await archive.release();
   }
-
-  const { results, aborted } = execution;
-  const reportPaths = await writeReports(cfg.REPORT_DIR, results);
-
-  let upload: { runId: number; url: string } | undefined;
-  // An outage is not a test result, so an aborted run is never published.
-  if (opts.upload && !aborted) {
-    if (!cfg.AZDO_ORG_URL || !cfg.AZDO_PROJECT) {
-      throw new Error('--upload requires AZDO_ORG_URL and AZDO_PROJECT');
-    }
-    const planId = opts.plan ?? cfg.AZDO_TEST_PLAN_ID;
-    if (!planId) {
-      throw new Error('--plan or AZDO_TEST_PLAN_ID is required to upload');
-    }
-    const client = new AzureDevOpsClient(cfg);
-    upload = await client.publishResults(planId, results);
-  }
-
-  return { source, cases: filtered, ...execution, reportPaths, upload };
 }
 
 /**
@@ -190,8 +255,9 @@ async function runPlan(
   plan: ReturnType<typeof iterationPlan>,
   log: (line: string) => void,
   signal?: AbortSignal,
+  archive?: RunArchive,
+  results: TestResult[] = [],
 ): Promise<Pick<RunExecutionResult, 'results' | 'aborted' | 'interrupted'>> {
-  const results: TestResult[] = [];
   const total = plan.reduce((n, entry) => n + entry.rows.length, 0);
   const unit = total > plan.length ? 'iteration(s)' : 'case(s)';
   const remaining = () => `${total - results.length} further ${unit} were not run`;
@@ -211,6 +277,7 @@ async function runPlan(
       try {
         const result = await orchestrator.runTestCase(tc, signal);
         result.iteration = iteration;
+        await archive?.capture(result);
         results.push(result);
         if (result.interrupted) {
           log(`  → interrupted before it finished; recorded as not a test result`);
@@ -228,6 +295,7 @@ async function runPlan(
         if (!(e instanceof LlmUnavailableError)) throw e;
         const now = new Date().toISOString();
         results.push({
+          runId: archive?.id, executionState: 'error',
           testCaseId: tc.id,
           title: tc.title,
           ...(tc.rev !== undefined ? { rev: tc.rev } : {}),

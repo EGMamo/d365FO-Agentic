@@ -134,7 +134,7 @@ describe('Azure DevOps test plans and suites', () => {
       const s = store(original, false);
       await assert.rejects(new AzureDevOpsClient(cfg).saveParameterValues('38', { Warehouse: '11' }), /stored the parameter values differently[\s\S]*put back as it was/);
       assert.equal(s.patches.length, 2, 'the write, then the restore');
-      assert.deepEqual(s.patches[1].ops.map((o) => [o.op, o.path.replace('/fields/', ''), o.value]), [['add', PARAMS, original[PARAMS]], ['add', SOURCE, original[SOURCE]]]);
+      assert.deepEqual(s.patches[1].ops.map((o) => [o.op, o.path.replace('/fields/', ''), o.value]), [['test', '/rev', 7], ['add', PARAMS, original[PARAMS]], ['add', SOURCE, original[SOURCE]]]);
     });
 
     it('refuses an id or a name that is not what it should be', async () => {

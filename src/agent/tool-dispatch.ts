@@ -1,0 +1,46 @@
+import type { AppConfig } from '../config/index.js';
+import type { McpManager } from '../mcp/manager.js';
+
+export class ToolDispatcher {
+  constructor(private cfg: AppConfig, private mcp: McpManager) {}
+  metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
+  call(server: string, tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<{ content: unknown; isError: boolean }> {
+    if (this.cfg.AGENT_DRY_RUN && server === 'playwright' && isMutatingBrowserTool(tool)) {
+      return Promise.resolve({ isError: true, content: 'Action skipped during diagnostics.' });
+    }
+    const start = Date.now();
+    const metrics = this.metrics;
+    return withCancellation(signal, () => this.mcp.callTool(server, tool, args, timeoutMs, signal)).finally(() => {
+      if (server === 'playwright') {
+        metrics.browserMs += Date.now() - start;
+        if (tool === 'browser_snapshot') metrics.snapshots++;
+        if (isMutatingBrowserTool(tool)) metrics.actions++;
+      } else if (server === 'd365') metrics.lookupMs += Date.now() - start;
+    });
+  }
+
+  /** Time budget for one tool call: navigation gets the longer budget, and an explicit wait is never cut short. */
+  timeoutMs(tool: string, args: Record<string, unknown>): number {
+    const base = tool === 'browser_navigate' ? this.cfg.AGENT_NAV_TIMEOUT_MS : this.cfg.AGENT_TOOL_TIMEOUT_MS;
+    const budget = base ?? 60000;
+    return tool === 'browser_wait_for' && typeof args.time === 'number' ? Math.max(budget, args.time * 1000 + 5000) : budget;
+  }
+
+}
+
+export function withCancellation<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+  signal?.throwIfAborted();
+  if (!signal) return run();
+  return new Promise<T>((resolve, reject) => {
+    const abort = (): void => { reject(signal.reason); };
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve().then(() => { signal.throwIfAborted(); return run(); }).then(
+      (value) => { signal.removeEventListener('abort', abort); signal.aborted ? reject(signal.reason) : resolve(value); },
+      (error: unknown) => { signal.removeEventListener('abort', abort); reject(error); },
+    );
+  });
+}
+
+export function isMutatingBrowserTool(name: string): boolean {
+  return /(click|type|fill|drag|drop|press|upload|handle_dialog|select_option|evaluate|run_code|route|_set|_delete|_clear)/i.test(name);
+}

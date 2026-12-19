@@ -41,6 +41,8 @@ The generated config writes HTML, JUnit and JSON reports and retains traces, scr
 
 `run --replay-first` (or `AGENT_REPLAY_FIRST=true`, **Start from the recording** in Settings) starts each case from its passing recording instead of from the model. Off by default.
 
+- The saved fingerprint must match the current source, ID, revision, preconditions, company and step template, including expected results. Parameter row values can vary. A missing or stale fingerprint sends the case to the agent. Replacing a stale fingerprinted spec keeps its previous text in a timestamped backup.
+- Incomplete generated tests skip standalone execution. During replay-first the agent can take over from the last verified step.
 - The case's spec (`tests/TC-<id>-*.spec.ts`) is read back and run **in the agent's own browser**, one step per call to Playwright MCP's trusted run-code tool. No model is called: no budget sizing, no preflight, no turns.
 - A step is replayed only when its recording has actions and, if the step has an expected result, a recorded check (`expect(...)` from a `browser_verify_*` call). Actions that merely ran are never reported as a verified result.
 - The first step that throws, has nothing recorded, or has no recorded check is handed to the agent. The replayed steps are already reported as passed and verified; the agent is told which step to start at and why, and works on the page the replay left.

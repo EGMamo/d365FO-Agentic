@@ -10,12 +10,14 @@ import { defaultRepoRoot } from '../runtime/paths.js';
 import { FIELD_CATALOG, GROUP_INFO, PROVIDER_LABELS } from '../profiles/catalog.js';
 import { FAILURE_CATEGORY_HINTS } from '../testing/triage.js';
 import { serverFile, tokenFile, legacyToolTokenFile, toolTokenFile } from '../profiles/paths.js';
-import { ID as PROFILE_ID, isSecretKey, MASK, ProfileError, ProfileStore } from '../profiles/store.js';
+import { ID as PROFILE_ID, ID_KEY, isSecretKey, MASK, ProfileError, ProfileStore } from '../profiles/store.js';
 import { AiSettings, isAllowedApiUrl } from '../profiles/ai.js';
+import { publicationBlock } from '../core/verdict.js';
 import { discoverTestCases } from '../core/runner.js';
 import { parameterSuggestions } from '../core/suggestions.js';
+import { CaseSync } from './case-sync.js';
 import { resolveCaseDir, TestCaseFileError, TestCaseFiles } from '../testing/store.js';
-import { HistoryIndex, REPORT_FILES, RunHistory, type ReportFile } from './history.js';
+import { HistoryIndex, isRunId, REPORT_FILES, RunHistory, type ReportFile } from './history.js';
 import { compareResults, MAX_WAIT_SECONDS, nextStep, openApiSpec, rerunSelection, RunProgressTracker, savedRunSource, summarizeResults, TOOLS_PREFIX } from './tools.js';
 import { AzureDevOpsClient } from '../devops/client.js';
 import { environmentForChild } from '../config/load-env.js';
@@ -52,6 +54,7 @@ const STATIC_ASSETS: Record<string, string> = {
   'app.js': 'text/javascript; charset=utf-8',
   'ui.js': 'text/javascript; charset=utf-8',
   'settings.js': 'text/javascript; charset=utf-8',
+  'sync.js': 'text/javascript; charset=utf-8',
   'tests.js': 'text/javascript; charset=utf-8',
   'results.js': 'text/javascript; charset=utf-8',
   'chat.css': 'text/css; charset=utf-8',
@@ -98,6 +101,7 @@ export interface ToolActionApproval {
   source?: { type: 'local'; folder: string } | { type: 'devops'; plan?: string; suite?: string };
   cases: string[];
   caseRows?: string[];
+  casePoints?: string[];
   runId?: string;
   plan?: string;
   devops?: { organization: string; project: string };
@@ -333,7 +337,18 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of listeners) res.write(msg);
   };
-  const jobBusy = (): boolean => Boolean(run && !run.settled);
+  /** Permanent ids of every saved profile; case links are stored per profile. */
+  const profileIds = async () => {
+    const ids: string[] = [];
+    for (const summary of await store.list()) {
+      const id = (await store.read(summary.name, true).catch(() => [])).find((entry) => entry.key === ID_KEY)?.value;
+      if (id && PROFILE_ID.test(id)) ids.push(id);
+    }
+    return ids;
+  };
+  const sync = new CaseSync(store.home, caseFiles, profileIds);
+  let syncing = false;
+  const jobBusy = (): boolean => syncing || Boolean(run && !run.settled);
   const publicRun = (r: RunState) => ({ id: r.id, kind: r.kind, status: r.settled ? r.status : 'running', phase: r.phase, args: r.args, profile: r.profile ?? null, startedAt: r.startedAt, finishedAt: r.finishedAt, exitCode: r.exitCode });
   type StartResult = { error?: string; status?: number; busy?: boolean; run?: ReturnType<typeof publicRun>; cases?: string[] };
   const settleJob = (state: RunState): void => {
@@ -407,6 +422,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     if (unsupported.some((key) => body[key] !== undefined) || (fromTools && body.allIterations !== undefined)) {
       return bad('Choose cases and use the shared AI connection. Choose data rows in Tests and upload a saved run from Results.');
     }
+    if (body.casePoints !== undefined && (!Array.isArray(body.casePoints) || body.casePoints.some(v => typeof v !== 'string' || !/^\d+:[1-9]\d*$/.test(v)))) return bad('Invalid test point.');
     if (body.profileId !== undefined && typeof body.profileId !== 'string') return bad('Invalid environment ID.');
     if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') return bad('Choose a live or diagnostic run.');
     if (body.allIterations !== undefined && typeof body.allIterations !== 'boolean') return bad('Choose the first row or all data rows.');
@@ -435,6 +451,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     const caseIds = [...new Set(requested.map((id) => typeof id === 'string' ? id.trim() : ''))];
     if (caseIds.some((id) => !ID.test(id))) return bad('Invalid case id');
     if (caseIds.length) args.push('--case', caseIds.join(','));
+    for (const point of (body.casePoints as string[] | undefined) ?? []) args.push('--case-point', point);
     if (body.dryRun === true) args.push('--dry-run');
     if (body.allIterations === true) args.push('--all-iterations');
     args.push('--fail-on', 'failed,blocked');
@@ -465,7 +482,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       const known = new Set(available.map((c) => c.id));
       const cases = request.cases.length ? request.cases : [...known];
       if (!cases.length || cases.some((id) => !known.has(id))) return { error: 'The selected cases are missing from that source. Load the cases again before running.' };
+      const casePoints = args.flatMap((arg, i) => arg === '--case-point' ? [args[i + 1]] : []);
       const approved = await opts.approveToolAction({
+        ...(casePoints.length ? { casePoints } : {}),
         kind: rerun ? 'rerun' : 'run', profile: active, environment: { url: cfg.D365_BASE_URL, company: cfg.D365_COMPANY },
         source, cases, ...(rerun ? { runId: rerun.id } : {}), ...(rerun?.caseRows.length ? { caseRows: rerun.caseRows } : {}),
       });
@@ -497,6 +516,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       } else {
         state.profile = await currentProfile(expectedId);
       }
+      const rows = JSON.parse(await readFile(input, 'utf8')) as TestResult[];
+      const reason = publicationBlock(rows, meta.args?.includes('--dry-run') ? 'dry-run' : meta.mode, meta.status);
+      if (reason) return { error: reason };
       return start(state, input);
     });
   }
@@ -506,6 +528,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     return withSavedResults(id, fromTools ? undefined : body.profileId ?? null, async (state, input) => {
       let plan = typeof body.plan === 'string' ? body.plan.trim() : '';
       if (plan && !/^\d+$/.test(plan)) return { error: 'Invalid plan id' };
+      const saved = await history.meta(id);
+      if (saved?.source?.source === 'devops') {
+        if (plan && plan !== saved.source.plan) return { error: 'Use the original Azure plan for these results.' };
+        plan = saved.source.plan;
+      }
       if (fromTools) {
         if (!opts.approveToolAction) return { error: 'A native approval is required for chat uploads. Upload this run from Results instead.', status: 403 };
         const cfg = await configForProfile(state.profile);
@@ -672,10 +699,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   /** What an environment card shows: no secret values, only whether they are set. */
   async function profileCards() {
     const checks = await readChecks();
+    const env = childEnv();
     const out = [];
     for (const p of await store.list()) {
       try {
-        const map = new Map((await store.read(p.name, true)).map((e) => [e.key, e.value]));
+        const entries = await store.read(p.name, true);
+        const map = new Map(entries.map((e) => [e.key, e.value]));
         const id = await store.idOf(p.name);
         let host = '';
         try {
@@ -683,18 +712,23 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         } catch {
           host = map.get('D365_BASE_URL') ?? '';
         }
+        let effectiveCompany = env.D365_COMPANY?.trim() || map.get('D365_COMPANY')?.trim() || 'USMF';
+        try {
+          effectiveCompany = parseConfig({ ...Object.fromEntries(entries.map((e) => [e.key, e.value])), ...env }).D365_COMPANY || 'USMF';
+        } catch { /* fallback above handles partially-configured profiles */ }
         out.push({
           ...p,
           id,
           host,
           company: map.get('D365_COMPANY') || '',
+          effectiveCompany,
           type: map.get('D365_ENVIRONMENT_TYPE') || '',
           signIn: map.get('D365_STORAGE_STATE') ? 'session' : map.get('D365_USERNAME') && map.get('D365_PASSWORD') ? 'password' : 'none',
           devops: Boolean(map.get('AZDO_ORG_URL') && map.get('AZDO_PROJECT')),
           check: checks[id] ?? null,
         });
       } catch {
-        out.push({ ...p, id: '', host: '', company: '', type: '', signIn: 'none', devops: false, check: null });
+        out.push({ ...p, id: '', host: '', company: '', effectiveCompany: env.D365_COMPANY?.trim() || 'USMF', type: '', signIn: 'none', devops: false, check: null });
       }
     }
     return out;
@@ -741,7 +775,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       if (!cases.length) return { error: 'There are no failed, blocked or interrupted cases to rerun.' };
       const { resolved: source } = savedRunSource(meta);
       if (!source) return { error: 'The source of that run is not known. Load its cases in Tests and run them from there.' };
-      const request = parseRun({ ...source, cases, dryRun: body.dryRun, profileId: body.profileId }, fromTools);
+      const casePoints = source.source === 'devops' ? source.casePoints?.filter(p => cases.includes(p.split(':')[0])) : undefined;
+      const request = parseRun({ ...source, casePoints, cases, dryRun: body.dryRun, profileId: body.profileId }, fromTools);
       if ('error' in request) return request;
       const started = await launchRun(state, request, { id, caseRows });
       return { ...started, cases };
@@ -787,10 +822,22 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     return caseFiles.list(url.searchParams.get('local') || url.searchParams.get('dir') || 'examples/testcases');
   }
 
-  /** Reads a report written by the CLI: the latest run's, or a run from the history. */
+  /** Reads a report written by the CLI: the latest archived run via latest.json, or a specific run from the history. */
   async function reportFile(name: ReportFile, runId?: string | null): Promise<string | undefined> {
-    const path = runId ? await history.file(runId, name) : join(await reportDir(), name);
-    return path && existsSync(path) ? readFile(path, 'utf8') : undefined;
+    if (runId) {
+      const path = await history.file(runId, name);
+      return path && existsSync(path) ? readFile(path, 'utf8') : undefined;
+    }
+    const dir = await reportDir();
+    try {
+      const latest = JSON.parse(await readFile(join(dir, 'latest.json'), 'utf8')) as { id?: unknown };
+      if (typeof latest?.id === 'string' && isRunId(latest.id)) {
+        const archived = join(dir, 'history', latest.id, name);
+        if (existsSync(archived)) return readFile(archived, 'utf8');
+      }
+    } catch { /* fall back to compatibility export for legacy runs */ }
+    const path = join(dir, name);
+    return existsSync(path) ? readFile(path, 'utf8') : undefined;
   }
 
   const tsend = (res: ServerResponse, status: number, body: unknown): void => send(res, status, body, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -1067,6 +1114,21 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         }
         return send(res, 200, await (opts.modelLister ?? defaultModelLister)(cfg));
       }
+      if (method === 'POST' && url.pathname === '/api/devops/sync') {
+        const body = await readJson(req);
+        if (typeof body.profileId !== 'string' || !body.profileId) throw new ProfileError('Choose an environment first.');
+        if (jobBusy()) return send(res, 409, { error: 'Wait for the current operation to finish.' });
+        syncing = true;
+        try {
+          const client = new AzureDevOpsClient(await activeConfig(body.profileId));
+          return send(res, 200, await sync.handle(client, body));
+        } catch (e) {
+          if (e instanceof ProfileError || e instanceof TestCaseFileError) throw e;
+          const message = (e as Error).message;
+          if (/Azure DevOps (401|403)|refused/.test(message)) return send(res, 403, { error: 'Check your Azure sign-in and Work Items and Test Management permissions.' });
+          return send(res, 409, { error: message.startsWith('Azure DevOps ') ? 'Azure rejected the request. Check the case and suite before trying again.' : message.split('\n')[0].slice(0, 250) });
+        } finally { syncing = false; }
+      }
       if (method === 'GET' && url.pathname === '/api/cases') return send(res, 200, await casesFor(url));
       const dp = /^\/api\/devops\/plans(?:\/([^/]+)\/suites)?$/.exec(url.pathname);
       if (method === 'GET' && dp) {
@@ -1144,14 +1206,18 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
           const rows: TestResult[] = raw ? JSON.parse(raw) : [];
           const { resolved: source, devops } = savedRunSource(meta);
           return send(res, 200, {
-            rows, source,
+            uploadBlock: source?.source === 'devops' && rows.some(r => !r.testPointId)
+              ? 'This run has a case without an Azure test point. Review its suite configurations before running again.' : undefined,
+            rows, source, publishBlock: publicationBlock(rows, meta.args?.includes('--dry-run') ? 'dry-run' : meta.mode, meta.status),
             rerun: source ? rerunSelection(rows) : undefined,
             suggestions: devops && meta.mode !== 'dry-run' ? parameterSuggestions(rows) : [],
           });
         }
+        if (!hm[2] && method === 'DELETE' && jobBusy()) return send(res, 409, { error: 'Wait for the current job before deleting history.' });
         if (!hm[2] && method === 'DELETE') return send(res, 200, { deleted: await history.delete(hm[1]) });
       }
       if (url.pathname === '/api/testcases') {
+        if (method !== 'GET' && syncing) return send(res, 409, { error: 'Wait for the case sync to finish.' });
         const dir = url.searchParams.get('dir') ?? '';
         const file = url.searchParams.get('file') ?? '';
         if (method === 'GET') return send(res, 200, file ? await caseFiles.read(dir, file) : await caseFiles.list(dir));
@@ -1160,6 +1226,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
           return send(res, 200, await caseFiles.save(dir, body.testCase, file || undefined));
         }
         if (method === 'DELETE' && file) {
+          // Links go first: if this fails the case is still there and still linked, never a file without its link cleared.
+          await sync.forget(dir, file, await profileIds());
           await caseFiles.delete(dir, file);
           return send(res, 200, { deleted: file });
         }

@@ -144,6 +144,7 @@ async function approveToolAction(action) {
     ...(action.source?.type === 'local' ? [`Cases folder: ${action.source.folder}`] : []),
     ...(action.source?.type === 'devops' ? [`DevOps plan/suite: ${action.source.plan || 'default'} / ${action.source.suite || 'default'}`] : []),
     ...(action.cases?.length ? [`Cases: ${action.cases.join(', ')}`] : []),
+    ...(action.casePoints?.length ? [`Selected test points (case:point): ${action.casePoints.join(', ')}`] : []),
     ...(action.caseRows?.length ? [`Selected data rows (case:row): ${action.caseRows.join(', ')}`] : []),
     ...(action.runId ? [`Saved run: ${action.runId}`] : []),
     ...(action.plan ? [`Upload plan: ${action.plan}`] : []),
