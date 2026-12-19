@@ -40,7 +40,7 @@ export async function checkAnthropicEndpoint(
   try {
     const res = await fetchImpl(url, {
       headers: {
-        ...(openai ? {} : { 'anthropic-version': '2023-06-01' }),
+        ...(openai ? {} : { 'anthropic-version': '2026-10-21' }),
         ...(auth.apiKey && !openai ? { 'x-api-key': auth.apiKey } : {}),
         ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
       },

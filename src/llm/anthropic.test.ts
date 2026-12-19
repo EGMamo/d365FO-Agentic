@@ -10,7 +10,7 @@ import type { LlmMessage } from './types.js';
 
 type Captured = { system?: Array<Record<string, unknown>>; messages: Array<{ role: string; content: unknown }>; tools: unknown[] };
 
-function provider(opts: { promptCache?: boolean; model?: string; temperature?: number; effort?: 'low' | 'high' }, usage: Record<string, number> = { input_tokens: 10, output_tokens: 5 }) {
+function provider(opts: { promptCache?: boolean; model?: string; effort?: 'low' | 'high' }, usage: Record<string, number> = { input_tokens: 10, output_tokens: 5 }) {
   const seen: Captured[] = [];
   const client = {
     messages: {
@@ -20,7 +20,7 @@ function provider(opts: { promptCache?: boolean; model?: string; temperature?: n
       },
     },
   };
-  return { seen, llm: new AnthropicProvider({ apiKey: 'k', model: 'm', maxTokens: 10, temperature: 0, client: client as never, ...opts }) };
+  return { seen, llm: new AnthropicProvider({ apiKey: 'k', model: 'm', maxTokens: 10, client: client as never, ...opts }) };
 }
 
 const convo: LlmMessage[] = [
@@ -78,7 +78,7 @@ describe('anthropic request cancellation', () => {
       controller.abort();
       return { content: [], stop_reason: 'end_turn', usage: {} };
     } } };
-    const llm = new AnthropicProvider({ model: 'test', maxTokens: 1, temperature: 0, client: client as never });
+    const llm = new AnthropicProvider({ model: 'test', maxTokens: 1, client: client as never });
     await assert.rejects(llm.complete({ messages: [], signal: controller.signal }), { name: 'AbortError' });
   });
 
@@ -86,7 +86,7 @@ describe('anthropic request cancellation', () => {
     const controller = new AbortController(); controller.abort();
     let reached = false;
     const client = { messages: { async create() { reached = true; return { content: [], stop_reason: 'end_turn', usage: {} }; } } };
-    const llm = new AnthropicProvider({ model: 'test', maxTokens: 1, temperature: 0, client: client as never });
+    const llm = new AnthropicProvider({ model: 'test', maxTokens: 1, client: client as never });
     await assert.rejects(llm.complete({ messages: [], signal: controller.signal }), { name: 'AbortError' });
     assert.equal(reached, false);
   });
@@ -103,7 +103,7 @@ describe('custom Claude API URL', () => {
   });
 
   it('builds client options from exactly what is configured', () => {
-    assert.deepEqual(anthropicClientOptions({ apiKey: 'k' }), { apiKey: 'k', authToken: null, baseURL: 'https://api.anthropic.com' });
+    assert.deepEqual(anthropicClientOptions({ apiKey: 'k' }), { apiKey: null, authToken: null, baseURL: 'https://api.anthropic.com', defaultHeaders: { 'X-Api-Key': 'k', Authorization: null } });
     assert.deepEqual(anthropicClientOptions({ authToken: 't', baseURL: 'https://gw.example/v1' }), { apiKey: null, authToken: 't', baseURL: 'https://gw.example' });
   });
 
@@ -118,18 +118,42 @@ describe('custom Claude API URL', () => {
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/anthropic`;
     try {
-      const withKey = new AnthropicProvider({ apiKey: 'sk-test', baseURL: `${base}/v1`, model: 'm', maxTokens: 10, temperature: 0 });
+      const withKey = new AnthropicProvider({ apiKey: 'sk-test', baseURL: `${base}/v1`, model: 'm', maxTokens: 10 });
       assert.equal((await withKey.complete({ messages: [{ role: 'user', content: 'hi' }], tools: [] })).text, 'ok');
-      const withToken = new AnthropicProvider({ authToken: 'tok-test', baseURL: base, model: 'm', maxTokens: 10, temperature: 0 });
+      const withToken = new AnthropicProvider({ authToken: 'tok-test', baseURL: base, model: 'm', maxTokens: 10 });
       await withToken.complete({ messages: [{ role: 'user', content: 'hi' }], tools: [] });
+      const withBoth = new AnthropicProvider({ apiKey: 'sk-test', authToken: 'tok-test', baseURL: base, model: 'm', maxTokens: 10 });
+      await withBoth.complete({ messages: [{ role: 'user', content: 'hi' }], tools: [] });
     } finally {
       server.close();
     }
     assert.equal(seen[0]!.url, '/anthropic/v1/messages');
-    assert.equal(seen[0]!.headers['x-api-key'], 'sk-test');
+    assert.equal(seen[0]!.headers['anthropic-version'], '2026-10-21');
+    assert.equal(seen[0]!.headers['x-api-key'], 'sk-test', 'a key goes out in X-Api-Key, which a gateway may read');
+    assert.equal(seen[0]!.headers.authorization, undefined, 'and not also as a bearer token');
     assert.equal(seen[1]!.url, '/anthropic/v1/messages');
     assert.equal(seen[1]!.headers.authorization, 'Bearer tok-test');
     assert.equal(seen[1]!.headers['x-api-key'], undefined);
+    assert.equal(seen[2]!.headers.authorization, 'Bearer tok-test', 'a key and a token both go out, as before SDK 1.x');
+    assert.equal(seen[2]!.headers['x-api-key'], 'sk-test');
+  });
+
+  it('uses no sign-in found on this computer when the settings hold no key or token', async () => {
+    const saved = { key: process.env.ANTHROPIC_API_KEY, token: process.env.ANTHROPIC_AUTH_TOKEN };
+    process.env.ANTHROPIC_API_KEY = 'env-key';
+    process.env.ANTHROPIC_AUTH_TOKEN = 'env-token';
+    const seen: Array<Record<string, string | string[] | undefined>> = [];
+    const server = createServer((req, res) => { seen.push(req.headers); req.resume(); res.statusCode = 401; res.end('{}'); });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      const none = new AnthropicProvider({ baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, model: 'm', maxTokens: 10 });
+      await assert.rejects(none.complete({ messages: [{ role: 'user', content: 'hi' }] }), /authentication/i);
+      assert.equal(seen.length, 0, 'nothing is sent without a configured credential');
+    } finally {
+      server.close();
+      if (saved.key === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = saved.key;
+      if (saved.token === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN; else process.env.ANTHROPIC_AUTH_TOKEN = saved.token;
+    }
   });
 
   it('reads the settings from configuration and validates them', () => {
@@ -160,13 +184,12 @@ describe('custom Claude API URL', () => {
 });
 
 describe('anthropic request fields for current models', () => {
-  it('sends no temperature to a model that rejects it, and keeps it for an earlier model', async () => {
-    const current = provider({ model: 'claude-opus-5-5', temperature: 0.1 });
-    await current.llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
-    assert.ok(!('temperature' in current.seen[0]));
-    const earlier = provider({ model: 'claude-opus-4-5-20251101', temperature: undefined });
-    await earlier.llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
-    assert.equal((earlier.seen[0] as unknown as Record<string, unknown>).temperature, 0.1);
+  it('never sends a temperature, which API version 2026-10-21 refuses on every model', async () => {
+    for (const model of ['claude-opus-5-5', 'claude-opus-4-5-20251101', 'gateway-model']) {
+      const p = provider({ model });
+      await p.llm.complete({ messages: [{ role: 'user', content: 'hi' }], temperature: 0.1 });
+      assert.ok(!('temperature' in p.seen[0]), model);
+    }
   });
 
   it('sends effort only to models that support it, and a request effort wins over the configured one', async () => {
