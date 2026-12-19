@@ -125,6 +125,10 @@
     ],
     "learn": []
   },
+  "toolsListedAt": {
+    "playwright": 25000,
+    "learn": 50000
+  },
   "events": [
     {
       "type": "model",
@@ -145,7 +149,7 @@
           "outputTokens": 80
         }
       },
-      "at": 25000
+      "at": 75000
     },
     {
       "type": "tool",
@@ -163,7 +167,7 @@
         ],
         "isError": false
       },
-      "at": 50000
+      "at": 100000
     },
     {
       "type": "model",
@@ -185,7 +189,7 @@
           "outputTokens": 80
         }
       },
-      "at": 75000
+      "at": 125000
     },
     {
       "type": "tool",
@@ -204,42 +208,6 @@
         ],
         "isError": false
       },
-      "at": 100000
-    },
-    {
-      "type": "tool",
-      "server": "playwright",
-      "tool": "browser_press_key",
-      "args": {
-        "key": "Control+Shift+F5"
-      },
-      "result": {
-        "content": [
-          {
-            "type": "text",
-            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- textbox \"Vendor account\" [ref=e20]\n- grid \"Vendors\" [ref=e30]\n```"
-          }
-        ],
-        "isError": false
-      },
-      "at": 125000
-    },
-    {
-      "type": "tool",
-      "server": "playwright",
-      "tool": "browser_wait_for",
-      "args": {
-        "textGone": "Please wait"
-      },
-      "result": {
-        "content": [
-          {
-            "type": "text",
-            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- textbox \"Vendor account\" [ref=e20]\n- grid \"Vendors\" [ref=e30]\n```"
-          }
-        ],
-        "isError": false
-      },
       "at": 150000
     },
     {
@@ -247,7 +215,7 @@
       "server": "playwright",
       "tool": "browser_press_key",
       "args": {
-        "key": "Alt+Shift+Q"
+        "key": "Control+Shift+F5"
       },
       "result": {
         "content": [
@@ -277,6 +245,42 @@
         "isError": false
       },
       "at": 200000
+    },
+    {
+      "type": "tool",
+      "server": "playwright",
+      "tool": "browser_press_key",
+      "args": {
+        "key": "Alt+Shift+Q"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- textbox \"Vendor account\" [ref=e20]\n- grid \"Vendors\" [ref=e30]\n```"
+          }
+        ],
+        "isError": false
+      },
+      "at": 225000
+    },
+    {
+      "type": "tool",
+      "server": "playwright",
+      "tool": "browser_wait_for",
+      "args": {
+        "textGone": "Please wait"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- textbox \"Vendor account\" [ref=e20]\n- grid \"Vendors\" [ref=e30]\n```"
+          }
+        ],
+        "isError": false
+      },
+      "at": 250000
     }
   ],
   "observed": {

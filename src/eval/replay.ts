@@ -75,7 +75,7 @@ class RecordedRun {
   /** The recorded run's time: when the last answer served came back. */
   private time = 0;
 
-  constructor(private events: EvalEvent[], private tools: Fixture['tools'], private strict: boolean, private divergences: string[]) {}
+  constructor(private events: EvalEvent[], private tools: Fixture['tools'], private toolsListedAt: Record<string, number>, private strict: boolean, private divergences: string[]) {}
 
   private first(match: (e: EvalEvent) => boolean): number {
     return this.events.findIndex((e, n) => !this.used.has(n) && match(e));
@@ -117,7 +117,11 @@ class RecordedRun {
 
   mcp(): McpTools {
     return {
-      listTools: async (server) => structuredClone(this.tools[server] ?? []),
+      listTools: async (server) => {
+        // The case's time budget starts after tool discovery, as it did in the recorded run.
+        this.time = Math.max(this.time, this.toolsListedAt[server] ?? this.time);
+        return structuredClone(this.tools[server] ?? []);
+      },
       callTool: async (server, tool, args) => {
         const named = (e: EvalEvent): e is ToolEvent => e.type === 'tool' && e.server === server && e.tool === tool;
         let i = this.first((e) => named(e) && sameJson(e.args, args));
@@ -181,7 +185,7 @@ function replayConfig(f: Fixture, dir: string, llmConfig: Partial<AppConfig> = {
 
 export async function replayFixture(f: Fixture, opts: ReplayOptions = {}): Promise<ReplayResult> {
   const divergences: string[] = [];
-  const run = new RecordedRun(f.events, f.tools ?? {}, !opts.llm, divergences);
+  const run = new RecordedRun(f.events, f.tools ?? {}, f.toolsListedAt ?? {}, !opts.llm, divergences);
   const dir = await mkdtemp(join(tmpdir(), 'd365fo-eval-'));
   try {
     const cfg = replayConfig(f, dir, opts.llm ? opts.llmConfig : {});

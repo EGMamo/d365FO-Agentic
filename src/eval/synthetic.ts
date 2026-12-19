@@ -217,7 +217,7 @@ async function capture(s: Scenario): Promise<Fixture> {
     });
     const browser = s.browser ?? supplierPage();
     const mcp = recorder.mcp({
-      async listTools(server) { return server === 'playwright' ? TOOLS : []; },
+      async listTools(server) { tick(); return server === 'playwright' ? TOOLS : []; },
       async callTool(_server, tool, args) {
         tick();
         const r = browser(tool, args);

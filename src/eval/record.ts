@@ -17,6 +17,7 @@ type OData = Pick<ODataClient, 'query'>;
 export class EvalRecorder {
   private events: EvalEvent[] = [];
   private tools = new Map<string, McpToolDescriptor[]>();
+  private toolsListedAt = new Map<string, number>();
   private readonly startedAt: number;
 
   /** Create it just before the case starts: event times count from here. */
@@ -47,11 +48,14 @@ export class EvalRecorder {
 
   mcp(inner: McpTools): McpTools {
     const tools = this.tools;
+    const listedAt = this.toolsListedAt;
+    const elapsed = () => this.now() - this.startedAt;
     const push = (e: EvalEvent) => this.push(e);
     return {
       async listTools(server, signal) {
         const list = await inner.listTools(server, signal);
         tools.set(server, structuredClone(list));
+        listedAt.set(server, elapsed());
         return list;
       },
       async callTool(server, tool, args, timeoutMs, signal) {
@@ -101,6 +105,7 @@ export class EvalRecorder {
       config: behaviourConfig(cfg),
       mcpServers: [...mcpServers],
       tools: Object.fromEntries(this.tools),
+      toolsListedAt: Object.fromEntries(this.toolsListedAt),
       ...(menuItems ? { menuItems } : {}),
       events: this.events,
       observed: verdictOf(result),
