@@ -10,7 +10,7 @@ import { defaultRepoRoot } from '../runtime/paths.js';
 import { FIELD_CATALOG, GROUP_INFO, PROVIDER_LABELS } from '../profiles/catalog.js';
 import { FAILURE_CATEGORY_HINTS } from '../testing/triage.js';
 import { serverFile, tokenFile, legacyToolTokenFile, toolTokenFile } from '../profiles/paths.js';
-import { ID as PROFILE_ID, ID_KEY, isSecretKey, MASK, ProfileError, ProfileStore } from '../profiles/store.js';
+import { ID as PROFILE_ID, ID_KEY, isSecretKey, MASK, ProfileError, ProfileStore, type ProfileEntry } from '../profiles/store.js';
 import { AiSettings, isAllowedApiUrl } from '../profiles/ai.js';
 import { publicationBlock } from '../core/verdict.js';
 import { discoverTestCases } from '../core/runner.js';
@@ -21,6 +21,7 @@ import { HistoryIndex, isRunId, REPORT_FILES, RunHistory, type ReportFile } from
 import { compareResults, MAX_WAIT_SECONDS, nextStep, openApiSpec, rerunSelection, RunProgressTracker, savedRunSource, summarizeResults, TOOLS_PREFIX } from './tools.js';
 import { AzureDevOpsClient } from '../devops/client.js';
 import { environmentForChild } from '../config/load-env.js';
+import { SecretBox, UNLOCKED_ENV, type SecretCipher } from '../profiles/secrets.js';
 import { parseConfig, type AppConfig } from '../config/index.js';
 import { createLlmProvider } from '../llm/index.js';
 import { checkModel as checkModelEndpoint } from '../llm/check.js';
@@ -131,6 +132,12 @@ export interface UiServerOptions {
   approveToolAction?: (action: ToolActionApproval) => Promise<boolean>;
   /** Conversation persistence. Defaults to private per-user JSON storage in the agent home. */
   chatRepository?: ChatRepository;
+  /**
+   * The operating system's protection for saved secrets (the desktop app's safeStorage). With it, keys, tokens and
+   * passwords are saved encrypted, and the commands the app starts are handed the ones they need. Without it they
+   * are saved as before.
+   */
+  secretCipher?: SecretCipher;
 }
 
 export interface ModelListing {
@@ -246,7 +253,7 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 
 /** Secret values of a profile, used to scrub child-process output before it reaches the browser. */
 async function profileSecrets(store: ProfileStore, name: string, env: NodeJS.ProcessEnv = {}): Promise<string[]> {
-  return [...await store.read(name, true), ...await new AiSettings(store.home).read(true), ...Object.entries(env).map(([key, value]) => ({ key, value: value ?? '' }))].filter((e) => isSecretKey(e.key) && e.value.length >= 4).map((e) => e.value);
+  return [...await store.read(name, true), ...await new AiSettings(store.home, store.secrets).read(true), ...Object.entries(env).map(([key, value]) => ({ key, value: value ?? '' }))].filter((e) => isSecretKey(e.key) && e.value.length >= 4).map((e) => e.value);
 }
 
 /** Runs `doctor` against a profile and returns its output with that profile's secrets scrubbed. */
@@ -305,16 +312,25 @@ function aiEntriesForConfig(posted: unknown, saved: Array<{ key: string; value: 
 }
 
 export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
-  const store = new ProfileStore(opts.home);
-  const ai = new AiSettings(opts.home);
+  const secrets = new SecretBox(opts.secretCipher);
+  const store = new ProfileStore(opts.home, secrets);
+  const ai = new AiSettings(opts.home, secrets);
   await ai.migrate(store);
+  for (const problem of [...await ai.protectAll(), ...await store.protectAll()]) console.warn(`[settings] ${problem}`);
   const token = await loadOrCreateToken(opts.home);
   const toolToken = await loadOrCreateToolToken(opts.home);
   const host = opts.host ?? '127.0.0.1';
   let port = opts.port ?? DEFAULT_PORT;
   const cliPath = opts.cliPath ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'cli', 'index.js');
   const repoRoot = opts.root ?? defaultRepoRoot();
-  const childEnv = opts.childEnv ?? environmentForChild;
+  const baseChildEnv = opts.childEnv ?? environmentForChild;
+  // A command the app starts reads its profile from disk but cannot decrypt it; it is handed what the app unlocked.
+  const childEnv = (): NodeJS.ProcessEnv => {
+    const env = { ...baseChildEnv() };
+    delete env[UNLOCKED_ENV];
+    const unlocked = secrets.unlocked();
+    return Object.keys(unlocked).length ? { ...env, [UNLOCKED_ENV]: JSON.stringify(unlocked) } : env;
+  };
   const caseFiles = new TestCaseFiles(repoRoot);
   let run: RunState | undefined;
   let runSeq = 0;
@@ -654,7 +670,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
 
   /** A profile's own report folder: its REPORT_DIR, else reports/<profile id>. */
   async function reportDirOf(name: string): Promise<string> {
-    const explicit = (await store.read(name, true)).find((e) => e.key === 'REPORT_DIR')?.value;
+    const explicit = (await store.read(name)).find((e) => e.key === 'REPORT_DIR')?.value;
     return resolve(repoRoot, explicit || join('reports', await store.idOf(name)));
   }
   /** The report folder the CLI writes to for the profile in use. */
@@ -703,7 +719,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     const out = [];
     for (const p of await store.list()) {
       try {
-        const entries = await store.read(p.name, true);
+        // Masked: a card needs no secret value, and a secret this computer cannot unlock must not hide the card.
+        const entries = await store.read(p.name);
         const map = new Map(entries.map((e) => [e.key, e.value]));
         const id = await store.idOf(p.name);
         let host = '';
@@ -1042,7 +1059,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       if (method === 'GET' && url.pathname === '/api/state') {
         const profiles = await profileCards();
         const active = profiles.find((p) => p.active);
-        const connection = { ...Object.fromEntries((await ai.read(true)).map((e) => [e.key, e.value])), ...childEnv() };
+        // Masked: only whether a key or token is set matters, and Settings must open even when one cannot be unlocked.
+        const connection = { ...Object.fromEntries((await ai.read()).map((e) => [e.key, e.value])), ...childEnv() };
         return send(res, 200, {
           profiles, active: active?.name ?? null, activeId: active?.id ?? null,
           aiConfigured: Boolean(connection.ANTHROPIC_API_KEY || connection.ANTHROPIC_AUTH_TOKEN),
@@ -1105,7 +1123,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
         let cfg: AppConfig;
         try {
-          const entries = aiEntriesForConfig(body.entries, await ai.read(true));
+          const entries = aiEntriesForConfig(body.entries, await ai.read(true).catch(() => [] as ProfileEntry[]));
           cfg = parseConfig({ ...Object.fromEntries(entries.map((e) => [e.key, e.value])), ...childEnv() });
           if (cfg.ANTHROPIC_BASE_URL && !isAllowedApiUrl(cfg.ANTHROPIC_BASE_URL))
             return send(res, 400, { reachable: false, authorized: false, models: [], detail: 'The API URL must be HTTPS, or plain HTTP on this machine.' });

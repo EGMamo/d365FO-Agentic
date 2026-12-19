@@ -10,7 +10,14 @@ Chat and Tests share the connection under **Settings → AI connection**. You ca
 
 The Claude format sends requests to `POST <url>/v1/messages`. The OpenAI-compatible format uses `POST <url>/v1/chat/completions` with a bearer token. You can paste a base address or the full endpoint for the selected format.
 
-The desktop stores the connection in `ai.env` in the agent's private settings folder. Secret values are masked when read by the settings page and redacted from Chat errors. Chat uses the same provider interface as the runner; it supports text and native function tools, not file/image/audio input. Responses are buffered until the model finishes, while status and tool progress stream to the page over SSE.
+The desktop stores the connection in `ai.env` in the agent's private settings folder. Secret values are masked when read by the settings page and redacted from Chat errors.
+
+**Saved secrets are encrypted.** On Windows and macOS the desktop app encrypts every saved key, token and password (in `ai.env` and in each profile) with Electron `safeStorage`: DPAPI for the signed-in Windows user, or the macOS Keychain. A value on disk then reads `sealed:v1:…`; the other settings stay plain text. Secrets saved by an earlier version are encrypted the first time the app starts. The commands the app starts (checks, runs, uploads) are handed the secrets they need. Things to know:
+
+- Only the same Windows user on the same computer can unlock them. After moving the settings folder to another computer or user, enter the secrets again in Settings; the app says which ones it could not unlock.
+- The command line cannot read an encrypted value. To run the CLI against a profile the app saved, set the secret in the environment (for example `D365_PASSWORD`, `AZDO_PAT`, `ANTHROPIC_API_KEY`); `doctor` lists the ones it could not read. The CLI's `ui` command and `.env` keep plain text, as before.
+- Linux keeps plain text, because without a secret store `safeStorage` uses a fixed key that protects nothing.
+- Settings backups made by earlier upgrades (`backups/` in the settings folder) are left as they were. Chat uses the same provider interface as the runner; it supports text and native function tools, not file/image/audio input. Responses are buffered until the model finishes, while status and tool progress stream to the page over SSE.
 
 ### Model settings that depend on the model
 
