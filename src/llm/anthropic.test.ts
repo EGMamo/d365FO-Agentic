@@ -242,6 +242,7 @@ describe('anthropic: the model\'s reasoning between turns', () => {
     const { llm } = scripted([{ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: {} }]);
     const answer = await llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
     assert.equal(answer.providerContent, undefined);
+    assert.equal(answer.reasoningReset, undefined);
   });
 
   it('retries once without any thinking block when the API refuses one', async () => {
@@ -255,6 +256,7 @@ describe('anthropic: the model\'s reasoning between turns', () => {
       ],
     });
     assert.equal(answer.text, 'ok');
+    assert.equal(answer.reasoningReset, true, 'the caller is told to drop the refused reasoning');
     assert.equal(seen.length, 2);
     const rebuilt = seen[1].messages[1].content as Array<{ type: string }>;
     assert.deepEqual(rebuilt.map((b) => b.type), ['text', 'tool_use']);

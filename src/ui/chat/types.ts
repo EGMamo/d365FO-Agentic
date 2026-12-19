@@ -4,6 +4,8 @@ import type { LlmMessage, LlmTool } from '../../llm/types.js';
 export interface ChatMessage extends LlmMessage {
   id: string;
   at: string;
+  /** The provider refused the reasoning kept before this message; only reasoning from here on is sent back. */
+  reasoningReset?: boolean;
 }
 
 export interface ChatConversation {

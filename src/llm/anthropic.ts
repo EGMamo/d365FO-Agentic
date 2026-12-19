@@ -76,6 +76,7 @@ export class AnthropicProvider implements LlmProvider {
   async complete(req: LlmCompleteRequest): Promise<LlmCompleteResponse> {
     req.signal?.throwIfAborted();
     let response: Anthropic.Message;
+    let reasoningReset = false;
     try {
       response = await this.send(req, true);
     } catch (e) {
@@ -84,6 +85,7 @@ export class AnthropicProvider implements LlmProvider {
       if (!isThinkingRejection(e) || !req.messages.some((m) => m.providerContent?.length)) throw e;
       req.signal?.throwIfAborted();
       response = await this.send(req, false);
+      reasoningReset = true;
     }
     req.signal?.throwIfAborted();
 
@@ -117,6 +119,7 @@ export class AnthropicProvider implements LlmProvider {
       toolCalls,
       stopReason,
       ...(reasoning ? { providerContent: JSON.parse(JSON.stringify(response.content)) as unknown[] } : {}),
+      ...(reasoningReset ? { reasoningReset } : {}),
       usage: {
         inputTokens: response.usage?.input_tokens,
         outputTokens: response.usage?.output_tokens,

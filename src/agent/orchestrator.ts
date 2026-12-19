@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AppConfig } from '../config/index.js';
 import type { LlmProvider } from '../llm/index.js';
-import type { LlmCompleteResponse, LlmMessage, LlmTool, LlmToolCall } from '../llm/types.js';
+import { withoutProviderContent, type LlmCompleteResponse, type LlmMessage, type LlmTool, type LlmToolCall } from '../llm/types.js';
 import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
 import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, refFor, refLabels, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
@@ -606,6 +606,8 @@ export class AgentOrchestrator {
           signal,
         }));
         usage.modelMs += Date.now() - askedAt;
+        // The provider refused the kept reasoning; drop it from the history so later turns do not hit the same refusal.
+        if (response.reasoningReset) messages.splice(0, messages.length, ...withoutProviderContent(messages));
         usage.turns++;
         usage.inputTokens += response.usage?.inputTokens ?? 0;
         usage.outputTokens += response.usage?.outputTokens ?? 0;
