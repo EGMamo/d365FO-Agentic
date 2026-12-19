@@ -3,7 +3,9 @@ import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'no
 import { join } from 'node:path';
 import dotenv from 'dotenv';
 import { SECRET_NAME } from '../config/dotenv-check.js';
+import { ProfileError } from './errors.js';
 import { profilesDir, stateFile } from './paths.js';
+import { isSealed, SecretBox } from './secrets.js';
 
 /** Sent in place of a secret so it never leaves the machine's disk through the UI; sending it back keeps the stored value. */
 export const MASK = '••••••••';
@@ -17,14 +19,7 @@ const KEY = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/;
 const MAX_ENTRIES = 200;
 const MAX_VALUE = 4096;
 
-export class ProfileError extends Error {
-  constructor(
-    message: string,
-    readonly status = 400,
-  ) {
-    super(message);
-  }
-}
+export { ProfileError } from './errors.js';
 
 export interface ProfileEntry {
   key: string;
@@ -80,7 +75,11 @@ export function checkEntries(entries: unknown): ProfileEntry[] {
 }
 
 export class ProfileStore {
-  constructor(readonly home: string) {}
+  /** `secrets` encrypts saved secrets where the computer can protect them (the desktop app); see SecretBox. */
+  constructor(
+    readonly home: string,
+    readonly secrets: SecretBox = new SecretBox(),
+  ) {}
 
   private dir = (): string => profilesDir(this.home);
 
@@ -123,7 +122,7 @@ export class ProfileStore {
   async nameForId(ref: string): Promise<string | undefined> {
     if (!ID.test(ref)) return undefined;
     for (const name of await this.names()) {
-      if ((await this.read(name, true).catch(() => [])).some((e) => e.key === ID_KEY && e.value === ref)) return name;
+      if ((await this.stored(name).catch(() => [])).some((e) => e.key === ID_KEY && e.value === ref)) return name;
     }
     return undefined;
   }
@@ -132,15 +131,54 @@ export class ProfileStore {
     return (await this.find(validateName(name))) !== undefined;
   }
 
-  /** Values of a profile, with secrets masked unless `reveal` is set (used only by the agent itself, never the UI). */
+  /**
+   * Values of a profile, with secrets masked unless `reveal` is set (used only by the agent itself, never the UI).
+   * Revealed secrets are decrypted; one that cannot be read here throws a ProfileError that says what to do.
+   */
   async read(name: string, reveal = false): Promise<ProfileEntry[]> {
+    const entries = (await this.stored(name)).filter((e) => reveal || e.key !== ID_KEY);
+    if (!reveal) return entries.map((e) => (isSecretKey(e.key) && e.value ? { key: e.key, value: MASK } : e));
+    return Promise.all(entries.map(async (e) => (isSecretKey(e.key) ? { key: e.key, value: await this.secrets.open(e.key, e.value) } : e)));
+  }
+
+  /** A profile's entries as saved, secrets still encrypted. */
+  private async stored(name: string): Promise<ProfileEntry[]> {
     validateName(name);
     const stored = await this.find(name);
     if (!stored) throw new ProfileError(`No profile named "${name}".`, 404);
-    const text = await readFile(this.fileFor(stored), 'utf8');
-    return this.parseOrdered(text)
-      .filter((e) => reveal || e.key !== ID_KEY)
-      .map((e) => (!reveal && isSecretKey(e.key) && e.value ? { key: e.key, value: MASK } : e));
+    return this.parseOrdered(await readFile(this.fileFor(stored), 'utf8'));
+  }
+
+  /** Entries ready to save: each secret encrypted where the computer can protect it. */
+  private async sealed(entries: ProfileEntry[]): Promise<ProfileEntry[]> {
+    return Promise.all(entries.map(async (e) => (isSecretKey(e.key) ? { key: e.key, value: await this.secrets.seal(e.value) } : e)));
+  }
+
+  /**
+   * Encrypts the secrets every profile still holds as plain text, and unlocks the encrypted ones so the commands the
+   * app starts can be given them. Returns the problems, such as a secret saved for another Windows user.
+   */
+  async protectAll(): Promise<string[]> {
+    const problems: string[] = [];
+    for (const name of await this.names()) {
+      const entries = await this.stored(name);
+      for (const e of entries) {
+        if (isSecretKey(e.key)) await this.secrets.open(e.key, e.value).catch((err: Error) => problems.push(`${name}: ${err.message}`));
+      }
+      if (this.secrets.protects && entries.some((e) => isSecretKey(e.key) && e.value && !isSealed(e.value))) {
+        await this.save(name, await this.sealed(entries));
+      }
+    }
+    return problems;
+  }
+
+  private async save(stored: string, entries: ProfileEntry[]): Promise<void> {
+    await mkdir(this.dir(), { recursive: true, mode: 0o700 });
+    const target = this.fileFor(stored);
+    const tmp = `${target}.tmp`;
+    await writeFile(tmp, serialize(entries), { mode: 0o600 });
+    await rename(tmp, target);
+    await chmod(target, 0o600).catch(() => undefined);
   }
 
   private parseOrdered(text: string): ProfileEntry[] {
@@ -161,7 +199,7 @@ export class ProfileStore {
     if (mode === 'create' && existing) throw new ProfileError(`A profile named "${existing}" already exists.`, 409);
     if (mode === 'replace' && !existing) throw new ProfileError(`No profile named "${name}".`, 404);
     const stored = existing ?? name;
-    const old = existing ? new Map((await this.read(stored, true)).map((e) => [e.key, e.value])) : new Map<string, string>();
+    const old = existing ? new Map((await this.stored(stored)).map((e) => [e.key, e.value])) : new Map<string, string>();
     const id = old.get(ID_KEY) && ID.test(old.get(ID_KEY)!) ? old.get(ID_KEY)! : newId();
     const final = [
       ...checked.filter((e) => e.key !== ID_KEY),
@@ -169,12 +207,7 @@ export class ProfileStore {
     ]
       .map((e) => (e.value === MASK && isSecretKey(e.key) ? { key: e.key, value: old.get(e.key) ?? '' } : e))
       .filter((e) => !(isSecretKey(e.key) && e.value === MASK));
-    await mkdir(this.dir(), { recursive: true, mode: 0o700 });
-    const target = this.fileFor(stored);
-    const tmp = `${target}.tmp`;
-    await writeFile(tmp, serialize(final), { mode: 0o600 });
-    await rename(tmp, target);
-    await chmod(target, 0o600).catch(() => undefined);
+    await this.save(stored, await this.sealed(final));
   }
 
   async delete(name: string): Promise<void> {
@@ -189,16 +222,16 @@ export class ProfileStore {
     const stored = await this.find(validateName(from));
     if (!stored) throw new ProfileError(`No profile named "${from}".`, 404);
     if (await this.find(to)) throw new ProfileError(`A profile named "${to}" already exists.`, 409);
-    const entries = (await this.read(stored, true)).filter((e) => e.key !== ID_KEY);
+    const entries = (await this.stored(stored)).filter((e) => e.key !== ID_KEY);
     await mkdir(this.dir(), { recursive: true, mode: 0o700 });
-    await writeFile(this.fileFor(to), serialize([...entries, { key: ID_KEY, value: newId() }]), { mode: 0o600 });
+    await writeFile(this.fileFor(to), serialize(await this.sealed([...entries, { key: ID_KEY, value: newId() }])), { mode: 0o600 });
   }
 
   /** The profile's permanent id, added to older profiles on first use. */
   async idOf(name: string): Promise<string> {
     const stored = await this.find(validateName(name));
     if (!stored) throw new ProfileError(`No profile named "${name}".`, 404);
-    const entries = await this.read(stored, true);
+    const entries = await this.stored(stored);
     const id = entries.find((e) => e.key === ID_KEY)?.value;
     if (id && ID.test(id)) return id;
     const fresh = newId();

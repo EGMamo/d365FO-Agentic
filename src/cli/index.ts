@@ -20,7 +20,8 @@ import { checkPlaywrightBrowser } from '../mcp/playwright-browser.js';
 import { ANTHROPIC_DEFAULT_BASE_URL, checkAnthropicEndpoint, normalizeAnthropicBaseUrl } from '../llm/endpoint.js';
 import { normalizeOpenAiBaseUrl } from '../llm/openai.js';
 import { allowedHosts, assertSafeEnvironment, describeEnvironment } from '../d365fo/environment.js';
-import { environmentForChild, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
+import { environmentForChild, lockedKeys, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
+import { lockedMessage } from '../profiles/secrets.js';
 import { readSavedResults } from '../reporting/saved.js';
 import { agentHome } from '../profiles/paths.js';
 import { ProfileError } from '../profiles/store.js';
@@ -47,6 +48,7 @@ program
     const cfg = loadConfig();
     const issues = validateForRun(cfg);
     for (const p of dotenvFileProblems()) issues.push(p.message);
+    for (const key of lockedKeys) issues.push(lockedMessage(key));
     console.log(profileSelection.name ? `Settings profile: ${profileSelection.name}` : 'Settings profile: none (using .env)');
     if (overriddenKeys.length) {
       console.log(`  WARNING: ${overriddenKeys.join(', ')} ${overriddenKeys.length === 1 ? 'is' : 'are'} also set in this computer's environment, and that value is used instead of the one in ${profileSelection.name ? 'the profile' : '.env'}.`);
