@@ -394,3 +394,14 @@ describe('review fixes', () => {
     assert.deepEqual(keys, ['Control+Shift+F5'], 'a failed revert stops the sequence instead of closing the page');
   });
 });
+
+describe('a safety refusal from the model', () => {
+  it('ends the case blocked at once with the reason, instead of nudging for a tool', async () => {
+    const refusal: LlmCompleteResponse = { text: '', toolCalls: [], stopReason: 'refusal' };
+    const { result, prompts } = await run({ testCase: plain, cfg: { AGENT_PREFLIGHT: 'off' }, turns: [refusal, finish('passed')] });
+    assert.equal(prompts.length, 1);
+    assert.equal(result.outcome, 'blocked');
+    assert.equal(result.usage?.turns, 1, 'no nudge turn after a refusal');
+    assert.match(result.errorMessage ?? '', /declined to continue this case \(safety refusal\)\. No verdict was reached\./);
+  });
+});

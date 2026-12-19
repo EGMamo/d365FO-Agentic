@@ -18,7 +18,7 @@ export function createLlmProvider(cfg: AppConfig): LlmProvider {
   return new AnthropicProvider({
     apiKey: cfg.ANTHROPIC_API_KEY, authToken: cfg.ANTHROPIC_AUTH_TOKEN,
     baseURL: cfg.ANTHROPIC_BASE_URL, model: cfg.LLM_MODEL,
-    maxTokens: cfg.LLM_MAX_TOKENS, temperature: cfg.LLM_TEMPERATURE, promptCache: cfg.LLM_PROMPT_CACHE,
+    maxTokens: cfg.LLM_MAX_TOKENS, temperature: cfg.LLM_TEMPERATURE, effort: cfg.LLM_EFFORT, promptCache: cfg.LLM_PROMPT_CACHE,
   });
 }
 export type { LlmProvider } from './types.js';

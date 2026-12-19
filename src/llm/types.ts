@@ -45,13 +45,16 @@ export interface LlmCompleteRequest {
   tools?: LlmTool[];
   maxTokens?: number;
   temperature?: number;
+  /** Thinking depth for this call, where the model supports it. Overrides the configured effort. */
+  effort?: import('./models.js').Effort;
 }
 
 export interface LlmCompleteResponse {
   /** Assistant text content, may be empty when only tool calls are returned. */
   text: string;
   toolCalls: LlmToolCall[];
-  stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'other';
+  /** `refusal`: the provider's safety check declined the request; the text explains, if it says anything. */
+  stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'other';
   usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number };
 }
 

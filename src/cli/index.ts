@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { describeSuggestions, parameterSuggestions } from '../core/suggestions.js';
+import { retirementDate, retirementWarning } from '../llm/models.js';
 import { activeModel, loadConfig, validateForRun } from '../config/index.js';
 import { dotenvFileProblems } from '../config/dotenv-check.js';
 import { AzureDevOpsClient } from '../devops/client.js';
@@ -53,6 +54,11 @@ program
     console.log(`Network: ${network.proxy ? `proxy ${redactProxy(network.proxy)}` : 'direct (no HTTPS_PROXY)'}; ${network.systemCertificates} certificate(s) added from the system store`);
     for (const note of network.notes) console.log(`  NOTE: ${note}`);
     console.log(`LLM provider: ${cfg.LLM_PROVIDER} (${activeModel(cfg)})`);
+    const retiring = retirementWarning(activeModel(cfg));
+    if (retiring) {
+      console.log(`  WARNING: ${retiring}`);
+      if (retirementDate(activeModel(cfg))! <= new Date().toISOString().slice(0, 10)) issues.push(retiring);
+    }
     if (cfg.LLM_PROVIDER === 'anthropic') {
       const openai = cfg.LLM_API_FORMAT === 'openai';
       console.log(`API format: ${openai ? 'OpenAI-compatible chat completions' : 'Claude Messages API'}`);
