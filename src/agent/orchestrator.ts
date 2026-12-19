@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { AppConfig } from '../config/index.js';
 import type { LlmProvider } from '../llm/index.js';
 import { withoutProviderContent, type LlmCompleteResponse, type LlmMessage, type LlmTool, type LlmToolCall } from '../llm/types.js';
-import type { McpManager, McpToolDescriptor } from '../mcp/manager.js';
+import type { McpTools, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
 import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, refFor, refLabels, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
@@ -190,7 +190,7 @@ const LEARNABLE: Record<string, ControlAction> = {
 interface RunOptions {
   cfg: AppConfig;
   llm: LlmProvider;
-  mcp: McpManager;
+  mcp: McpTools;
   mcpServers: string[];
   /** Reads F&O data for `d365_odata_query`. Built from the configuration when not given; tests pass a fake. */
   odata?: Pick<ODataClient, 'query'>;
@@ -263,7 +263,7 @@ interface DispatchResult {
 export class AgentOrchestrator {
   private cfg: AppConfig;
   private llm: LlmProvider;
-  private mcp: McpManager;
+  private mcp: McpTools;
   private mcpServers: string[];
   private guardrails: Guardrails;
   private odata?: Pick<ODataClient, 'query'>;
