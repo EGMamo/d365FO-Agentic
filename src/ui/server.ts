@@ -10,7 +10,7 @@ import { defaultRepoRoot } from '../runtime/paths.js';
 import { FIELD_CATALOG, GROUP_INFO, PROVIDER_LABELS } from '../profiles/catalog.js';
 import { FAILURE_CATEGORY_HINTS } from '../testing/triage.js';
 import { serverFile, tokenFile, legacyToolTokenFile, toolTokenFile } from '../profiles/paths.js';
-import { ID as PROFILE_ID, ID_KEY, isSecretKey, MASK, ProfileError, ProfileStore } from '../profiles/store.js';
+import { ID as PROFILE_ID, ID_KEY, isSecretKey, MASK, ProfileError, ProfileStore, type ProfileEntry } from '../profiles/store.js';
 import { AiSettings, isAllowedApiUrl } from '../profiles/ai.js';
 import { publicationBlock } from '../core/verdict.js';
 import { discoverTestCases } from '../core/runner.js';
@@ -670,7 +670,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
 
   /** A profile's own report folder: its REPORT_DIR, else reports/<profile id>. */
   async function reportDirOf(name: string): Promise<string> {
-    const explicit = (await store.read(name, true)).find((e) => e.key === 'REPORT_DIR')?.value;
+    const explicit = (await store.read(name)).find((e) => e.key === 'REPORT_DIR')?.value;
     return resolve(repoRoot, explicit || join('reports', await store.idOf(name)));
   }
   /** The report folder the CLI writes to for the profile in use. */
@@ -719,7 +719,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     const out = [];
     for (const p of await store.list()) {
       try {
-        const entries = await store.read(p.name, true);
+        // Masked: a card needs no secret value, and a secret this computer cannot unlock must not hide the card.
+        const entries = await store.read(p.name);
         const map = new Map(entries.map((e) => [e.key, e.value]));
         const id = await store.idOf(p.name);
         let host = '';
@@ -1058,7 +1059,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       if (method === 'GET' && url.pathname === '/api/state') {
         const profiles = await profileCards();
         const active = profiles.find((p) => p.active);
-        const connection = { ...Object.fromEntries((await ai.read(true)).map((e) => [e.key, e.value])), ...childEnv() };
+        // Masked: only whether a key or token is set matters, and Settings must open even when one cannot be unlocked.
+        const connection = { ...Object.fromEntries((await ai.read()).map((e) => [e.key, e.value])), ...childEnv() };
         return send(res, 200, {
           profiles, active: active?.name ?? null, activeId: active?.id ?? null,
           aiConfigured: Boolean(connection.ANTHROPIC_API_KEY || connection.ANTHROPIC_AUTH_TOKEN),
@@ -1121,7 +1123,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
         let cfg: AppConfig;
         try {
-          const entries = aiEntriesForConfig(body.entries, await ai.read(true));
+          const entries = aiEntriesForConfig(body.entries, await ai.read(true).catch(() => [] as ProfileEntry[]));
           cfg = parseConfig({ ...Object.fromEntries(entries.map((e) => [e.key, e.value])), ...childEnv() });
           if (cfg.ANTHROPIC_BASE_URL && !isAllowedApiUrl(cfg.ANTHROPIC_BASE_URL))
             return send(res, 400, { reachable: false, authorized: false, models: [], detail: 'The API URL must be HTTPS, or plain HTTP on this machine.' });
