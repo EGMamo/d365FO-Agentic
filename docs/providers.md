@@ -18,6 +18,7 @@ The desktop stores the connection in `ai.env` in the agent's private settings fo
 - **Effort** (`LLM_EFFORT`: `low`, `medium`, `high`, `xhigh` or `max`) sets thinking depth for test runs and Chat on the Claude format, for models that support it. A level the model lacks (`xhigh` before Opus 4.7 and Sonnet 5, `max` on Opus 4.5) is sent as `high`. Unset, the model's own default applies (`medium` on Claude Opus 5.5). Placeholder checks, budget sizing and **Test connection** always ask for `low`. The OpenAI-compatible format sends no effort, because gateways translate it differently.
 - **Tool choice:** through the OpenAI-compatible format, tools are normally required on each turn. For Claude Opus 5.5, Sonnet 5.5 and Fable 5.1 or later, which reject a forced tool choice, the app sends `auto` instead.
 - **Max tokens** defaults to 16,000, which leaves room for the thinking current models always do.
+- **Reasoning between turns:** on the Claude format, the model's thinking blocks go back with each later turn, so it keeps its earlier reasoning during a case or a chat. They are left out once older history is trimmed or collapsed. If the endpoint refuses one, the app retries once without any. The OpenAI-compatible format carries none.
 - A **safety refusal** from the model ends a test case as blocked, with the reason, and Chat says the model declined.
 
 For the CLI, use `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN`, `LLM_API_FORMAT` (`anthropic` or `openai`) and `LLM_MODEL` in `.env`. Real process variables always take precedence.

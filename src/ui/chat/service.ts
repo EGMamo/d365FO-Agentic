@@ -56,7 +56,7 @@ export class ChatService {
         throw new ProfileError('The model declined to answer this message. Rephrase it and try again.', 502);
       }
       if (!answer.toolCalls.length && !answer.text.trim()) throw new ProfileError('The model returned an empty answer. Try again.', 502);
-      conversation = await repository.append(id, [{ role: 'assistant', content: answer.text, ...(answer.toolCalls.length ? { toolCalls: answer.toolCalls } : {}) }]);
+      conversation = await repository.append(id, [{ role: 'assistant', content: answer.text, ...(answer.toolCalls.length ? { toolCalls: answer.toolCalls } : {}), ...(answer.providerContent ? { providerContent: answer.providerContent } : {}) }]);
       publish({ type: 'message', conversation });
       if (!answer.toolCalls.length) {
         publish({ type: 'done', conversation });
@@ -129,14 +129,17 @@ function modelError(e: unknown): string {
 }
 
 /** Removes transport/persistence metadata without losing model semantics. */
-function toModelMessages(messages: ChatMessage[]): LlmMessage[] {
-  return messages.map(({ role, content, toolCallId, toolCalls, toolName }) => ({ role, content, toolCallId, toolCalls, toolName }));
+function toModelMessages(messages: ChatMessage[], keepReasoning: boolean): LlmMessage[] {
+  return messages.map(({ role, content, toolCallId, toolCalls, toolName, providerContent }) => ({
+    role, content, toolCallId, toolCalls, toolName, ...(keepReasoning && providerContent ? { providerContent } : {}),
+  }));
 }
 
 /**
  * Bounds the provider prompt without losing persisted history. Trimming always starts at a user turn so an
  * assistant tool_use is never separated from its tool_result; a single oversized turn is left intact and
- * reported honestly by the provider instead of silently corrupting the protocol.
+ * reported honestly by the provider instead of silently corrupting the protocol. Once the start is trimmed, the
+ * model's kept reasoning is left out, because it is only valid after the exact history that produced it.
  */
 function modelContext(messages: ChatMessage[], maxChars = DEFAULT_MAX_CONTEXT_CHARS): LlmMessage[] {
   let start = 0;
@@ -154,5 +157,6 @@ function modelContext(messages: ChatMessage[], maxChars = DEFAULT_MAX_CONTEXT_CH
       }
     }
   }
-  return toModelMessages(messages.slice(start));
+  // The model's kept reasoning is bound to the whole history before it, so a trimmed history goes without it.
+  return toModelMessages(messages.slice(start), start === 0);
 }
