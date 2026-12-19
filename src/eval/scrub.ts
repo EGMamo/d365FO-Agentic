@@ -68,11 +68,14 @@ class Replacer {
   private guids = new Map<string, string>();
   imagesRemoved = 0;
 
+  /** Adds the term as written and as it reads inside a JSON or JavaScript string (quotes and backslashes escaped). */
   add(original: string | undefined, replacement: string, label: string, minLength = 3): void {
     const o = original?.trim();
     if (!o || o.length < minLength || o.toLowerCase() === replacement.toLowerCase()) return;
-    if (this.terms.some((t) => t.original.toLowerCase() === o.toLowerCase())) return;
-    this.terms.push({ original: o, replacement, label, pattern: wordPattern(o) });
+    for (const form of secretForms(o)) {
+      if (this.terms.some((t) => t.original.toLowerCase() === form.toLowerCase())) continue;
+      this.terms.push({ original: form, replacement, label, pattern: wordPattern(form) });
+    }
   }
 
   private count(label: string, n = 1): void {
@@ -148,7 +151,7 @@ export function scrubCapture(capture: Capture, opts: ScrubOptions): { fixture: F
   };
   const ctx = capture.context ?? {};
 
-  for (const s of opts.secrets ?? []) for (const form of secretForms(s)) add(form, SECRET_PLACEHOLDER, 'secret value', 4);
+  for (const s of opts.secrets ?? []) add(s, SECRET_PLACEHOLDER, 'secret value', 4);
   const host = hostOf(ctx.d365BaseUrl);
   add(host, 'fno-env.sandbox.operations.dynamics.com', 'F&O host');
   add(host?.split('.')[0], 'fno-env', 'F&O environment name', 4);
