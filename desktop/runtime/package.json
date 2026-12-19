@@ -10,7 +10,7 @@
   "main": "shell/main.mjs",
   "desktopName": "d365fo-agent.desktop",
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.32.1",
+    "@anthropic-ai/sdk": "^1.23.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@playwright/test": "1.64.0-alpha-1789764292000",
     "commander": "^12.1.0",

@@ -7,25 +7,44 @@ import type {
   LlmToolCall,
 } from './types.js';
 import { ANTHROPIC_DEFAULT_BASE_URL, normalizeAnthropicBaseUrl } from './endpoint.js';
-import { effortFor, temperatureFor, type Effort } from './models.js';
+import { effortFor, type Effort } from './models.js';
 
 const EPHEMERAL = { cache_control: { type: 'ephemeral' } } as const;
 
 /** The slice of the SDK client this adapter uses; tests inject a fake. */
 export interface AnthropicClientLike {
-  messages: { create(params: never, options?: { signal?: AbortSignal }): Promise<Anthropic.Message> };
+  messages: { create(params: Anthropic.MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }): Promise<Anthropic.Message> };
+}
+
+type ClientOptions = NonNullable<ConstructorParameters<typeof Anthropic>[0]>;
+
+/**
+ * Options for the SDK client. The client gets exactly the credentials the configuration holds, in the same headers
+ * as before SDK 1.x: an API key in `X-Api-Key` (a gateway may read only that header) and a token in
+ * `Authorization: Bearer`. SDK 1.x would send a key as a bearer token and refuses a key and a token together, so a
+ * key goes out as a default header, and with a key alone the bearer header is left off.
+ */
+export function anthropicClientOptions(opts: { apiKey?: string; authToken?: string; baseURL?: string }): ClientOptions {
+  const baseURL = normalizeAnthropicBaseUrl(opts.baseURL) ?? ANTHROPIC_DEFAULT_BASE_URL;
+  const apiKey = opts.apiKey || null;
+  const authToken = opts.authToken || null;
+  if (!apiKey) return { apiKey: null, authToken, baseURL };
+  return {
+    apiKey: null,
+    authToken,
+    baseURL,
+    defaultHeaders: { 'X-Api-Key': apiKey, ...(authToken ? {} : { Authorization: null }) },
+  };
 }
 
 /**
- * Options for the SDK client. Everything is passed explicitly (null when unset), so the client uses
- * exactly what the configuration says and never the SDK's own reading of ANTHROPIC_* variables.
+ * The SDK client, kept to the credentials it is given. Without them SDK 1.x would look for a sign-in profile or
+ * workload identity on this computer, and could send the conversation to an account the settings never named.
  */
-export function anthropicClientOptions(opts: { apiKey?: string; authToken?: string; baseURL?: string }): { apiKey: string | null; authToken: string | null; baseURL: string } {
-  return {
-    apiKey: opts.apiKey || null,
-    authToken: opts.authToken || null,
-    baseURL: normalizeAnthropicBaseUrl(opts.baseURL) ?? ANTHROPIC_DEFAULT_BASE_URL,
-  };
+class ConfiguredAnthropic extends Anthropic {
+  protected override _shouldResolveDefaultCredentials(): boolean {
+    return false;
+  }
 }
 
 /**
@@ -43,7 +62,6 @@ export class AnthropicProvider implements LlmProvider {
   private client: AnthropicClientLike;
   private model: string;
   private defaultMaxTokens: number;
-  private defaultTemperature: number | undefined;
   private defaultEffort: Effort | undefined;
   private promptCache: boolean;
 
@@ -56,8 +74,6 @@ export class AnthropicProvider implements LlmProvider {
     baseURL?: string;
     model: string;
     maxTokens: number;
-    /** Sent only to models that accept one; see temperatureFor. */
-    temperature?: number;
     /** Sent only to models that support effort. */
     effort?: Effort;
     promptCache?: boolean;
@@ -65,10 +81,9 @@ export class AnthropicProvider implements LlmProvider {
   }) {
     // Node's own fetch, not the SDK's bundled HTTP agent: it honours the proxy and system certificates set up by
     // configureNetwork (src/net/network.ts).
-    this.client = opts.client ?? (new Anthropic({ ...anthropicClientOptions(opts), fetch: globalThis.fetch as never }) as unknown as AnthropicClientLike);
+    this.client = opts.client ?? (new ConfiguredAnthropic({ ...anthropicClientOptions(opts), fetch: globalThis.fetch }) as unknown as AnthropicClientLike);
     this.model = opts.model;
     this.defaultMaxTokens = opts.maxTokens;
-    this.defaultTemperature = opts.temperature;
     this.defaultEffort = opts.effort;
     this.promptCache = opts.promptCache ?? true;
   }
@@ -132,15 +147,12 @@ export class AnthropicProvider implements LlmProvider {
     const anthropicMessages = toAnthropicMessages(req.messages, keepReasoning);
     if (this.promptCache) markLastBlock(anthropicMessages);
 
-    const temperature = temperatureFor(this.model, req.temperature ?? this.defaultTemperature);
     const effort = effortFor(this.model, req.effort ?? this.defaultEffort);
-    // cache_control and output_config are accepted by the API but missing from this SDK version's request types.
-    const params = {
+    const params: Anthropic.MessageCreateParamsNonStreaming = {
       model: this.model,
       max_tokens: req.maxTokens ?? this.defaultMaxTokens,
-      ...(temperature !== undefined ? { temperature } : {}),
       ...(effort ? { output_config: { effort } } : {}),
-      system: req.system ? [{ type: 'text', text: req.system, ...(this.promptCache ? EPHEMERAL : {}) }] : undefined,
+      ...(req.system ? { system: [{ type: 'text' as const, text: req.system, ...(this.promptCache ? EPHEMERAL : {}) }] } : {}),
       messages: anthropicMessages,
       tools: (req.tools ?? []).map((t) => ({
         name: t.name,
@@ -148,7 +160,7 @@ export class AnthropicProvider implements LlmProvider {
         input_schema: t.inputSchema as Anthropic.Tool.InputSchema,
       })),
     };
-    return this.client.messages.create(params as never, { signal: req.signal });
+    return this.client.messages.create(params, { signal: req.signal });
   }
 }
 
@@ -212,7 +224,7 @@ function markLastBlock(messages: Anthropic.MessageParam[]): void {
   const last = messages.at(-1);
   if (!last) return;
   if (typeof last.content === 'string') {
-    if (last.content) last.content = [{ type: 'text', text: last.content, ...EPHEMERAL }] as never;
+    if (last.content) last.content = [{ type: 'text', text: last.content, ...EPHEMERAL }];
     return;
   }
   const block = [...last.content].reverse().find((b) => !(b.type === 'text' && !b.text));
