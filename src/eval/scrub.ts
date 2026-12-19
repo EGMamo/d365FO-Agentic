@@ -1,0 +1,196 @@
+import { TOKEN_PATTERNS } from '../d365fo/login.js';
+import type { StepStatus } from '../testing/types.js';
+import { recordingName } from './record.js';
+import { secretForms, SECRET_PLACEHOLDER, stringsIn, type Capture, type Fixture } from './fixture.js';
+
+/**
+ * Turns a raw capture into a fixture that can be shared: names of the environment, the account, the company,
+ * test data values and anything else listed are replaced the same way everywhere (so the recorded model calls still
+ * match the recorded page), images are dropped, and the result is checked for anything left over.
+ */
+export interface ScrubOptions {
+  expect: StepStatus;
+  note?: string;
+  /** Fixture id; by default the scrubbed case id with its data row and capture time, so runs of one case stay apart. */
+  id?: string;
+  /** More words to replace: customer names, vendor names, item numbers. `replacement` is generated when absent. */
+  terms?: Array<{ term: string; replacement?: string }>;
+  /** Words that look like test data but must stay (an F&O label the case uses as a value, for example). */
+  keep?: string[];
+  /** Secret values from the current settings, replaced if they turn up anywhere. */
+  secrets?: string[];
+}
+
+export interface ScrubReport {
+  /** What was replaced and how often, without the original values. */
+  replaced: Array<{ label: string; count: number }>;
+  /** Labels of terms still found after scrubbing. A fixture with leaks must not be written. */
+  leaks: string[];
+  imagesRemoved: number;
+}
+
+interface Term { original: string; replacement: string; label: string; pattern: RegExp }
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** The term as a whole word: not inside a longer word or number. */
+const wordPattern = (s: string) => new RegExp(`(?<![A-Za-z0-9])${escape(s)}(?![A-Za-z0-9])`, 'gi');
+
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const GUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const BLOB = /^[A-Za-z0-9+/=\s]{2000,}$/;
+const EXAMPLE_EMAIL = /@example\.(com|org)$/i;
+
+function hostOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+/** The organization name of an Azure DevOps URL (dev.azure.com/<org> or <org>.visualstudio.com). */
+function azdoOrg(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url);
+    if (/\.visualstudio\.com$/i.test(u.hostname)) return u.hostname.split('.')[0];
+    return u.pathname.split('/').filter(Boolean)[0];
+  } catch {
+    return undefined;
+  }
+}
+
+class Replacer {
+  terms: Term[] = [];
+  counts = new Map<string, number>();
+  private emails = new Map<string, string>();
+  private guids = new Map<string, string>();
+  imagesRemoved = 0;
+
+  /** Adds the term as written, as it reads inside a JSON or JavaScript string, and URL-encoded. */
+  add(original: string | undefined, replacement: string, label: string, minLength = 3): void {
+    const o = original?.trim();
+    if (!o || o.length < minLength || o.toLowerCase() === replacement.toLowerCase()) return;
+    // Also as it reads in a URL (an Azure DevOps project name in a work-item link), with the replacement encoded alike.
+    const forms: Array<[string, string]> = [...secretForms(o).map((f) => [f, replacement] as [string, string]), [encodeURIComponent(o), encodeURIComponent(replacement)]];
+    for (const [form, value] of forms) {
+      if (this.terms.some((t) => t.original.toLowerCase() === form.toLowerCase())) continue;
+      this.terms.push({ original: form, replacement: value, label, pattern: wordPattern(form) });
+    }
+  }
+
+  private count(label: string, n = 1): void {
+    this.counts.set(label, (this.counts.get(label) ?? 0) + n);
+  }
+
+  text(s: string): string {
+    if (BLOB.test(s)) {
+      this.count('binary data');
+      return '[binary data removed by eval-scrub]';
+    }
+    let out = s;
+    // Longest first, so a host is replaced before the shorter environment name inside it.
+    for (const t of this.terms) {
+      out = out.replace(t.pattern, () => {
+        this.count(t.label);
+        return t.replacement;
+      });
+    }
+    for (const p of TOKEN_PATTERNS) {
+      out = out.replace(new RegExp(p.source, p.flags), () => {
+        this.count('access token');
+        return '[token]';
+      });
+    }
+    out = out.replace(EMAIL, (m) => {
+      if (EXAMPLE_EMAIL.test(m)) return m;
+      const key = m.toLowerCase();
+      if (!this.emails.has(key)) this.emails.set(key, `user${this.emails.size + 1}@example.com`);
+      this.count('email address');
+      return this.emails.get(key)!;
+    });
+    out = out.replace(GUID, (m) => {
+      const key = m.toLowerCase();
+      if (!this.guids.has(key)) this.guids.set(key, `00000000-0000-4000-8000-${String(this.guids.size + 1).padStart(12, '0')}`);
+      this.count('GUID');
+      return this.guids.get(key)!;
+    });
+    return out;
+  }
+
+  value(v: unknown): unknown {
+    if (typeof v === 'string') return this.text(v);
+    if (Array.isArray(v)) return v.map((x) => this.value(x));
+    if (v && typeof v === 'object') {
+      const o = v as Record<string, unknown>;
+      // MCP image content (screenshots): the page as a picture, which cannot be scrubbed.
+      if (o.type === 'image' && typeof o.data === 'string') {
+        this.imagesRemoved++;
+        return { type: 'text', text: '[image removed by eval-scrub]' };
+      }
+      return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, this.value(x)]));
+    }
+    return v;
+  }
+}
+
+/** Test data values of the case: every parameter row, and values carried from earlier cases. */
+function dataValues(c: Capture): string[] {
+  const tc = c.testCase;
+  const values = new Set<string>();
+  for (const table of tc.parameterData ?? []) for (const row of table.rows) for (const v of Object.values(row)) values.add(v);
+  for (const p of tc.priorValues ?? []) values.add(p.value);
+  return [...values].map((v) => v.trim()).filter((v) => v.length >= 4 || (v.length >= 3 && !/^\d+$/.test(v)));
+}
+
+export function scrubCapture(capture: Capture, opts: ScrubOptions): { fixture: Fixture; report: ScrubReport } {
+  const r = new Replacer();
+  const keep = new Set((opts.keep ?? []).map((k) => k.trim().toLowerCase()));
+  const add = (original: string | undefined, replacement: string, label: string, minLength?: number) => {
+    if (original && keep.has(original.trim().toLowerCase())) return;
+    r.add(original, replacement, label, minLength);
+  };
+  const ctx = capture.context ?? {};
+
+  for (const s of opts.secrets ?? []) add(s, SECRET_PLACEHOLDER, 'secret value', 4);
+  const host = hostOf(ctx.d365BaseUrl);
+  add(host, 'fno-env.sandbox.operations.dynamics.com', 'F&O host');
+  add(host?.split('.')[0], 'fno-env', 'F&O environment name', 4);
+  add(ctx.username, 'tester@example.com', 'user name');
+  add(ctx.company, 'CO01', 'company code', 3);
+  add(azdoOrg(ctx.azdoOrgUrl), 'example-org', 'Azure DevOps organization', 3);
+  add(ctx.azdoProject, 'Example Project', 'Azure DevOps project', 3);
+  // `*.contoso.com` allows every host under contoso.com: replace the domain, so `*.` and the hosts under it still match.
+  (ctx.allowedHosts ?? []).forEach((h, i) => add(h.replace(/^\*\./, ''), `allowed-${i + 1}.example.com`, 'allowed host'));
+  (opts.terms ?? []).forEach((t, i) => add(t.term, t.replacement?.trim() || `Term${i + 1}`, 'listed term', 2));
+  dataValues(capture).forEach((v, i) => add(v, /^\d+$/.test(v) ? String(9 * 10 ** (v.length - 1) + i + 1).slice(0, v.length) : `Value${i + 1}`, 'test data value'));
+  r.terms.sort((a, b) => b.original.length - a.original.length);
+
+  const { context: _context, kind: _kind, ...recording } = capture;
+  const scrubbed = r.value(recording) as Omit<Capture, 'kind' | 'context'>;
+  const fixture: Fixture = {
+    kind: 'fixture',
+    ...scrubbed,
+    id: opts.id?.trim() || recordingName(scrubbed.testCase.id, scrubbed.capturedAt, scrubbed.testCase.parameters?.row),
+    title: scrubbed.testCase.title,
+    expected: { outcome: opts.expect, ...(opts.note ? { note: r.text(opts.note) } : {}) },
+  };
+
+  // Each string as it is, not as JSON: a value with quotes or backslashes is escaped differently in the file.
+  const texts = stringsIn(fixture);
+  const leaks = [...new Set(r.terms.filter((t) => {
+    const p = new RegExp(t.pattern.source, 'i');
+    return texts.some((x) => p.test(x));
+  }).map((t) => t.label))];
+  const replaced = [...r.counts].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count);
+  return { fixture, report: { replaced, leaks, imagesRemoved: r.imagesRemoved } };
+}
+
+/** Reads a terms file: one term per line, optionally `term => replacement`; `#` starts a comment line. */
+export function parseTerms(text: string): Array<{ term: string; replacement?: string }> {
+  return text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).map((l) => {
+    const [term, replacement] = l.split('=>').map((x) => x.trim());
+    return replacement ? { term, replacement } : { term };
+  });
+}

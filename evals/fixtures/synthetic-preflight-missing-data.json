@@ -1,0 +1,120 @@
+{
+  "kind": "fixture",
+  "version": 1,
+  "capturedAt": "2026-12-19T00:00:00.000Z",
+  "testCase": {
+    "id": "SYN-AP-002",
+    "source": "local",
+    "title": "Create a supplier in the UK group",
+    "steps": [
+      {
+        "index": 1,
+        "action": "Open All suppliers and click New"
+      },
+      {
+        "index": 2,
+        "action": "Select Group (TBC - confirm UK supplier group)"
+      },
+      {
+        "index": 3,
+        "action": "Save",
+        "expected": "The supplier is saved"
+      }
+    ]
+  },
+  "config": {
+    "LLM_PROVIDER": "anthropic",
+    "LLM_MODEL": "claude-opus-5-5",
+    "LLM_MAX_TOKENS": 16000,
+    "LLM_API_FORMAT": "anthropic",
+    "D365_COMPANY": "CO01",
+    "AGENT_ODATA": true,
+    "AGENT_D365_MCP": true,
+    "PW_TRACE": "off",
+    "PW_ACTION_TIMEOUT_MS": 15000,
+    "AGENT_DRY_RUN": false,
+    "AGENT_RECORD_TESTS": false,
+    "AGENT_VERBOSE": false,
+    "AGENT_MAX_STEPS": 40,
+    "AGENT_TOOL_TIMEOUT_MS": 60000,
+    "AGENT_NAV_TIMEOUT_MS": 90000,
+    "AGENT_MAX_REPEATED_CALLS": 3,
+    "AGENT_MAX_CONSECUTIVE_ERRORS": 5,
+    "AGENT_MAX_UNREACHABLE_TARGETS": 3,
+    "AGENT_STOP_ON_AUTH_FAILURE": true,
+    "AGENT_ALLOW_DESTRUCTIVE": false,
+    "AGENT_FNO_AUTO_WAIT": false,
+    "AGENT_SLIM_SNAPSHOTS": true,
+    "AGENT_CONTEXT_KEEP_RECENT": 3,
+    "AGENT_AUTO_BUDGET": false,
+    "AGENT_PREFLIGHT": "block",
+    "AGENT_IGNORE_USER_ROLE": true,
+    "AGENT_FILL_FROM_ERP": true,
+    "AGENT_JUDGE_UNSET": true,
+    "AGENT_DISCARD_UNSAVED": true,
+    "AGENT_ALLOW_PRODUCTION": false,
+    "AGENT_ALLOWED_HOSTS": [],
+    "AGENT_ALLOWED_TOOLS_EXTRA": [],
+    "D365_BASE_URL": "https://fno-env.sandbox.operations.dynamics.com",
+    "D365_USERNAME": "tester@example.com"
+  },
+  "mcpServers": [
+    "playwright",
+    "learn"
+  ],
+  "tools": {},
+  "toolsListedAt": {},
+  "events": [
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_67",
+            "name": "classify_placeholders",
+            "arguments": {
+              "placeholders": [
+                {
+                  "id": 0,
+                  "kind": "missing"
+                }
+              ]
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 0
+    }
+  ],
+  "observed": {
+    "outcome": "blocked",
+    "steps": [
+      [
+        1,
+        "skipped"
+      ],
+      [
+        2,
+        "blocked"
+      ],
+      [
+        3,
+        "skipped"
+      ]
+    ],
+    "errorMessage": "Missing test data: the case was not run because 1 placeholder stands for existing data or setup that the test case does not name: step 2 \"TBC - confirm UK supplier group\". Fill it in, or run with --preflight partial to run the other steps."
+  },
+  "id": "synthetic-preflight-missing-data",
+  "title": "Create a supplier in the UK group",
+  "expected": {
+    "outcome": "blocked",
+    "note": "An unresolved TBC placeholder blocks the case before the browser opens."
+  },
+  "synthetic": true
+}

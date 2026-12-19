@@ -113,7 +113,7 @@ export function credentialFor(cfg: AppConfig, field: unknown): string | undefine
   return undefined;
 }
 
-const SECRET_KEYS = [
+export const SECRET_KEYS = [
   'D365_PASSWORD',
   'D365_USERNAME',
   'ANTHROPIC_API_KEY',
@@ -128,7 +128,7 @@ const SECRET_KEYS = [
 ] as const;
 
 // Token shapes that can show up in page text or errors even when they are not configured values.
-const TOKEN_PATTERNS = [
+export const TOKEN_PATTERNS = [
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWT
   /\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/gi,
   /\bgh[pousr]_[A-Za-z0-9]{30,}/g,

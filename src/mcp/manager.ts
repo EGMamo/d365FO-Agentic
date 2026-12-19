@@ -36,6 +36,9 @@ export interface McpToolDescriptor {
  * away from the server (and its browser) so an interrupted run can still be wound down. `MCP_SHIELD=false`
  * starts servers directly.
  */
+/** The part of the manager a test run uses: what an eval recording wraps and a replay stands in for. */
+export type McpTools = Pick<McpManager, 'listTools' | 'callTool'>;
+
 export function stdioLaunch(command: string, args: string[], platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): { command: string; args: string[] } {
   if (platform === 'win32' || env.MCP_SHIELD === 'false') return { command, args };
   return { command: process.execPath, args: [fileURLToPath(new URL('./shield.js', import.meta.url)), command, ...args] };
