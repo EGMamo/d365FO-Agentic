@@ -10,7 +10,7 @@ import type { ChatEvent, ChatTool } from './types.js';
 
 const answer = (text: string, toolCalls: LlmCompleteResponse['toolCalls'] = []): LlmCompleteResponse => ({ text, toolCalls, stopReason: toolCalls.length ? 'tool_use' : 'end_turn' });
 
-async function setup(responses: LlmCompleteResponse[], tools: ChatTool[] = []) {
+async function setup(responses: LlmCompleteResponse[], tools: ChatTool[] = [], options: { maxContextChars?: number } = {}) {
   const repository = new JsonChatRepository(await mkdtemp(join(tmpdir(), 'chat-service-')));
   const { id } = await repository.create();
   const requests: LlmCompleteRequest[] = [];
@@ -24,7 +24,7 @@ async function setup(responses: LlmCompleteResponse[], tools: ChatTool[] = []) {
     },
   };
   const events: ChatEvent[] = [];
-  const service = new ChatService({ repository, provider: () => provider, tools: () => tools, maxTurns: 4 });
+  const service = new ChatService({ repository, provider: () => provider, tools: () => tools, maxTurns: 4, ...options });
   return { repository, id, requests, events, service, publish: (event: ChatEvent) => events.push(event) };
 }
 
@@ -101,6 +101,46 @@ describe('ChatService', () => {
     const s = await setup([{ text: '', toolCalls: [], stopReason: 'refusal' }]);
     await assert.rejects(() => s.service.send(s.id, 'Hello', undefined, s.publish), /declined to answer/);
     assert.deepEqual((await s.repository.get(s.id)).messages.map((m) => m.role), ['user']);
+  });
+
+  it('keeps the model\'s reasoning with its turn, and sends it back only while the history is whole', async () => {
+    const reasoning = [{ type: 'thinking', thinking: '', signature: 's' }, { type: 'text', text: 'First answer.' }];
+    const s = await setup([{ ...answer('First answer.'), providerContent: reasoning }, answer('Second answer.')]);
+    await s.service.send(s.id, 'One', undefined, s.publish);
+    assert.deepEqual((await s.repository.get(s.id)).messages[1].providerContent, reasoning);
+    await s.service.send(s.id, 'Two', undefined, s.publish);
+    assert.deepEqual(s.requests[1].messages[1].providerContent, reasoning);
+
+    const repository = s.repository;
+    const trimmed = new ChatService({ repository, provider: () => ({ name: 'fake', async complete(req) { s.requests.push(structuredClone(req)); return answer('Third.'); } }), tools: () => [], maxContextChars: 30 });
+    await trimmed.send(s.id, 'Three', undefined, s.publish);
+    assert.ok(s.requests.at(-1)!.messages.every((m) => m.providerContent === undefined), 'a trimmed history goes without reasoning');
+  });
+
+  it('sends back only the reasoning after the provider last refused it', async () => {
+    const first = [{ type: 'thinking', thinking: '', signature: 'old' }];
+    const second = [{ type: 'thinking', thinking: '', signature: 'new' }];
+    const s = await setup([
+      { ...answer('One.'), providerContent: first },
+      { ...answer('Two.'), providerContent: second, reasoningReset: true },
+      answer('Three.'),
+    ]);
+    await s.service.send(s.id, 'One', undefined, s.publish);
+    await s.service.send(s.id, 'Two', undefined, s.publish);
+    assert.equal((await s.repository.get(s.id)).messages[3].reasoningReset, true);
+    await s.service.send(s.id, 'Three', undefined, s.publish);
+    const sent = s.requests[2].messages;
+    assert.equal(sent[1].providerContent, undefined, 'the refused reasoning is not sent again');
+    assert.deepEqual(sent[3].providerContent, second);
+  });
+
+  it('counts the kept reasoning against the context budget', async () => {
+    const big = [{ type: 'thinking', thinking: '', signature: 'x'.repeat(500) }];
+    const s = await setup([{ ...answer('A.'), providerContent: big }, answer('B.')], [], { maxContextChars: 200 });
+    await s.service.send(s.id, 'One', undefined, s.publish);
+    await s.service.send(s.id, 'Two', undefined, s.publish);
+    assert.deepEqual(s.requests[1].messages.map((m) => m.content), ['One', 'A.', 'Two'], 'the text still fits, so nothing is trimmed');
+    assert.ok(s.requests[1].messages.every((m) => m.providerContent === undefined), 'the reasoning that does not fit is left out');
   });
 
   it('settles every tool call when the user stops in the middle of a batch', async () => {

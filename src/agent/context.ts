@@ -1,4 +1,4 @@
-import type { LlmMessage } from '../llm/types.js';
+import { withoutProviderContent, type LlmMessage } from '../llm/types.js';
 import { OPEN_MENU_ITEM_TOOL_NAME } from '../d365fo/navigation.js';
 
 /**
@@ -13,7 +13,8 @@ import { OPEN_MENU_ITEM_TOOL_NAME } from '../d365fo/navigation.js';
  * stale page snapshots (any snapshot but the latest) or more than `keepRecent * 2` bulky
  * results have piled up. Then, in one go, every stale snapshot, every earlier copy of a
  * repeated payload, and every bulky result but the latest `keepRecent` is collapsed. The
- * latest snapshot is never collapsed.
+ * latest snapshot is never collapsed. A collapse also drops the model's kept reasoning (providerContent) from every
+ * earlier turn, because it is bound to the history as it was.
  */
 const MIN_COMPACT_CHARS = 800;
 const PREVIEW_CHARS = 160;
@@ -64,5 +65,10 @@ export function compactHistory(messages: LlmMessage[], keepRecent: number): numb
   const collapse = new Set<number>([...stale, ...repeatedPayloads(messages), ...bulky.slice(0, Math.max(0, bulky.length - keepRecent))]);
   if (latest !== undefined) collapse.delete(latest);
   for (const i of collapse) messages[i] = { ...messages[i], content: stub(messages[i]) };
+  // The model's signed reasoning is bound to the exact history before it. Once that history changes, later turns are
+  // rebuilt from their text and tool calls instead, which the API accepts; reasoning from later turns is kept again.
+  messages.forEach((m, i) => {
+    if (m.providerContent !== undefined) messages[i] = withoutProviderContent([m])[0];
+  });
   return collapse.size;
 }

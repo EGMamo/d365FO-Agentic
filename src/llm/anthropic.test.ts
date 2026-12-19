@@ -197,3 +197,75 @@ describe('anthropic request fields for current models', () => {
     assert.throws(() => parseConfig({ LLM_EFFORT: 'extreme' }));
   });
 });
+
+describe('anthropic: the model\'s reasoning between turns', () => {
+  const thinkingReply = {
+    content: [
+      { type: 'thinking', thinking: '', signature: 'sig-1' },
+      { type: 'text', text: 'Opening the form.' },
+      { type: 'tool_use', id: 't1', name: 'open', input: { form: 'VendTable' } },
+    ],
+    stop_reason: 'tool_use',
+    usage: { input_tokens: 5, output_tokens: 5 },
+  };
+
+  function scripted(replies: Array<unknown | Error>) {
+    const seen: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];
+    const client = {
+      messages: {
+        async create(params: { messages: Array<{ role: string; content: unknown }> }) {
+          seen.push(JSON.parse(JSON.stringify(params)));
+          const next = replies.shift();
+          if (next instanceof Error) throw next;
+          return next;
+        },
+      },
+    };
+    return { seen, llm: new AnthropicProvider({ apiKey: 'k', model: 'claude-opus-5-5', maxTokens: 10, client: client as never }) };
+  }
+
+  it('returns the response blocks when they carry reasoning, and sends them back unchanged', async () => {
+    const { seen, llm } = scripted([thinkingReply, { content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: {} }]);
+    const first = await llm.complete({ messages: [{ role: 'user', content: 'Run it' }] });
+    assert.deepEqual(first.providerContent, thinkingReply.content);
+    const history: LlmMessage[] = [
+      { role: 'user', content: 'Run it' },
+      { role: 'assistant', content: first.text, toolCalls: first.toolCalls, providerContent: first.providerContent },
+      { role: 'tool', toolCallId: 't1', toolName: 'open', content: 'form open' },
+    ];
+    await llm.complete({ messages: history });
+    assert.deepEqual(seen[1].messages[1], { role: 'assistant', content: thinkingReply.content });
+    assert.equal(JSON.stringify(history[1].providerContent).includes('cache_control'), false, 'cache markers never reach the stored turn');
+  });
+
+  it('keeps no provider content for a reply without reasoning', async () => {
+    const { llm } = scripted([{ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: {} }]);
+    const answer = await llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    assert.equal(answer.providerContent, undefined);
+    assert.equal(answer.reasoningReset, undefined);
+  });
+
+  it('retries once without any thinking block when the API refuses one', async () => {
+    const refused = Object.assign(new Error('messages.1.content.0: Invalid `signature` in `thinking` block.'), { status: 400 });
+    const { seen, llm } = scripted([refused, { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: {} }]);
+    const answer = await llm.complete({
+      messages: [
+        { role: 'user', content: 'Run it' },
+        { role: 'assistant', content: 'Opening the form.', toolCalls: [{ id: 't1', name: 'open', arguments: { form: 'VendTable' } }], providerContent: thinkingReply.content },
+        { role: 'tool', toolCallId: 't1', toolName: 'open', content: 'form open' },
+      ],
+    });
+    assert.equal(answer.text, 'ok');
+    assert.equal(answer.reasoningReset, true, 'the caller is told to drop the refused reasoning');
+    assert.equal(seen.length, 2);
+    const rebuilt = seen[1].messages[1].content as Array<{ type: string }>;
+    assert.deepEqual(rebuilt.map((b) => b.type), ['text', 'tool_use']);
+  });
+
+  it('does not retry other 400s', async () => {
+    const other = Object.assign(new Error('max_tokens: too large'), { status: 400 });
+    const { seen, llm } = scripted([other]);
+    await assert.rejects(() => llm.complete({ messages: [{ role: 'user', content: 'x' }, { role: 'assistant', content: 'y', providerContent: thinkingReply.content }, { role: 'user', content: 'z' }] }), /too large/);
+    assert.equal(seen.length, 1);
+  });
+});
