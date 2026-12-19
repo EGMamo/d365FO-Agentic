@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { parseClaudeModel, rejectsForcedToolChoice, rejectsSampling, retirementWarning, supportsEffort, temperatureFor } from './models.js';
+import { effortFor, parseClaudeModel, rejectsForcedToolChoice, rejectsSampling, retirementWarning, supportsEffort, temperatureFor } from './models.js';
 
 describe('Claude model capabilities', () => {
   it('reads direct, dated, cloud and gateway spellings, and ignores date suffixes', () => {
@@ -39,6 +39,20 @@ describe('Claude model capabilities', () => {
     assert.equal(rejectsForcedToolChoice('claude-sonnet-5-5'), true);
     assert.equal(rejectsForcedToolChoice('claude-opus-5'), false);
     assert.equal(rejectsForcedToolChoice('gpt-oss-120b'), false);
+  });
+
+  it('lowers an effort level the model does not take to high', () => {
+    assert.equal(effortFor('claude-opus-4-5-20251101', 'max'), 'high');
+    assert.equal(effortFor('claude-opus-4-5', 'xhigh'), 'high');
+    assert.equal(effortFor('claude-opus-4-6', 'xhigh'), 'high');
+    assert.equal(effortFor('claude-opus-4-6', 'max'), 'max');
+    assert.equal(effortFor('claude-sonnet-4-6', 'xhigh'), 'high');
+    assert.equal(effortFor('claude-opus-4-7', 'xhigh'), 'xhigh');
+    assert.equal(effortFor('claude-opus-5-5', 'max'), 'max');
+    assert.equal(effortFor('claude-haiku-5-5', 'xhigh'), 'xhigh');
+    assert.equal(effortFor('claude-opus-5-5', 'low'), 'low');
+    assert.equal(effortFor('claude-sonnet-4-5', 'high'), undefined);
+    assert.equal(effortFor('claude-opus-5-5', undefined), undefined);
   });
 
   it('warns before and after Opus 4.5 retires, and not for current models', () => {

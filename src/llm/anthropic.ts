@@ -6,7 +6,7 @@ import type {
   LlmToolCall,
 } from './types.js';
 import { ANTHROPIC_DEFAULT_BASE_URL, normalizeAnthropicBaseUrl } from './endpoint.js';
-import { supportsEffort, temperatureFor, type Effort } from './models.js';
+import { effortFor, temperatureFor, type Effort } from './models.js';
 
 const EPHEMERAL = { cache_control: { type: 'ephemeral' } } as const;
 
@@ -106,13 +106,13 @@ export class AnthropicProvider implements LlmProvider {
     if (this.promptCache) markLastBlock(anthropicMessages);
 
     const temperature = temperatureFor(this.model, req.temperature ?? this.defaultTemperature);
-    const effort = req.effort ?? this.defaultEffort;
+    const effort = effortFor(this.model, req.effort ?? this.defaultEffort);
     // cache_control and output_config are accepted by the API but missing from this SDK version's request types.
     const params = {
       model: this.model,
       max_tokens: req.maxTokens ?? this.defaultMaxTokens,
       ...(temperature !== undefined ? { temperature } : {}),
-      ...(effort && supportsEffort(this.model) ? { output_config: { effort } } : {}),
+      ...(effort ? { output_config: { effort } } : {}),
       system: req.system ? [{ type: 'text', text: req.system, ...(this.promptCache ? EPHEMERAL : {}) }] : undefined,
       messages: anthropicMessages,
       tools: (req.tools ?? []).map((t) => ({

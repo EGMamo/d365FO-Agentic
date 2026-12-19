@@ -57,6 +57,22 @@ export function supportsEffort(model: string | undefined): boolean {
   return c.version >= 5;
 }
 
+/**
+ * The effort to send to this model, or undefined to send none. Not every model takes every level: `xhigh` arrived
+ * with Opus 4.7 and Sonnet 5, and `max` with Opus 4.6 and Sonnet 4.6. A level the model lacks is lowered to `high`,
+ * the top level every effort-capable model takes, rather than letting the request fail.
+ */
+export function effortFor(model: string | undefined, effort: Effort | undefined): Effort | undefined {
+  if (!effort || !supportsEffort(model)) return undefined;
+  const c = parseClaudeModel(model)!;
+  const open = c.family === 'fable' || c.family === 'mythos' || c.family === 'haiku';
+  const takesMax = open || c.version >= 4.6;
+  const takesXhigh = open || (c.family === 'opus' ? c.version >= 4.7 : c.version >= 5);
+  if (effort === 'max' && !takesMax) return 'high';
+  if (effort === 'xhigh' && !takesXhigh) return 'high';
+  return effort;
+}
+
 /** Models that answer a forced tool choice (`any`, or a named tool) with a 400. */
 export function rejectsForcedToolChoice(model: string | undefined): boolean {
   const c = parseClaudeModel(model);
