@@ -1,0 +1,119 @@
+import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { AppConfig } from '../config/index.js';
+import type { ODataClient } from '../d365fo/odata.js';
+import type { LlmProvider } from '../llm/types.js';
+import type { McpTools, McpToolDescriptor } from '../mcp/manager.js';
+import type { TestCase, TestResult } from '../testing/types.js';
+import { behaviourConfig, errorRecord, EVAL_VERSION, verdictOf, type Capture, type CaptureContext, type EvalEvent } from './fixture.js';
+
+type OData = Pick<ODataClient, 'query'>;
+
+/**
+ * Records what the model, the browser and F&O data returned during one case, in the order they returned it.
+ * Wrap the run's providers with `llm`, `mcp` and `odata`, then call `capture` when the case ends.
+ */
+export class EvalRecorder {
+  private events: EvalEvent[] = [];
+  private tools = new Map<string, McpToolDescriptor[]>();
+
+  llm(inner: LlmProvider): LlmProvider {
+    const events = this.events;
+    return {
+      name: inner.name,
+      async complete(req) {
+        try {
+          const response = await inner.complete(req);
+          events.push({ type: 'model', response: structuredClone(response) });
+          return response;
+        } catch (e) {
+          events.push({ type: 'model', error: errorRecord(e) });
+          throw e;
+        }
+      },
+    };
+  }
+
+  mcp(inner: McpTools): McpTools {
+    const { events, tools } = this;
+    return {
+      async listTools(server, signal) {
+        const list = await inner.listTools(server, signal);
+        tools.set(server, structuredClone(list));
+        return list;
+      },
+      async callTool(server, tool, args, timeoutMs, signal) {
+        const recorded = { type: 'tool' as const, server, tool, args: structuredClone(args) };
+        try {
+          const result = await inner.callTool(server, tool, args, timeoutMs, signal);
+          events.push({ ...recorded, result: structuredClone(result) });
+          return result;
+        } catch (e) {
+          events.push({ ...recorded, error: errorRecord(e) });
+          throw e;
+        }
+      },
+    };
+  }
+
+  /** `inner` is created on first use, as the orchestrator does, so a run without OData never signs in for it. */
+  odata(inner: () => OData): OData {
+    const events = this.events;
+    let client: OData | undefined;
+    return {
+      async query(query, signal) {
+        try {
+          client ??= inner();
+          const result = await client.query(query, signal);
+          events.push({ type: 'odata', query: structuredClone(query), result: structuredClone(result) });
+          return result;
+        } catch (e) {
+          events.push({ type: 'odata', query: structuredClone(query), error: errorRecord(e) });
+          throw e;
+        }
+      },
+    };
+  }
+
+  capture(tc: TestCase, result: TestResult, cfg: AppConfig, mcpServers: string[]): Capture {
+    return {
+      kind: 'capture',
+      version: EVAL_VERSION,
+      capturedAt: result.finishedAt,
+      testCase: structuredClone(tc),
+      config: behaviourConfig(cfg),
+      mcpServers: [...mcpServers],
+      tools: Object.fromEntries(this.tools),
+      events: this.events,
+      observed: verdictOf(result),
+      context: captureContext(cfg),
+    };
+  }
+}
+
+export function captureContext(cfg: AppConfig): CaptureContext {
+  return {
+    ...(cfg.D365_BASE_URL ? { d365BaseUrl: cfg.D365_BASE_URL } : {}),
+    ...(cfg.D365_COMPANY ? { company: cfg.D365_COMPANY } : {}),
+    ...(cfg.D365_USERNAME ? { username: cfg.D365_USERNAME } : {}),
+    ...(cfg.AZDO_ORG_URL ? { azdoOrgUrl: cfg.AZDO_ORG_URL } : {}),
+    ...(cfg.AZDO_PROJECT ? { azdoProject: cfg.AZDO_PROJECT } : {}),
+    ...(cfg.AGENT_ALLOWED_HOSTS?.length ? { allowedHosts: [...cfg.AGENT_ALLOWED_HOSTS] } : {}),
+  };
+}
+
+/** A file name from a case id and time: letters, digits, dots and dashes only. */
+export function captureFileName(caseId: string, at: string, row?: number): string {
+  const id = caseId.replace(/[^A-Za-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'case';
+  const stamp = at.replace(/[^0-9]/g, '').slice(0, 14);
+  return `${id}${row && row > 1 ? `-row${row}` : ''}-${stamp}.json`;
+}
+
+/** Writes a capture readable only by the current user: it holds business data from the environment. */
+export async function writeCapture(dir: string, capture: Capture, row?: number): Promise<string> {
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, captureFileName(capture.testCase.id, capture.capturedAt, row));
+  await writeFile(file, JSON.stringify(capture, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  await chmod(file, 0o600).catch(() => undefined);
+  return file;
+}

@@ -10,6 +10,10 @@ import { activeSessionFile } from '../d365fo/session.js';
 import { assertSafeEnvironment } from '../d365fo/environment.js';
 import { buildDefaultManager } from '../mcp/registry.js';
 import { AgentOrchestrator } from '../agent/orchestrator.js';
+import { ODataClient, odataEnabled } from '../d365fo/odata.js';
+import { EvalRecorder, writeCapture } from '../eval/record.js';
+import type { LlmProvider } from '../llm/types.js';
+import type { McpTools } from '../mcp/manager.js';
 import { priorValuesFor } from './carry.js';
 import { loadLocalTestCases } from '../testing/loader.js';
 import { writeReports } from '../reporting/reporters.js';
@@ -40,6 +44,11 @@ export interface RunExecutionOptions extends IterationOptions {
   casePoints?: string[];
   history?: Pick<RunMeta, 'profile' | 'args' | 'origin' | 'model' | 'modelId' | 'startedAt'>;
   onSaved?: (id: string) => void;
+  /**
+   * Also save each case's recording (what the model, browser and F&O returned) to this folder, for the offline
+   * verdict check. The files hold business data: scrub them with `eval-scrub` before sharing.
+   */
+  capture?: string;
 }
 
 export type RunSource = { source: 'local'; local: string } | { source: 'devops'; plan: string; suite: string; casePoints?: string[] };
@@ -146,14 +155,16 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
   try {
     try {
       const session = activeSessionFile(cfg);
-      const runCfg = { ...cfg, REPORT_DIR: archive.dir, AGENT_REPLAY_DIR: replayDir(cfg) };
+      // A captured case must run as its replay will: from the model, without learned pages or a recorded script.
+      const runCfg = {
+        ...cfg, REPORT_DIR: archive.dir, AGENT_REPLAY_DIR: replayDir(cfg),
+        ...(opts.capture ? { AGENT_LEARN_PAGES: false, AGENT_REPLAY_FIRST: false } : {}),
+      };
       const mcp = buildDefaultManager(runCfg, session);
-      const orchestrator = new AgentOrchestrator({
-        cfg: runCfg,
-        llm,
-        mcp,
-        mcpServers: ['playwright', 'learn', ...(mcp.has('d365') ? ['d365'] : [])],
-      });
+      const mcpServers = ['playwright', 'learn', ...(mcp.has('d365') ? ['d365'] : [])];
+      const orchestrator = opts.capture
+        ? capturingOrchestrator(runCfg, llm, mcp, mcpServers, resolve(opts.capture))
+        : new AgentOrchestrator({ cfg: runCfg, llm, mcp, mcpServers });
 
       try {
         execution = await runPlan(orchestrator, plan, console.log, opts.signal, archive, partialResults);
@@ -198,6 +209,26 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
   } finally {
     await archive.release();
   }
+}
+
+/**
+ * Runs each case with its own orchestrator (so no case starts from what an earlier one cached) and saves its
+ * recording. An interrupted case is not saved: it has no verdict to check.
+ */
+export function capturingOrchestrator(cfg: AppConfig, llm: LlmProvider, mcp: McpTools, mcpServers: string[], dir: string): Pick<AgentOrchestrator, 'runTestCase'> {
+  return {
+    async runTestCase(tc, signal) {
+      const recorder = new EvalRecorder();
+      const odata = odataEnabled(cfg) ? recorder.odata(() => new ODataClient(cfg)) : undefined;
+      const orchestrator = new AgentOrchestrator({ cfg, llm: recorder.llm(llm), mcp: recorder.mcp(mcp), mcpServers, ...(odata ? { odata } : {}) });
+      const result = await orchestrator.runTestCase(tc, signal);
+      if (!result.interrupted) {
+        const file = await writeCapture(dir, recorder.capture(tc, result, cfg, mcpServers), tc.parameters?.row);
+        console.log(`  captured to ${file} (holds business data: run eval-scrub before sharing it)`);
+      }
+      return result;
+    },
+  };
 }
 
 /**

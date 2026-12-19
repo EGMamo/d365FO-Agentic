@@ -21,6 +21,7 @@ npm ci
 | `npm run typecheck` | `tsc --noEmit`. |
 | `npm test` | `npm run build && node scripts/run-tests.mjs` — runs every `dist/**/*.test.js` with the built-in `node --test`. |
 | `npm run ui` | Build + serve the Chat/Tests/Results/Settings pages locally (`node dist/cli/index.js ui`). |
+| `npm run eval` | Build + replay the verdict-check fixtures in `evals/fixtures` (no model, browser or network). `npm run eval:fixtures` rebuilds the synthetic ones. See docs/eval.md. |
 | `npm run agent` / `npm start` | `node dist/cli/index.js` (CLI entrypoint). |
 
 ### Run a single test / focused package
@@ -44,6 +45,9 @@ node dist/cli/index.js upload --input reports/results.json --plan 1234
 node dist/cli/index.js session-login
 node dist/cli/index.js d365-data-login
 node dist/cli/index.js save-parameters --input reports/results.json
+node dist/cli/index.js run --local examples/testcases --case TC-1 --capture .eval-captures
+node dist/cli/index.js eval-scrub .eval-captures/TC-1-20261219101500.json --expect passed
+node dist/cli/index.js eval
 ```
 
 ## Playwright pin (do not drift)
@@ -77,7 +81,7 @@ Staging refuses a stale `desktop/runtime/package.json`. When application depende
 - `docs/` — e2e-loop-handoff.md (live Azure DevOps e2e loop), architecture.md, chat.md, providers.md, d365fo.md, replay.md, self-learning.md, sandbox-checklist.md, azure-devops.md.
 
 ## Gitignored outputs (do not commit)
-See `.gitignore`. The ones that hold live credentials: `.env`, `.d365fo-session/`, `*storage-state*.json`.
+See `.gitignore`. The ones that hold live credentials: `.env`, `.d365fo-session/`, `*storage-state*.json`. `.eval-captures/` holds raw business data from runs; only scrubbed fixtures (`eval-scrub`) may be committed.
 
 ## Browser screenshots and page snapshots
 When driving a browser (Playwright MCP or otherwise) during a session, save screenshots and page snapshots under `screenshots/` or `.playwright-mcp/`, never the repo root. Delete them when the session no longer needs them; never commit them.
