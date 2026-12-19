@@ -234,6 +234,38 @@ describe('scrubbing', () => {
     assert.deepEqual(report.leaks, []);
   });
 
+  it('replaces URL-encoded names, such as the project in a work-item link', () => {
+    const capture = {
+      kind: 'capture', version: 1, capturedAt: '2026-12-19T00:00:00.000Z', mcpServers: [], tools: {}, config: {}, events: [],
+      testCase: { id: 'X', source: 'devops', title: 't', steps: [], url: 'https://dev.azure.com/acme-org/Private%20Project/_workitems/edit/7' },
+      observed: { outcome: 'passed', steps: [] }, context: { azdoOrgUrl: 'https://dev.azure.com/acme-org', azdoProject: 'Private Project' },
+    } as unknown as Capture;
+    const { fixture, report } = scrubCapture(capture, { expect: 'passed' });
+    assert.equal(fixture.testCase.url, 'https://dev.azure.com/example-org/Example%20Project/_workitems/edit/7');
+    assert.deepEqual(report.leaks, []);
+  });
+
+  it('starts the replayed time budget after tool discovery, as the run did', async () => {
+    const turns = [call('playwright__browser_snapshot', {}, 'a'), call('report_step', { index: 1, status: 'passed', verified: true }, 'b'), call('finish_test', { outcome: 'passed' }, 'c')];
+    let now = 0;
+    const recorder = new EvalRecorder(() => now);
+    const llm = recorder.llm({ name: 'x', async complete() { now += 1000; return turns.shift() ?? call('finish_test', { outcome: 'blocked' }); } });
+    const mcp = recorder.mcp({
+      async listTools() { now += 20000; return [{ server: 'playwright', name: 'browser_snapshot', description: 's', inputSchema: { type: 'object' } }]; },
+      async callTool() { now += 1000; return { content: 'Saved', isError: false }; },
+    });
+    const dir = await tmp();
+    const cfg = baseCfg(dir, { AGENT_TEST_TIMEOUT_MS: 10000 });
+    const tc = { id: 'T', source: 'local' as const, title: 't', steps: [{ index: 1, action: 'Save', expected: 'Saved' }] };
+    const { AgentOrchestrator } = await import('../agent/orchestrator.js');
+    const result = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'], clock: () => now }).runTestCase(tc);
+    assert.equal(result.outcome, 'passed');
+    const { fixture } = scrubCapture(await recorder.capture(tc, result, cfg, ['playwright']), { expect: 'passed' });
+    const r = await replayFixture(fixture);
+    assert.equal(r.verdict?.outcome, 'passed');
+    assert.deepEqual(r.divergences, []);
+  });
+
   it('reads terms files', () => {
     assert.deepEqual(parseTerms('# customers\nContoso Ltd => Customer A\n\nFabrikam\n'), [{ term: 'Contoso Ltd', replacement: 'Customer A' }, { term: 'Fabrikam' }]);
   });

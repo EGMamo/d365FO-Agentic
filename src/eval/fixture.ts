@@ -38,6 +38,8 @@ interface Recording {
   mcpServers: string[];
   /** What each server listed as its tools, once per case. */
   tools: Record<string, McpToolDescriptor[]>;
+  /** When each server's tool list came back (ms from the start of the case): the case's time budget starts after it. */
+  toolsListedAt?: Record<string, number>;
   /** The custom menu items (KB_DIR/menu-items.json) the run resolved page names with, when there were any. */
   menuItems?: unknown[];
   events: EvalEvent[];

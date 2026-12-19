@@ -68,13 +68,15 @@ class Replacer {
   private guids = new Map<string, string>();
   imagesRemoved = 0;
 
-  /** Adds the term as written and as it reads inside a JSON or JavaScript string (quotes and backslashes escaped). */
+  /** Adds the term as written, as it reads inside a JSON or JavaScript string, and URL-encoded. */
   add(original: string | undefined, replacement: string, label: string, minLength = 3): void {
     const o = original?.trim();
     if (!o || o.length < minLength || o.toLowerCase() === replacement.toLowerCase()) return;
-    for (const form of secretForms(o)) {
+    // Also as it reads in a URL (an Azure DevOps project name in a work-item link), with the replacement encoded alike.
+    const forms: Array<[string, string]> = [...secretForms(o).map((f) => [f, replacement] as [string, string]), [encodeURIComponent(o), encodeURIComponent(replacement)]];
+    for (const [form, value] of forms) {
       if (this.terms.some((t) => t.original.toLowerCase() === form.toLowerCase())) continue;
-      this.terms.push({ original: form, replacement, label, pattern: wordPattern(form) });
+      this.terms.push({ original: form, replacement: value, label, pattern: wordPattern(form) });
     }
   }
 

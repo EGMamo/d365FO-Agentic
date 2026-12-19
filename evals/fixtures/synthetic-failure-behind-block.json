@@ -124,6 +124,10 @@
     ],
     "learn": []
   },
+  "toolsListedAt": {
+    "playwright": 2000,
+    "learn": 4000
+  },
   "events": [
     {
       "type": "model",
@@ -144,7 +148,7 @@
           "outputTokens": 80
         }
       },
-      "at": 2000
+      "at": 6000
     },
     {
       "type": "tool",
@@ -162,7 +166,7 @@
         ],
         "isError": false
       },
-      "at": 4000
+      "at": 8000
     },
     {
       "type": "model",
@@ -184,7 +188,7 @@
           "outputTokens": 80
         }
       },
-      "at": 6000
+      "at": 10000
     },
     {
       "type": "model",
@@ -208,7 +212,7 @@
           "outputTokens": 80
         }
       },
-      "at": 8000
+      "at": 12000
     },
     {
       "type": "model",
@@ -231,7 +235,7 @@
           "outputTokens": 80
         }
       },
-      "at": 10000
+      "at": 14000
     },
     {
       "type": "model",
@@ -252,7 +256,7 @@
           "outputTokens": 80
         }
       },
-      "at": 12000
+      "at": 16000
     }
   ],
   "observed": {
