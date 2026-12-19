@@ -13,7 +13,7 @@ import {
   type ProfileEntry,
 } from './store.js';
 
-export const DEFAULT_MODEL = 'claude-opus-4-5-20251101';
+export const DEFAULT_MODEL = 'claude-opus-5-5';
 export const AI_KEYS = [
   'LLM_PROVIDER',
   'ANTHROPIC_API_KEY',

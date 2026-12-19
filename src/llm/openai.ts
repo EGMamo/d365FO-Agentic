@@ -1,4 +1,5 @@
 import { LlmHttpError } from './errors.js';
+import { rejectsForcedToolChoice, temperatureFor } from './models.js';
 import type { LlmCompleteRequest, LlmCompleteResponse, LlmProvider, LlmToolCall } from './types.js';
 import { fetchWithResilience, parseRetryAfterMs } from '../utils/http.js';
 
@@ -45,7 +46,8 @@ export interface OpenAiCompatibleOptions {
   baseURL: string;
   model: string;
   maxTokens: number;
-  temperature: number;
+  /** Sent only when the model accepts one; see temperatureFor. */
+  temperature?: number;
   timeoutMs?: number;
   maxRetries?: number;
   retryBaseMs?: number;
@@ -72,14 +74,17 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       type: 'function',
       function: { name: t.name, description: t.description, parameters: functionParameters(t.inputSchema) },
     }));
+    const temperature = temperatureFor(this.opts.model, req.temperature ?? this.opts.temperature);
     const body = {
       model: this.opts.model,
       max_tokens: req.maxTokens ?? this.opts.maxTokens,
-      temperature: req.temperature ?? this.opts.temperature,
+      ...(temperature !== undefined ? { temperature } : {}),
+      // No effort here: gateways translate `reasoning_effort` differently, and some into fields current Claude models reject.
       messages: toWireMessages(req),
       // Required when tools are offered: some local gateways (e.g. gpt-oss) otherwise spend the
-      // budget on reasoning_content and return neither tool_calls nor visible text.
-      ...(tools.length ? { tools, tool_choice: 'required' as const } : {}),
+      // budget on reasoning_content and return neither tool_calls nor visible text. Current Claude
+      // models reject a forced tool choice, so a gateway in front of one gets `auto`.
+      ...(tools.length ? { tools, tool_choice: rejectsForcedToolChoice(this.opts.model) ? ('auto' as const) : ('required' as const) } : {}),
     };
     const res = await fetchWithResilience(
       this.endpoint,
@@ -142,7 +147,7 @@ function fromWireResponse(choice: NonNullable<WireResponse['choices']>[number], 
   const finish = choice.finish_reason ?? '';
   const stopReason: LlmCompleteResponse['stopReason'] = toolCalls.length || finish === 'tool_calls' || finish === 'function_call'
     ? 'tool_use'
-    : finish === 'stop' || finish === 'end_turn' ? 'end_turn' : finish === 'length' || finish === 'max_tokens' ? 'max_tokens' : 'other';
+    : finish === 'stop' || finish === 'end_turn' ? 'end_turn' : finish === 'length' || finish === 'max_tokens' ? 'max_tokens' : finish === 'content_filter' || finish === 'refusal' ? 'refusal' : 'other';
   return {
     text,
     toolCalls,

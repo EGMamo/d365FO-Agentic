@@ -7,7 +7,7 @@ describe('configuration parsing', () => {
   it('preserves defaults and disabled production/destructive actions when settings are absent', () => {
     const cfg = parseConfig({});
     assert.equal(cfg.LLM_MODEL, DEFAULT_MODEL);
-    assert.equal(cfg.LLM_MAX_TOKENS, 4096);
+    assert.equal(cfg.LLM_MAX_TOKENS, 16000);
     assert.equal(cfg.LLM_PROMPT_CACHE, true);
     assert.equal(cfg.PW_HEADLESS, true);
     assert.equal(cfg.AGENT_DRY_RUN, false);

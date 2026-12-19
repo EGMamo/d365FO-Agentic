@@ -23,8 +23,11 @@ const csvList = z
 const envSchema = z.object({
   LLM_PROVIDER: providerEnum.default('anthropic'),
   LLM_MODEL: z.preprocess((v) => typeof v === 'string' ? v.trim() || undefined : v, z.string().default(DEFAULT_MODEL)),
-  LLM_MAX_TOKENS: z.coerce.number().int().positive().default(4096),
-  LLM_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.1),
+  LLM_MAX_TOKENS: z.coerce.number().int().positive().default(16000),
+  // Unset: none is sent to Claude 4.7 and later (they reject it), 0.1 to earlier Claude models, none to other gateway models.
+  LLM_TEMPERATURE: z.preprocess((v) => (typeof v === 'string' && !v.trim() ? undefined : v), z.coerce.number().min(0).max(2).optional()),
+  // Thinking depth for test runs and Chat, on models that support it. Unset: the model's own default.
+  LLM_EFFORT: z.preprocess((v) => (typeof v === 'string' ? v.trim().toLowerCase() || undefined : v), z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional()),
   // Anthropic only: cache the system prompt, tool schemas and conversation prefix between turns.
   LLM_PROMPT_CACHE: z
     .string()

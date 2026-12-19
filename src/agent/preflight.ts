@@ -225,7 +225,7 @@ export async function preflightCase(tc: TestCase, llm: LlmProvider, signal?: Abo
   const askedAt = Date.now();
   // About 25 tokens per answer entry, plus room for the model to think first; a cut-off answer would be no answer.
   const maxTokens = Math.min(8192, 2048 + unique.length * 100);
-  const response = await llm.complete({ system: classifySystem(opts), messages: [{ role: 'user', content: prompt }], tools: [CLASSIFY_TOOL], maxTokens, signal });
+  const response = await llm.complete({ system: classifySystem(opts), messages: [{ role: 'user', content: prompt }], tools: [CLASSIFY_TOOL], maxTokens, effort: 'low', signal });
   usage.modelMs = Date.now() - askedAt;
   usage.turns = 1;
   usage.inputTokens = response.usage?.inputTokens ?? 0;

@@ -6,6 +6,7 @@ import type {
   LlmToolCall,
 } from './types.js';
 import { ANTHROPIC_DEFAULT_BASE_URL, normalizeAnthropicBaseUrl } from './endpoint.js';
+import { effortFor, temperatureFor, type Effort } from './models.js';
 
 const EPHEMERAL = { cache_control: { type: 'ephemeral' } } as const;
 
@@ -41,7 +42,8 @@ export class AnthropicProvider implements LlmProvider {
   private client: AnthropicClientLike;
   private model: string;
   private defaultMaxTokens: number;
-  private defaultTemperature: number;
+  private defaultTemperature: number | undefined;
+  private defaultEffort: Effort | undefined;
   private promptCache: boolean;
 
   constructor(opts: {
@@ -53,7 +55,10 @@ export class AnthropicProvider implements LlmProvider {
     baseURL?: string;
     model: string;
     maxTokens: number;
-    temperature: number;
+    /** Sent only to models that accept one; see temperatureFor. */
+    temperature?: number;
+    /** Sent only to models that support effort. */
+    effort?: Effort;
     promptCache?: boolean;
     client?: AnthropicClientLike;
   }) {
@@ -63,6 +68,7 @@ export class AnthropicProvider implements LlmProvider {
     this.model = opts.model;
     this.defaultMaxTokens = opts.maxTokens;
     this.defaultTemperature = opts.temperature;
+    this.defaultEffort = opts.effort;
     this.promptCache = opts.promptCache ?? true;
   }
 
@@ -99,11 +105,14 @@ export class AnthropicProvider implements LlmProvider {
 
     if (this.promptCache) markLastBlock(anthropicMessages);
 
-    // cache_control is accepted by the API but missing from this SDK version's non-beta request types.
+    const temperature = temperatureFor(this.model, req.temperature ?? this.defaultTemperature);
+    const effort = effortFor(this.model, req.effort ?? this.defaultEffort);
+    // cache_control and output_config are accepted by the API but missing from this SDK version's request types.
     const params = {
       model: this.model,
       max_tokens: req.maxTokens ?? this.defaultMaxTokens,
-      temperature: req.temperature ?? this.defaultTemperature,
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(effort ? { output_config: { effort } } : {}),
       system: req.system ? [{ type: 'text', text: req.system, ...(this.promptCache ? EPHEMERAL : {}) }] : undefined,
       messages: anthropicMessages,
       tools: (req.tools ?? []).map((t) => ({
@@ -135,7 +144,9 @@ export class AnthropicProvider implements LlmProvider {
           ? 'tool_use'
           : response.stop_reason === 'max_tokens'
             ? 'max_tokens'
-            : 'other';
+            : (response.stop_reason as string) === 'refusal'
+              ? 'refusal'
+              : 'other';
 
     return {
       text,

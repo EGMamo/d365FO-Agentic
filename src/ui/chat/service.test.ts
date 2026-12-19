@@ -97,6 +97,12 @@ describe('ChatService', () => {
     assert.deepEqual((await s.repository.get(s.id)).messages.map((m) => m.role), ['user']);
   });
 
+  it('says the model declined, rather than that the answer was empty, on a safety refusal', async () => {
+    const s = await setup([{ text: '', toolCalls: [], stopReason: 'refusal' }]);
+    await assert.rejects(() => s.service.send(s.id, 'Hello', undefined, s.publish), /declined to answer/);
+    assert.deepEqual((await s.repository.get(s.id)).messages.map((m) => m.role), ['user']);
+  });
+
   it('settles every tool call when the user stops in the middle of a batch', async () => {
     const controller = new AbortController();
     const executed: string[] = [];
