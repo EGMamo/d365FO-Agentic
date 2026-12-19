@@ -37,6 +37,7 @@
   "config": {
     "LLM_PROVIDER": "anthropic",
     "LLM_MODEL": "claude-opus-5-5",
+    "LLM_MAX_TOKENS": 16000,
     "LLM_API_FORMAT": "anthropic",
     "D365_COMPANY": "CO01",
     "AGENT_ODATA": true,
