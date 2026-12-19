@@ -429,9 +429,10 @@ program
   .option('--out <dir>', 'Folder for the fixture (default AGENT_EVAL_DIR or evals/fixtures)')
   .option('--terms <file>', 'More words to replace, one per line (`word => replacement` to choose the replacement)')
   .option('--keep <words>', 'Words that look like test data but must stay (comma-separated, repeatable)', collect, [] as string[])
-  .option('--id <id>', 'Fixture id (default: the case id)')
+  .option('--id <id>', 'Fixture id (default: the case id, data row and capture time)')
   .option('--note <text>', 'Why the expected verdict is right, for whoever reads the fixture later')
-  .action(async (input: string, opts: { expect: string; out?: string; terms?: string; keep: string[]; id?: string; note?: string }) => {
+  .option('--force', 'Replace a fixture of the same name')
+  .action(async (input: string, opts: { expect: string; out?: string; terms?: string; keep: string[]; id?: string; note?: string; force?: boolean }) => {
     let cfg: Partial<ReturnType<typeof loadConfig>> = {};
     try {
       cfg = loadConfig();
@@ -439,7 +440,7 @@ program
       // Settings are only used to look for secret values; scrubbing works without them.
     }
     const { file, report } = await scrubFile(input, {
-      expect: opts.expect, out: opts.out, termsFile: opts.terms, id: opts.id, note: opts.note, cfg,
+      expect: opts.expect, out: opts.out, termsFile: opts.terms, id: opts.id, note: opts.note, force: opts.force, cfg,
       keep: opts.keep.flatMap((k) => k.split(',')).map((k) => k.trim()).filter(Boolean),
     });
     console.log(`Wrote ${file}\nReplaced:`);

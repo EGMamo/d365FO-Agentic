@@ -37,6 +37,8 @@ interface Recording {
   mcpServers: string[];
   /** What each server listed as its tools, once per case. */
   tools: Record<string, McpToolDescriptor[]>;
+  /** The custom menu items (KB_DIR/menu-items.json) the run resolved page names with, when there were any. */
+  menuItems?: unknown[];
   events: EvalEvent[];
   /** The verdict the run reached when it was captured. */
   observed: Verdict;
@@ -71,13 +73,61 @@ export interface Fixture extends Recording {
 const BEHAVIOUR = /^(AGENT_|PW_ACTION_TIMEOUT_MS$|PW_TRACE$|D365_BASE_URL$|D365_COMPANY$|D365_ENVIRONMENT_TYPE$|LLM_PROVIDER$|LLM_MODEL$|LLM_API_FORMAT$|LLM_EFFORT$|LLM_MAX_TOKENS$)/;
 const NOT_BEHAVIOUR = new Set(['AGENT_REPLAY_DIR', 'AGENT_REPLAY_FIRST', 'AGENT_LEARN_PAGES']);
 
+/** What a secret value is replaced with in a capture, and the password a replay signs in with. */
+export const SECRET_PLACEHOLDER = '[secret]';
+
+/**
+ * The behaviour settings, plus the sign-in user name (scrubbed later like every name) and, when a password is set,
+ * the placeholder: a replay must sign in the way the run did, typing what the recording now shows.
+ */
 export function behaviourConfig(cfg: AppConfig): Partial<AppConfig> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(cfg)) {
     if (!BEHAVIOUR.test(key) || NOT_BEHAVIOUR.has(key) || SECRET_NAME.test(key) || value === undefined) continue;
     out[key] = value;
   }
+  if (cfg.D365_USERNAME) out.D365_USERNAME = cfg.D365_USERNAME;
+  if (cfg.D365_PASSWORD) out.D365_PASSWORD = SECRET_PLACEHOLDER;
   return out as Partial<AppConfig>;
+}
+
+/** Every configured value that is a credential (password, key, token, PAT). */
+export function secretValues(cfg: Partial<AppConfig> = {}): string[] {
+  const values = new Set<string>();
+  for (const [key, value] of Object.entries(cfg)) {
+    if (typeof value === 'string' && value.trim() && value !== SECRET_PLACEHOLDER && SECRET_NAME.test(key)) values.add(value.trim());
+  }
+  return [...values];
+}
+
+/**
+ * The forms a secret can take in a recording: as typed, and escaped inside a JSON or JavaScript string (the
+ * credential entry code embeds it that way). Longest first.
+ */
+export function secretForms(secret: string): string[] {
+  const escaped = JSON.stringify(secret).slice(1, -1);
+  return [...new Set([escaped, secret, JSON.stringify(escaped).slice(1, -1)])].sort((a, b) => b.length - a.length);
+}
+
+/** Replaces each secret, in every form, in every string of `value`. */
+export function redactDeep<T>(value: T, secrets: string[]): T {
+  const forms = secrets.flatMap(secretForms).filter((f) => f.length >= 4).sort((a, b) => b.length - a.length);
+  if (!forms.length) return value;
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string') return forms.reduce((s, f) => s.split(f).join(SECRET_PLACEHOLDER), v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    return v;
+  };
+  return walk(value) as T;
+}
+
+/** Every string inside `value`, for checks that must see text as it is, not JSON-escaped. */
+export function stringsIn(value: unknown, out: string[] = []): string[] {
+  if (typeof value === 'string') out.push(value);
+  else if (Array.isArray(value)) for (const v of value) stringsIn(v, out);
+  else if (value && typeof value === 'object') for (const v of Object.values(value)) stringsIn(v, out);
+  return out;
 }
 
 export function verdictOf(result: { outcome: StepStatus; steps: Array<{ index: number; status: StepStatus }>; errorMessage?: string }): Verdict {

@@ -223,7 +223,7 @@ export function capturingOrchestrator(cfg: AppConfig, llm: LlmProvider, mcp: Mcp
       const orchestrator = new AgentOrchestrator({ cfg, llm: recorder.llm(llm), mcp: recorder.mcp(mcp), mcpServers, ...(odata ? { odata } : {}) });
       const result = await orchestrator.runTestCase(tc, signal);
       if (!result.interrupted) {
-        const file = await writeCapture(dir, recorder.capture(tc, result, cfg, mcpServers), tc.parameters?.row);
+        const file = await writeCapture(dir, await recorder.capture(tc, result, cfg, mcpServers), tc.parameters?.row);
         console.log(`  captured to ${file} (holds business data: run eval-scrub before sharing it)`);
       }
       return result;

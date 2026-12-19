@@ -66,7 +66,8 @@
     "AGENT_ALLOW_PRODUCTION": false,
     "AGENT_ALLOWED_HOSTS": [],
     "AGENT_ALLOWED_TOOLS_EXTRA": [],
-    "D365_BASE_URL": "https://fno-env.sandbox.operations.dynamics.com"
+    "D365_BASE_URL": "https://fno-env.sandbox.operations.dynamics.com",
+    "D365_USERNAME": "tester@example.com"
   },
   "mcpServers": [
     "playwright",

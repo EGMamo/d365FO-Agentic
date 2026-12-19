@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { AgentOrchestrator } from '../agent/orchestrator.js';
 import { parseConfig, type AppConfig } from '../config/index.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
+import { MENU_ITEM_FILE } from '../d365fo/navigation.js';
 import type { ODataClient } from '../d365fo/odata.js';
 import { LlmHttpError, LlmUnavailableError } from '../llm/errors.js';
 import type { LlmProvider } from '../llm/types.js';
@@ -57,92 +58,102 @@ function short(args: unknown): string {
   return s.length > 120 ? `${s.slice(0, 120)}…` : s;
 }
 
-/** The recorded browser. Strict in `replay` mode (exact calls); in `model` mode a call with other arguments gets the closest recorded result. */
-class RecordedBrowser {
-  private used = new Set<number>();
-  constructor(private events: ToolEvent[], private tools: Fixture['tools'], private lenient: boolean, private divergences: string[]) {}
-
-  mcp(): McpTools {
-    return {
-      listTools: async (server) => structuredClone(this.tools[server] ?? []),
-      callTool: async (server, tool, args) => {
-        const free = (e: ToolEvent, i: number) => !this.used.has(i) && e.server === server && e.tool === tool;
-        let i = this.events.findIndex((e, n) => free(e, n) && sameJson(e.args, args));
-        if (i < 0) {
-          i = this.events.findIndex(free);
-          if (i >= 0) this.divergences.push(`${tool} was called with ${short(args)}; the recording has ${short(this.events[i].args)}`);
-        }
-        if (i < 0 && this.lenient) {
-          const last = this.events.map((e, n) => [e, n] as const).filter(([e]) => e.server === server && e.tool === tool).at(-1);
-          if (last) return this.answer(last[0]);
-        }
-        if (i < 0) {
-          this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
-          return notRecorded(`this ${tool} call`);
-        }
-        this.used.add(i);
-        return this.answer(this.events[i]);
-      },
-    };
-  }
-
-  private answer(e: ToolEvent): { content: unknown; isError: boolean } {
-    if (e.error) throw rebuild(e.error);
-    return structuredClone(e.result ?? { content: [], isError: false });
-  }
-
-  unused(): number {
-    return this.events.length - this.used.size;
-  }
+function describe(e: EvalEvent): string {
+  if (e.type === 'model') return `model answer ${e.response?.toolCalls.map((c) => c.name).join(', ') || e.error?.message || 'text'}`;
+  if (e.type === 'tool') return `${e.tool} ${short(e.args)}`;
+  return `OData query ${short(e.query)}`;
 }
 
-class RecordedData {
+/**
+ * The recorded run, served back. In `replay` mode it is strict: calls must come in the recorded order (model
+ * answers, browser calls and OData queries together) with the recorded arguments. In `model` mode a browser call
+ * with other arguments gets the closest recorded result, and order is not checked.
+ */
+class RecordedRun {
   private used = new Set<number>();
-  constructor(private events: ODataEvent[], private divergences: string[]) {}
+  private orderReported = false;
 
-  odata(): Pick<ODataClient, 'query'> {
-    return {
-      query: async (query) => {
-        const i = this.events.findIndex((e, n) => !this.used.has(n) && sameJson(e.query, query));
-        if (i < 0) {
-          this.divergences.push(`OData query ${short(query)} is not in the recording`);
-          throw new ODataSignInError('Replay: this query is not in the recording.');
-        }
-        this.used.add(i);
-        const e = this.events[i];
-        if (e.error) throw rebuild(e.error);
-        return structuredClone(e.result!);
-      },
-    };
+  constructor(private events: EvalEvent[], private tools: Fixture['tools'], private strict: boolean, private divergences: string[]) {}
+
+  private first(match: (e: EvalEvent) => boolean): number {
+    return this.events.findIndex((e, n) => !this.used.has(n) && match(e));
   }
 
-  unused(): number {
-    return this.events.length - this.used.size;
+  private take(i: number): EvalEvent {
+    if (this.strict && !this.orderReported) {
+      const skipped = this.events.findIndex((_e, n) => n < i && !this.used.has(n));
+      if (skipped >= 0) {
+        this.orderReported = true;
+        this.divergences.push(`${describe(this.events[i])} came before ${describe(this.events[skipped])}, against the recorded order`);
+      }
+    }
+    this.used.add(i);
+    return this.events[i];
   }
-}
-
-class RecordedModel {
-  private next = 0;
-  constructor(private events: ModelEvent[], private divergences: string[]) {}
 
   llm(): LlmProvider {
     return {
       name: 'recording',
       complete: async () => {
-        const e = this.events[this.next++];
-        if (!e) {
+        const i = this.first((e) => e.type === 'model');
+        if (i < 0) {
           this.divergences.push('the run asked the model more often than recorded');
           throw new LlmUnavailableError('Replay: no recorded model answer is left.');
         }
+        const e = this.take(i) as ModelEvent;
         if (e.error) throw rebuild(e.error);
         return structuredClone(e.response!);
       },
     };
   }
 
-  unused(): number {
-    return Math.max(0, this.events.length - this.next);
+  mcp(): McpTools {
+    return {
+      listTools: async (server) => structuredClone(this.tools[server] ?? []),
+      callTool: async (server, tool, args) => {
+        const named = (e: EvalEvent): e is ToolEvent => e.type === 'tool' && e.server === server && e.tool === tool;
+        let i = this.first((e) => named(e) && sameJson(e.args, args));
+        if (i < 0) {
+          i = this.first(named);
+          if (i >= 0) this.divergences.push(`${tool} was called with ${short(args)}; the recording has ${short((this.events[i] as ToolEvent).args)}`);
+        }
+        if (i < 0 && !this.strict) {
+          const last = this.events.filter(named).at(-1);
+          if (last) return answer(last);
+        }
+        if (i < 0) {
+          this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
+          return notRecorded(`this ${tool} call`);
+        }
+        return answer(this.take(i) as ToolEvent);
+      },
+    };
   }
+
+  odata(): Pick<ODataClient, 'query'> {
+    return {
+      query: async (query) => {
+        const i = this.first((e) => e.type === 'odata' && sameJson(e.query, query));
+        if (i < 0) {
+          this.divergences.push(`OData query ${short(query)} is not in the recording`);
+          throw new ODataSignInError('Replay: this query is not in the recording.');
+        }
+        const e = this.take(i) as ODataEvent;
+        if (e.error) throw rebuild(e.error);
+        return structuredClone(e.result!);
+      },
+    };
+  }
+
+  /** Recorded events of a kind that the replay never used. */
+  unused(type: EvalEvent['type']): number {
+    return this.events.filter((e, n) => e.type === type && !this.used.has(n)).length;
+  }
+}
+
+function answer(e: ToolEvent): { content: unknown; isError: boolean } {
+  if (e.error) throw rebuild(e.error);
+  return structuredClone(e.result ?? { content: [], isError: false });
 }
 
 /** The fixture's settings over the defaults, with nothing read from or written to the user's folders. */
@@ -164,18 +175,20 @@ function replayConfig(f: Fixture, dir: string, llmConfig: Partial<AppConfig> = {
 
 export async function replayFixture(f: Fixture, opts: ReplayOptions = {}): Promise<ReplayResult> {
   const divergences: string[] = [];
-  const browser = new RecordedBrowser(f.events.filter((e): e is ToolEvent => e.type === 'tool'), f.tools ?? {}, Boolean(opts.llm), divergences);
-  const data = new RecordedData(f.events.filter((e): e is ODataEvent => e.type === 'odata'), divergences);
-  const model = new RecordedModel(f.events.filter((e): e is ModelEvent => e.type === 'model'), divergences);
+  const run = new RecordedRun(f.events, f.tools ?? {}, !opts.llm, divergences);
   const dir = await mkdtemp(join(tmpdir(), 'd365fo-eval-'));
   try {
     const cfg = replayConfig(f, dir, opts.llm ? opts.llmConfig : {});
-    const orchestrator = new AgentOrchestrator({ cfg, llm: opts.llm ?? model.llm(), mcp: browser.mcp(), mcpServers: f.mcpServers, odata: data.odata() });
+    if (f.menuItems) {
+      await mkdir(cfg.KB_DIR, { recursive: true });
+      await writeFile(join(cfg.KB_DIR, MENU_ITEM_FILE), JSON.stringify(f.menuItems), 'utf8');
+    }
+    const orchestrator = new AgentOrchestrator({ cfg, llm: opts.llm ?? run.llm(), mcp: run.mcp(), mcpServers: f.mcpServers, odata: run.odata() });
     const result = await orchestrator.runTestCase(structuredClone(f.testCase));
     if (!opts.llm) {
-      if (model.unused()) divergences.push(`${model.unused()} recorded model answer(s) were not used`);
-      if (browser.unused()) divergences.push(`${browser.unused()} recorded browser call(s) were not made`);
-      if (data.unused()) divergences.push(`${data.unused()} recorded OData quer(ies) were not made`);
+      if (run.unused('model')) divergences.push(`${run.unused('model')} recorded model answer(s) were not used`);
+      if (run.unused('tool')) divergences.push(`${run.unused('tool')} recorded browser call(s) were not made`);
+      if (run.unused('odata')) divergences.push(`${run.unused('odata')} recorded OData quer(ies) were not made`);
     }
     return { verdict: verdictOf(result), divergences };
   } catch (e) {

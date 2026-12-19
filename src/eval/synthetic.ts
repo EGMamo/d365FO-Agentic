@@ -215,7 +215,7 @@ async function capture(s: Scenario): Promise<Fixture> {
     const mcpServers = ['playwright', 'learn'];
     const result = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers, odata }).runTestCase(structuredClone(s.testCase));
     result.finishedAt = CAPTURED_AT;
-    const { fixture, report } = scrubCapture(recorder.capture(s.testCase, result, cfg, mcpServers), { expect: s.expect, note: s.note, id: `synthetic-${s.id}`, terms: [{ term: 'Fabrikam', replacement: 'Supplier Co' }, { term: 'FAB-0042', replacement: 'V-0001' }] });
+    const { fixture, report } = scrubCapture(await recorder.capture(s.testCase, result, cfg, mcpServers), { expect: s.expect, note: s.note, id: `synthetic-${s.id}`, terms: [{ term: 'Fabrikam', replacement: 'Supplier Co' }, { term: 'FAB-0042', replacement: 'V-0001' }] });
     if (report.leaks.length) throw new Error(`Scrubbing left ${report.leaks.join(', ')} in ${s.id}`);
     return { ...fixture, synthetic: true };
   } finally {
