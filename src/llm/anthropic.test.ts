@@ -10,7 +10,7 @@ import type { LlmMessage } from './types.js';
 
 type Captured = { system?: Array<Record<string, unknown>>; messages: Array<{ role: string; content: unknown }>; tools: unknown[] };
 
-function provider(opts: { promptCache?: boolean }, usage: Record<string, number> = { input_tokens: 10, output_tokens: 5 }) {
+function provider(opts: { promptCache?: boolean; model?: string; temperature?: number; effort?: 'low' | 'high' }, usage: Record<string, number> = { input_tokens: 10, output_tokens: 5 }) {
   const seen: Captured[] = [];
   const client = {
     messages: {
@@ -156,5 +156,44 @@ describe('custom Claude API URL', () => {
     assert.deepEqual([noList.reachable, noList.authorized, noList.models], [true, true, []]);
     const down = await checkAnthropicEndpoint('https://gw.example', { apiKey: 'k' }, 1000, (async () => { throw Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); }) as never);
     assert.deepEqual([down.reachable, down.detail], [false, 'ECONNREFUSED']);
+  });
+});
+
+describe('anthropic request fields for current models', () => {
+  it('sends no temperature to a model that rejects it, and keeps it for an earlier model', async () => {
+    const current = provider({ model: 'claude-opus-5-5', temperature: 0.1 });
+    await current.llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    assert.ok(!('temperature' in current.seen[0]));
+    const earlier = provider({ model: 'claude-opus-4-5-20251101', temperature: undefined });
+    await earlier.llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    assert.equal((earlier.seen[0] as unknown as Record<string, unknown>).temperature, 0.1);
+  });
+
+  it('sends effort only to models that support it, and a request effort wins over the configured one', async () => {
+    const current = provider({ model: 'claude-opus-5-5', effort: 'high' });
+    await current.llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    await current.llm.complete({ messages: [{ role: 'user', content: 'hi' }], effort: 'low' });
+    assert.deepEqual((current.seen[0] as unknown as Record<string, unknown>).output_config, { effort: 'high' });
+    assert.deepEqual((current.seen[1] as unknown as Record<string, unknown>).output_config, { effort: 'low' });
+    const gateway = provider({ model: 'company-default', effort: 'high' });
+    await gateway.llm.complete({ messages: [{ role: 'user', content: 'hi' }], effort: 'low' });
+    assert.ok(!('output_config' in gateway.seen[0]));
+  });
+
+  it('reports a safety refusal as its own stop reason', async () => {
+    const client = { messages: { async create() { return { content: [], stop_reason: 'refusal', usage: { input_tokens: 1, output_tokens: 0 } }; } } };
+    const llm = new AnthropicProvider({ apiKey: 'k', model: 'claude-opus-5-5', maxTokens: 10, client: client as never });
+    const answer = await llm.complete({ messages: [{ role: 'user', content: 'hi' }] });
+    assert.equal(answer.stopReason, 'refusal');
+    assert.equal(answer.text, '');
+  });
+
+  it('defaults to a current model and room for thinking', () => {
+    const cfg = parseConfig({});
+    assert.equal(cfg.LLM_MODEL, 'claude-opus-5-5');
+    assert.equal(cfg.LLM_MAX_TOKENS, 16000);
+    assert.equal(cfg.LLM_TEMPERATURE, undefined);
+    assert.equal(parseConfig({ LLM_EFFORT: ' High ' }).LLM_EFFORT, 'high');
+    assert.throws(() => parseConfig({ LLM_EFFORT: 'extreme' }));
   });
 });

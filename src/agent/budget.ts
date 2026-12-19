@@ -94,7 +94,9 @@ export async function planBudget(
       system: 'You size the time and token budget of automated test runs. Answer only by calling set_budget.',
       messages: [{ role: 'user', content: budgetPrompt(tc) }],
       tools: [BUDGET_TOOL],
-      maxTokens: 400,
+      // Room for the model to think before it answers: current models always think, and a cut-off answer is no answer.
+      maxTokens: 2048,
+      effort: 'low',
       signal,
     });
     const call = response.toolCalls.find((c) => c.name === BUDGET_TOOL.name);

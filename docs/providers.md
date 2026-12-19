@@ -5,12 +5,20 @@ Chat and Tests share the connection under **Settings → AI connection**. You ca
 1. Choose **Claude (Anthropic)** for the Messages API or **Local or OpenAI-compatible** for a chat completions endpoint that supports function calling.
 2. Leave **API URL** empty for Anthropic. For a company gateway use HTTPS. A server running on your own computer can use HTTP on loopback, such as `http://127.0.0.1:11434/v1`.
 3. Enter the **API key or token** accepted by that endpoint. The app requires a value even for a local server with authentication turned off. In that case, enter `local`. Under **Advanced connection settings**, use **Gateway bearer token** for gateways that expect `Authorization: Bearer`. This token takes precedence over the API key with the OpenAI-compatible format.
-4. Choose **Discover models** or enter the exact **Model** name the endpoint provides. The default for Claude is `claude-opus-4-5-20251101`.
+4. Choose **Discover models** or enter the exact **Model** name the endpoint provides. The default for Claude is `claude-opus-5-5`. Claude Opus 4.5 retires on 22 January 2027; **Test connection** and `doctor` warn while it is selected.
 5. Choose **Save**, then **Test connection** to send a real model request. Save errors preserve your entries.
 
 The Claude format sends requests to `POST <url>/v1/messages`. The OpenAI-compatible format uses `POST <url>/v1/chat/completions` with a bearer token. You can paste a base address or the full endpoint for the selected format.
 
 The desktop stores the connection in `ai.env` in the agent's private settings folder. Secret values are masked when read by the settings page and redacted from Chat errors. Chat uses the same provider interface as the runner; it supports text and native function tools, not file/image/audio input. Responses are buffered until the model finishes, while status and tool progress stream to the page over SSE.
+
+### Model settings that depend on the model
+
+- **Temperature** is never sent to Claude 4.7 or later, nor to Fable or Mythos, because they reject it. Earlier Claude models get 0.1 unless `LLM_TEMPERATURE` sets another value. A gateway model name that names no Claude model gets a temperature only when `LLM_TEMPERATURE` is set, because the gateway may route it to a model that rejects one.
+- **Effort** (`LLM_EFFORT`: `low`, `medium`, `high`, `xhigh` or `max`) sets thinking depth for test runs and Chat on the Claude format, for models that support it. Unset, the model's own default applies (`medium` on Claude Opus 5.5). Placeholder checks, budget sizing and **Test connection** always ask for `low`. The OpenAI-compatible format sends no effort, because gateways translate it differently.
+- **Tool choice:** through the OpenAI-compatible format, tools are normally required on each turn. For Claude Opus 5.5, Sonnet 5.5 and Fable 5.1 or later, which reject a forced tool choice, the app sends `auto` instead.
+- **Max tokens** defaults to 16,000, which leaves room for the thinking current models always do.
+- A **safety refusal** from the model ends a test case as blocked, with the reason, and Chat says the model declined.
 
 For the CLI, use `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN`, `LLM_API_FORMAT` (`anthropic` or `openai`) and `LLM_MODEL` in `.env`. Real process variables always take precedence.
 

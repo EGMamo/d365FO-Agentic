@@ -52,6 +52,9 @@ export class ChatService {
       }
       // A provider that ignores its signal must not persist an answer after the user pressed Stop.
       signal?.throwIfAborted();
+      if (answer.stopReason === 'refusal' && !answer.toolCalls.length && !answer.text.trim()) {
+        throw new ProfileError('The model declined to answer this message. Rephrase it and try again.', 502);
+      }
       if (!answer.toolCalls.length && !answer.text.trim()) throw new ProfileError('The model returned an empty answer. Try again.', 502);
       conversation = await repository.append(id, [{ role: 'assistant', content: answer.text, ...(answer.toolCalls.length ? { toolCalls: answer.toolCalls } : {}) }]);
       publish({ type: 'message', conversation });
