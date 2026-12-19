@@ -33,8 +33,10 @@ run `npm run eval:fixtures`.
    d365fo-agent run --local examples/testcases --case TC-1234 --capture .eval-captures
    ```
 
-   Each finished case is saved as its own file, readable only by you. The file holds business data from the
-   environment. Capture turns off learned pages and replay-first so the run can be replayed the same way.
+   Each finished case is saved as its own file, readable only by you. Configured passwords, keys and tokens are
+   replaced with `[secret]` as the file is written, but it still holds business data from the environment. Capture
+   turns off learned pages and replay-first so the run can be replayed the same way, and keeps your custom
+   `menu-items.json` so page names resolve the same way.
 
 2. Decide the right verdict for that run. Look at the report and the screenshots: did the case really pass, fail, or
    could it not run? The captured verdict may be wrong; that is what the check is for.
@@ -61,6 +63,8 @@ run `npm run eval:fixtures`.
    ```
 
    `--keep` keeps a word that looks like test data but must stay, such as an F&O label used as a value.
+   The fixture is named after the case, its data row and the capture time, so runs of one case stay apart. An
+   existing fixture is never replaced unless you add `--force`.
 
 4. Read the fixture before you share it. Then run `d365fo-agent eval` and check it replays to the expected verdict.
 
@@ -89,6 +93,7 @@ recording gets the closest recorded result or an error, so read accuracy and fal
 
 ## Limits
 
+- Replay is strict about order: model answers, browser calls and OData queries must come in the recorded order.
 - Waiting on the F&O splash screen depends on time, so a run that hit it may replay with a different number of
   snapshots. It shows as a divergence.
 - A fixture holds no screenshots, so a model that needs to see the page image in `--with-model` mode sees only the

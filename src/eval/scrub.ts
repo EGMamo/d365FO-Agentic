@@ -1,6 +1,7 @@
 import { TOKEN_PATTERNS } from '../d365fo/login.js';
 import type { StepStatus } from '../testing/types.js';
-import type { Capture, Fixture } from './fixture.js';
+import { recordingName } from './record.js';
+import { secretForms, SECRET_PLACEHOLDER, stringsIn, type Capture, type Fixture } from './fixture.js';
 
 /**
  * Turns a raw capture into a fixture that can be shared: names of the environment, the account, the company,
@@ -10,7 +11,7 @@ import type { Capture, Fixture } from './fixture.js';
 export interface ScrubOptions {
   expect: StepStatus;
   note?: string;
-  /** Fixture id; the scrubbed case id by default. */
+  /** Fixture id; by default the scrubbed case id with its data row and capture time, so runs of one case stay apart. */
   id?: string;
   /** More words to replace: customer names, vendor names, item numbers. `replacement` is generated when absent. */
   terms?: Array<{ term: string; replacement?: string }>;
@@ -147,7 +148,7 @@ export function scrubCapture(capture: Capture, opts: ScrubOptions): { fixture: F
   };
   const ctx = capture.context ?? {};
 
-  for (const s of opts.secrets ?? []) add(s, '[secret]', 'secret value', 4);
+  for (const s of opts.secrets ?? []) for (const form of secretForms(s)) add(form, SECRET_PLACEHOLDER, 'secret value', 4);
   const host = hostOf(ctx.d365BaseUrl);
   add(host, 'fno-env.sandbox.operations.dynamics.com', 'F&O host');
   add(host?.split('.')[0], 'fno-env', 'F&O environment name', 4);
@@ -165,13 +166,17 @@ export function scrubCapture(capture: Capture, opts: ScrubOptions): { fixture: F
   const fixture: Fixture = {
     kind: 'fixture',
     ...scrubbed,
-    id: opts.id?.trim() || scrubbed.testCase.id,
+    id: opts.id?.trim() || recordingName(scrubbed.testCase.id, scrubbed.capturedAt, scrubbed.testCase.parameters?.row),
     title: scrubbed.testCase.title,
     expected: { outcome: opts.expect, ...(opts.note ? { note: r.text(opts.note) } : {}) },
   };
 
-  const json = JSON.stringify(fixture);
-  const leaks = [...new Set(r.terms.filter((t) => new RegExp(t.pattern.source, 'i').test(json)).map((t) => t.label))];
+  // Each string as it is, not as JSON: a value with quotes or backslashes is escaped differently in the file.
+  const texts = stringsIn(fixture);
+  const leaks = [...new Set(r.terms.filter((t) => {
+    const p = new RegExp(t.pattern.source, 'i');
+    return texts.some((x) => p.test(x));
+  }).map((t) => t.label))];
   const replaced = [...r.counts].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count);
   return { fixture, report: { replaced, leaks, imagesRemoved: r.imagesRemoved } };
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -8,7 +8,7 @@ import { parseConfig, type AppConfig } from '../config/index.js';
 import { capturingOrchestrator } from '../core/runner.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import { scrubFile, secretValues } from './commands.js';
-import { behaviourConfig, fixtureProblem, loadFixtures, type Capture, type Fixture } from './fixture.js';
+import { behaviourConfig, fixtureProblem, loadFixtures, stringsIn, type Capture, type Fixture } from './fixture.js';
 import { EvalRecorder } from './record.js';
 import { evalFailed, replayFixture, runEval } from './replay.js';
 import { parseTerms, scrubCapture } from './scrub.js';
@@ -86,9 +86,12 @@ describe('recording', () => {
   it('keeps only behaviour settings, never secrets, paths or accounts', () => {
     const cfg = baseCfg('/tmp/x', { ANTHROPIC_API_KEY: 'sk-ant-xyz', AZDO_PAT: 'pat', AGENT_REPLAY_DIR: '/r', LLM_MODEL: 'claude-opus-5-5' });
     const kept = behaviourConfig(cfg) as Record<string, unknown>;
-    for (const key of ['ANTHROPIC_API_KEY', 'AZDO_PAT', 'D365_PASSWORD', 'D365_USERNAME', 'REPORT_DIR', 'KB_DIR', 'AGENT_REPLAY_DIR', 'AGENT_LEARN_PAGES']) {
+    for (const key of ['ANTHROPIC_API_KEY', 'AZDO_PAT', 'REPORT_DIR', 'KB_DIR', 'AGENT_REPLAY_DIR', 'AGENT_LEARN_PAGES']) {
       assert.equal(key in kept, false, key);
     }
+    // A replay signs in as the run did: the user name is scrubbed later, the password is only a placeholder.
+    assert.equal(kept.D365_USERNAME, 'qa.lead@acme.com');
+    assert.equal(kept.D365_PASSWORD, '[secret]');
     assert.equal(kept.D365_COMPANY, 'ACME');
     assert.equal(kept.LLM_MODEL, 'claude-opus-5-5');
     assert.equal(kept.AGENT_PREFLIGHT, 'off');
@@ -100,12 +103,28 @@ describe('recording', () => {
     await assert.rejects(llm.complete({ messages: [] }), /overloaded/);
     const mcp = recorder.mcp({ async listTools() { return []; }, async callTool() { throw new Error('MCP error -32001: Request timed out'); } });
     await assert.rejects(mcp.callTool('playwright', 'browser_click', { ref: 'e1' }), /timed out/);
-    const capture = recorder.capture({ id: '1', source: 'local', title: 't', steps: [] }, { outcome: 'blocked', steps: [], finishedAt: 'now' } as never, baseCfg('/tmp/x'), []);
+    const capture = await recorder.capture({ id: '1', source: 'local', title: 't', steps: [] }, { outcome: 'blocked', steps: [], finishedAt: 'now' } as never, baseCfg('/tmp/x'), []);
     assert.deepEqual(capture.events, [
       { type: 'model', error: { name: 'Error', message: 'overloaded', status: 529 } },
       { type: 'tool', server: 'playwright', tool: 'browser_click', args: { ref: 'e1' }, error: { name: 'Error', message: 'MCP error -32001: Request timed out' } },
     ]);
     assert.equal(capture.context.username, 'qa.lead@acme.com');
+  });
+
+  it('keeps no configured secret in a capture, also where code embeds it escaped, and keeps the menu overlay', async () => {
+    const dir = await tmp();
+    await mkdir(join(dir, 'kb'), { recursive: true });
+    await writeFile(join(dir, 'kb', 'menu-items.json'), JSON.stringify([{ mi: 'AcmeOrders', label: 'Acme orders' }]));
+    const password = 'p"a\\ss-word';
+    const cfg = baseCfg(dir, { D365_PASSWORD: password, ANTHROPIC_API_KEY: 'sk-ant-abcdef' });
+    const recorder = new EvalRecorder();
+    const mcp = recorder.mcp({ async listTools() { return []; }, async callTool() { return { content: 'ok', isError: false }; } });
+    await mcp.callTool('playwright', 'browser_run_code', { code: `fill(${JSON.stringify({ value: password })}) key sk-ant-abcdef` });
+    const capture = await recorder.capture({ id: '1', source: 'local', title: 't', steps: [] }, { outcome: 'passed', steps: [], finishedAt: 'now' } as never, cfg, []);
+    const text = stringsIn(capture).join('\n');
+    for (const form of [password, JSON.stringify(password).slice(1, -1), 'sk-ant-abcdef']) assert.equal(text.includes(form), false, form);
+    assert.match(text, /fill\(\{"value":"\[secret\]"\}\) key \[secret\]/);
+    assert.deepEqual(capture.menuItems, [{ mi: 'AcmeOrders', label: 'Acme orders' }]);
   });
 
   it('`run --capture` saves one private file per finished case', async () => {
@@ -163,6 +182,21 @@ describe('scrubbing', () => {
     assert.deepEqual(report.leaks, []);
   });
 
+  it('replaces a secret that appears JSON-escaped', () => {
+    const secret = 'pa"ss\\word';
+    const escaped = JSON.stringify(secret).slice(1, -1);
+    const capture = {
+      kind: 'capture', version: 1, capturedAt: '2026-12-19T00:00:00.000Z', testCase: { id: 'X', source: 'local', title: 't', steps: [] }, config: {}, mcpServers: [], tools: {},
+      events: [{ type: 'tool', server: 'playwright', tool: 'browser_run_code', args: { code: `type("${escaped}")` }, result: { content: secret, isError: false } }],
+      observed: { outcome: 'passed', steps: [] }, context: {},
+    } as unknown as Capture;
+    const { fixture, report } = scrubCapture(capture, { expect: 'passed', secrets: [secret] });
+    const text = stringsIn(fixture).join('\n');
+    assert.equal(text.includes(escaped), false);
+    assert.equal(text.includes(secret), false);
+    assert.deepEqual(report.leaks, []);
+  });
+
   it('reads terms files', () => {
     assert.deepEqual(parseTerms('# customers\nContoso Ltd => Customer A\n\nFabrikam\n'), [{ term: 'Contoso Ltd', replacement: 'Customer A' }, { term: 'Fabrikam' }]);
   });
@@ -175,6 +209,10 @@ describe('scrubbing', () => {
     assert.equal(file, join(dir, 'fx', 'sales-order.json'));
     const [loaded] = await loadFixtures(join(dir, 'fx'));
     assert.equal(loaded.fixture?.expected.outcome, 'passed');
+    await assert.rejects(scrubFile(input, { expect: 'passed', out: join(dir, 'fx'), id: 'sales order' }), /already exists.*--force/);
+    await scrubFile(input, { expect: 'failed', out: join(dir, 'fx'), id: 'sales order', force: true });
+    const { file: named } = await scrubFile(input, { expect: 'passed', out: join(dir, 'fx') });
+    assert.match(named, /SO-1-\d{14}\.json$/);
     await assert.rejects(scrubFile(input, { expect: 'green' }), /--expect takes/);
     await assert.rejects(scrubFile(file, { expect: 'passed' }), /not a capture/);
     assert.deepEqual(secretValues({ D365_PASSWORD: 'p', ANTHROPIC_API_KEY: 'k', D365_COMPANY: 'USMF' } as Partial<AppConfig>).sort(), ['k', 'p']);
@@ -204,6 +242,14 @@ describe('replay', () => {
     for (const e of changed.events) if (e.type === 'model' && e.response?.toolCalls[0]?.name === 'playwright__browser_snapshot') e.response.toolCalls[0].arguments = { filename: 'x' };
     const r = await replayFixture(changed);
     assert.match(r.divergences.join('\n'), /browser_snapshot was called with \{"filename":"x"\}/);
+  });
+
+  it('reports calls made out of the recorded order', async () => {
+    const f = await fixture();
+    const tool = f.events.findIndex((e) => e.type === 'tool');
+    const moved = [...f.events.slice(0, tool), ...f.events.slice(tool + 1), f.events[tool]];
+    const r = await replayFixture({ ...f, events: moved });
+    assert.match(r.divergences.join('\n'), /browser_snapshot \{\} came before model answer report_step, against the recorded order/);
   });
 
   it('reports a run that needs more model answers than were recorded', async () => {

@@ -1,11 +1,12 @@
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppConfig } from '../config/index.js';
+import { MENU_ITEM_FILE } from '../d365fo/navigation.js';
 import type { ODataClient } from '../d365fo/odata.js';
 import type { LlmProvider } from '../llm/types.js';
 import type { McpTools, McpToolDescriptor } from '../mcp/manager.js';
 import type { TestCase, TestResult } from '../testing/types.js';
-import { behaviourConfig, errorRecord, EVAL_VERSION, verdictOf, type Capture, type CaptureContext, type EvalEvent } from './fixture.js';
+import { behaviourConfig, errorRecord, EVAL_VERSION, redactDeep, secretValues, verdictOf, type Capture, type CaptureContext, type EvalEvent } from './fixture.js';
 
 type OData = Pick<ODataClient, 'query'>;
 
@@ -75,8 +76,13 @@ export class EvalRecorder {
     };
   }
 
-  capture(tc: TestCase, result: TestResult, cfg: AppConfig, mcpServers: string[]): Capture {
-    return {
+  /**
+   * The case's recording. Configured secrets (passwords, keys, tokens) are replaced here already, in every form,
+   * so not even the raw capture holds them; the business data stays until `eval-scrub`.
+   */
+  async capture(tc: TestCase, result: TestResult, cfg: AppConfig, mcpServers: string[]): Promise<Capture> {
+    const menuItems = await customMenuItems(cfg.KB_DIR);
+    return redactDeep({
       kind: 'capture',
       version: EVAL_VERSION,
       capturedAt: result.finishedAt,
@@ -84,10 +90,21 @@ export class EvalRecorder {
       config: behaviourConfig(cfg),
       mcpServers: [...mcpServers],
       tools: Object.fromEntries(this.tools),
+      ...(menuItems ? { menuItems } : {}),
       events: this.events,
       observed: verdictOf(result),
       context: captureContext(cfg),
-    };
+    } satisfies Capture, secretValues(cfg));
+  }
+}
+
+/** The menu-item overlay the run read, so a replay resolves page names the same way. */
+async function customMenuItems(kbDir: string | undefined): Promise<unknown[] | undefined> {
+  try {
+    const raw = JSON.parse(await readFile(join(kbDir ?? './knowledge', MENU_ITEM_FILE), 'utf8')) as unknown;
+    return Array.isArray(raw) ? raw : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -102,17 +119,17 @@ export function captureContext(cfg: AppConfig): CaptureContext {
   };
 }
 
-/** A file name from a case id and time: letters, digits, dots and dashes only. */
-export function captureFileName(caseId: string, at: string, row?: number): string {
+/** A recording's name from its case id, data row and time: letters, digits, dots and dashes only. */
+export function recordingName(caseId: string, at: string, row?: number): string {
   const id = caseId.replace(/[^A-Za-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'case';
   const stamp = at.replace(/[^0-9]/g, '').slice(0, 14);
-  return `${id}${row && row > 1 ? `-row${row}` : ''}-${stamp}.json`;
+  return `${id}${row && row > 1 ? `-row${row}` : ''}-${stamp}`;
 }
 
 /** Writes a capture readable only by the current user: it holds business data from the environment. */
 export async function writeCapture(dir: string, capture: Capture, row?: number): Promise<string> {
   await mkdir(dir, { recursive: true });
-  const file = join(dir, captureFileName(capture.testCase.id, capture.capturedAt, row));
+  const file = join(dir, `${recordingName(capture.testCase.id, capture.capturedAt, row)}.json`);
   await writeFile(file, JSON.stringify(capture, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   await chmod(file, 0o600).catch(() => undefined);
   return file;

@@ -1,10 +1,8 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { AppConfig } from '../config/index.js';
-import { SECRET_NAME } from '../config/dotenv-check.js';
-import { SECRET_KEYS } from '../d365fo/login.js';
 import type { StepStatus } from '../testing/types.js';
-import { isOutcome, type Capture } from './fixture.js';
+import { isOutcome, secretValues, type Capture } from './fixture.js';
 import { parseTerms, scrubCapture, type ScrubReport } from './scrub.js';
 
 export const DEFAULT_FIXTURE_DIR = 'evals/fixtures';
@@ -20,19 +18,13 @@ export interface ScrubFileOptions {
   keep?: string[];
   id?: string;
   note?: string;
+  /** Replace a fixture of the same name. */
+  force?: boolean;
   /** The current settings, for secret values to look for. */
   cfg?: Partial<AppConfig>;
 }
 
-/** Every configured value that is a credential, to make sure none ended up in a page or a model answer. */
-export function secretValues(cfg: Partial<AppConfig> = {}): string[] {
-  const values = new Set<string>();
-  for (const [key, value] of Object.entries(cfg)) {
-    if (typeof value !== 'string' || !value.trim()) continue;
-    if (SECRET_NAME.test(key) || (SECRET_KEYS as readonly string[]).includes(key)) values.add(value.trim());
-  }
-  return [...values];
-}
+export { secretValues };
 
 /**
  * Scrubs one capture into a fixture file. Refuses (writing nothing) when a known name is still in the result.
@@ -53,6 +45,8 @@ export async function scrubFile(input: string, opts: ScrubFileOptions): Promise<
   const dir = resolve(opts.out ?? fixtureDir());
   await mkdir(dir, { recursive: true });
   const file = join(dir, `${fixture.id.replace(/[^A-Za-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '') || 'fixture'}.json`);
+  const exists = await access(file).then(() => true, () => false);
+  if (exists && !opts.force) throw new Error(`Not written: ${file} already exists. Choose another --id, or add --force to replace it.`);
   await writeFile(file, JSON.stringify(fixture, null, 2) + '\n', 'utf8');
   return { file, report };
 }
