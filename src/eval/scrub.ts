@@ -1,7 +1,9 @@
+import { placeholderFreeParts } from '../agent/preflight.js';
+import { hostOf } from '../d365fo/environment.js';
 import { TOKEN_PATTERNS } from '../d365fo/login.js';
 import type { StepStatus } from '../testing/types.js';
 import { recordingName } from './record.js';
-import { secretForms, SECRET_PLACEHOLDER, stringsIn, type Capture, type Fixture } from './fixture.js';
+import { secretForms, SECRET_PLACEHOLDER, type Capture, type Fixture } from './fixture.js';
 
 /**
  * Turns a raw capture into a fixture that can be shared: names of the environment, the account, the company,
@@ -40,20 +42,12 @@ const GUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
 const BLOB = /^[A-Za-z0-9+/=\s]{2000,}$/;
 const EXAMPLE_EMAIL = /@example\.(com|org)$/i;
 
-function hostOf(url: string | undefined): string | undefined {
-  if (!url) return undefined;
-  try {
-    return new URL(url).hostname.toLowerCase();
-  } catch {
-    return undefined;
-  }
-}
-
-/** The organization name of an Azure DevOps URL (dev.azure.com/<org> or <org>.visualstudio.com). */
+/** The organization name of an Azure DevOps URL (dev.azure.com/<org> or <org>.visualstudio.com), with or without https://. */
 function azdoOrg(url: string | undefined): string | undefined {
-  if (!url) return undefined;
+  const s = url?.trim();
+  if (!s) return undefined;
   try {
-    const u = new URL(url);
+    const u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`);
     if (/\.visualstudio\.com$/i.test(u.hostname)) return u.hostname.split('.')[0];
     return u.pathname.split('/').filter(Boolean)[0];
   } catch {
@@ -119,9 +113,10 @@ class Replacer {
     return out;
   }
 
-  value(v: unknown): unknown {
+  /** `key` is the property holding `v`: the objects in a `rows` list (parameter rows, OData results) are data, keys too. */
+  value(v: unknown, key?: string): unknown {
     if (typeof v === 'string') return this.text(v);
-    if (Array.isArray(v)) return v.map((x) => this.value(x));
+    if (Array.isArray(v)) return v.map((x) => (key === 'rows' && isRecord(x) ? this.row(x) : this.value(x)));
     if (v && typeof v === 'object') {
       const o = v as Record<string, unknown>;
       // MCP image content (screenshots): the page as a picture, which cannot be scrubbed.
@@ -129,10 +124,28 @@ class Replacer {
         this.imagesRemoved++;
         return { type: 'text', text: '[image removed by eval-scrub]' };
       }
-      return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, this.value(x)]));
+      return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, this.value(x, k)]));
     }
     return v;
   }
+
+  /** A data row: its keys are parameter names or OData field names, which can name a customer as well as a value can. */
+  private row(o: Record<string, unknown>): Record<string, unknown> {
+    return Object.fromEntries(Object.entries(o).map(([k, x]) => [this.text(k), this.value(x, k)]));
+  }
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** Every string in the fixture, and the keys of its data rows, as the leak check must see them. */
+function textsIn(v: unknown, key?: string, out: string[] = []): string[] {
+  if (typeof v === 'string') out.push(v);
+  else if (Array.isArray(v)) for (const x of v) {
+    if (key === 'rows' && isRecord(x)) out.push(...Object.keys(x));
+    textsIn(x, undefined, out);
+  }
+  else if (isRecord(v)) for (const [k, x] of Object.entries(v)) textsIn(x, k, out);
+  return out;
 }
 
 /** Test data values of the case: every parameter row, and values carried from earlier cases. */
@@ -141,7 +154,10 @@ function dataValues(c: Capture): string[] {
   const values = new Set<string>();
   for (const table of tc.parameterData ?? []) for (const row of table.rows) for (const v of Object.values(row)) values.add(v);
   for (const p of tc.priorValues ?? []) values.add(p.value);
-  return [...values].map((v) => v.trim()).filter((v) => v.length >= 4 || (v.length >= 3 && !/^\d+$/.test(v)));
+  // An unfilled value (`TBC - confirm Fabrikam group`) must still read as one after scrubbing, or preflight treats the
+  // case differently on replay: only the text around the marker is replaced.
+  const parts = [...values].flatMap((v) => placeholderFreeParts(v));
+  return [...new Set(parts)].filter((v) => v.length >= 4 || (v.length >= 3 && !/^\d+$/.test(v)));
 }
 
 export function scrubCapture(capture: Capture, opts: ScrubOptions): { fixture: Fixture; report: ScrubReport } {
@@ -178,7 +194,7 @@ export function scrubCapture(capture: Capture, opts: ScrubOptions): { fixture: F
   };
 
   // Each string as it is, not as JSON: a value with quotes or backslashes is escaped differently in the file.
-  const texts = stringsIn(fixture);
+  const texts = textsIn(fixture);
   const leaks = [...new Set(r.terms.filter((t) => {
     const p = new RegExp(t.pattern.source, 'i');
     return texts.some((x) => p.test(x));
