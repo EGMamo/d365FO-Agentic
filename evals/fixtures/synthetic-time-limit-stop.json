@@ -1,0 +1,298 @@
+{
+  "kind": "fixture",
+  "version": 1,
+  "capturedAt": "2026-12-19T00:00:00.000Z",
+  "testCase": {
+    "id": "SYN-AP-003",
+    "source": "local",
+    "title": "Post a vendor invoice for V-0001",
+    "steps": [
+      {
+        "index": 1,
+        "action": "Open Pending vendor invoices and click New"
+      },
+      {
+        "index": 2,
+        "action": "Enter vendor V-0001 and invoice number Value1"
+      },
+      {
+        "index": 3,
+        "action": "Post the invoice",
+        "expected": "Invoice Value1 is posted"
+      }
+    ],
+    "parameterData": [
+      {
+        "names": [
+          "Invoice"
+        ],
+        "rows": [
+          {
+            "Invoice": "Value1"
+          }
+        ]
+      }
+    ]
+  },
+  "config": {
+    "LLM_PROVIDER": "anthropic",
+    "LLM_MODEL": "claude-opus-5-5",
+    "LLM_MAX_TOKENS": 16000,
+    "LLM_API_FORMAT": "anthropic",
+    "D365_COMPANY": "CO01",
+    "AGENT_ODATA": true,
+    "AGENT_D365_MCP": true,
+    "PW_TRACE": "off",
+    "PW_ACTION_TIMEOUT_MS": 15000,
+    "AGENT_DRY_RUN": false,
+    "AGENT_RECORD_TESTS": false,
+    "AGENT_VERBOSE": false,
+    "AGENT_MAX_STEPS": 40,
+    "AGENT_TOOL_TIMEOUT_MS": 60000,
+    "AGENT_NAV_TIMEOUT_MS": 90000,
+    "AGENT_MAX_REPEATED_CALLS": 3,
+    "AGENT_MAX_CONSECUTIVE_ERRORS": 5,
+    "AGENT_MAX_UNREACHABLE_TARGETS": 3,
+    "AGENT_STOP_ON_AUTH_FAILURE": true,
+    "AGENT_ALLOW_DESTRUCTIVE": false,
+    "AGENT_FNO_AUTO_WAIT": false,
+    "AGENT_SLIM_SNAPSHOTS": true,
+    "AGENT_CONTEXT_KEEP_RECENT": 3,
+    "AGENT_AUTO_BUDGET": false,
+    "AGENT_PREFLIGHT": "off",
+    "AGENT_IGNORE_USER_ROLE": true,
+    "AGENT_FILL_FROM_ERP": true,
+    "AGENT_JUDGE_UNSET": true,
+    "AGENT_DISCARD_UNSAVED": true,
+    "AGENT_ALLOW_PRODUCTION": false,
+    "AGENT_ALLOWED_HOSTS": [],
+    "AGENT_ALLOWED_TOOLS_EXTRA": [],
+    "D365_BASE_URL": "https://fno-env.sandbox.operations.dynamics.com",
+    "AGENT_TEST_TIMEOUT_MS": 60000,
+    "D365_USERNAME": "tester@example.com"
+  },
+  "mcpServers": [
+    "playwright",
+    "learn"
+  ],
+  "tools": {
+    "playwright": [
+      {
+        "server": "playwright",
+        "name": "browser_navigate",
+        "description": "Browser: navigate",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "server": "playwright",
+        "name": "browser_snapshot",
+        "description": "Browser: snapshot",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "server": "playwright",
+        "name": "browser_click",
+        "description": "Browser: click",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "server": "playwright",
+        "name": "browser_type",
+        "description": "Browser: type",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "server": "playwright",
+        "name": "browser_wait_for",
+        "description": "Browser: wait_for",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    ],
+    "learn": []
+  },
+  "toolsListedAt": {
+    "playwright": 25000,
+    "learn": 50000
+  },
+  "events": [
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_49",
+            "name": "playwright__browser_navigate",
+            "arguments": {
+              "url": "https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendInvoiceListPage"
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 75000
+    },
+    {
+      "type": "tool",
+      "server": "playwright",
+      "tool": "browser_navigate",
+      "args": {
+        "url": "https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendInvoiceListPage"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- textbox \"Vendor account\" [ref=e20]\n- grid \"Vendors\" [ref=e30]\n```"
+          }
+        ],
+        "isError": false
+      },
+      "at": 100000
+    },
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_50",
+            "name": "playwright__browser_click",
+            "arguments": {
+              "element": "New",
+              "ref": "e12"
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 125000
+    },
+    {
+      "type": "tool",
+      "server": "playwright",
+      "tool": "browser_click",
+      "args": {
+        "element": "New",
+        "ref": "e12"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- textbox \"Vendor account\" [ref=e20]\n- grid \"Vendors\" [ref=e30]\n```"
+          }
+        ],
+        "isError": false
+      },
+      "at": 150000
+    },
+    {
+      "type": "tool",
+      "server": "playwright",
+      "tool": "browser_press_key",
+      "args": {
+        "key": "Control+Shift+F5"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- textbox \"Vendor account\" [ref=e20]\n- grid \"Vendors\" [ref=e30]\n```"
+          }
+        ],
+        "isError": false
+      },
+      "at": 175000
+    },
+    {
+      "type": "tool",
+      "server": "playwright",
+      "tool": "browser_wait_for",
+      "args": {
+        "textGone": "Please wait"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- textbox \"Vendor account\" [ref=e20]\n- grid \"Vendors\" [ref=e30]\n```"
+          }
+        ],
+        "isError": false
+      },
+      "at": 200000
+    },
+    {
+      "type": "tool",
+      "server": "playwright",
+      "tool": "browser_press_key",
+      "args": {
+        "key": "Alt+Shift+Q"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- textbox \"Vendor account\" [ref=e20]\n- grid \"Vendors\" [ref=e30]\n```"
+          }
+        ],
+        "isError": false
+      },
+      "at": 225000
+    },
+    {
+      "type": "tool",
+      "server": "playwright",
+      "tool": "browser_wait_for",
+      "args": {
+        "textGone": "Please wait"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- textbox \"Vendor account\" [ref=e20]\n- grid \"Vendors\" [ref=e30]\n```"
+          }
+        ],
+        "isError": false
+      },
+      "at": 250000
+    }
+  ],
+  "observed": {
+    "outcome": "blocked",
+    "steps": [],
+    "errorMessage": "Agent stopped: the test ran for 100s, over its 60s limit (AGENT_TEST_TIMEOUT_MS)."
+  },
+  "id": "synthetic-time-limit-stop",
+  "title": "Post a vendor invoice for V-0001",
+  "expected": {
+    "outcome": "blocked",
+    "note": "Each page takes 25 s and the case has one minute: it stops on the time limit before it is finished, so it cannot pass."
+  },
+  "synthetic": true
+}

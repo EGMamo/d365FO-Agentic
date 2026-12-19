@@ -29,6 +29,9 @@ import { DEFAULT_PORT, findRunningUi, loadOrCreateToken, startUiServer } from '.
 import { openBrowser } from '../ui/open.js';
 import { configureNetwork, redactProxy } from '../net/network.js';
 import { readReplayResults, replayTestResults, startReplay } from '../replay/replay.js';
+import { createLlmProvider } from '../llm/index.js';
+import { describeScrub, fixtureDir, modelSettings, scrubFile } from '../eval/commands.js';
+import { evalFailed, formatEval, runEval } from '../eval/replay.js';
 
 // Before any request: trust the OS certificate store and use HTTPS_PROXY on corporate networks.
 const network = configureNetwork();
@@ -246,6 +249,7 @@ program
   .option('--upload', 'Upload results to Azure DevOps after the run')
   .option('--probe-session', 'Before running tests, verify the saved D365 session with one HTTP probe and fail fast if it is expired')
   .option('--replay-first', 'Start each case from its passing recording with no model; the agent takes over only at the first step the recording cannot do or check')
+  .option('--capture <dir>', 'Also save each case\'s recording to this folder for the offline verdict check (holds business data: scrub it with eval-scrub)')
   .option('--preflight <mode>', 'Unresolved placeholders (TBC) for existing data: block = end the case blocked before it runs (default), partial = run only the other steps, off = no check')
   .action(async (opts: {
     plan?: string;
@@ -265,6 +269,7 @@ program
     probeSession?: boolean;
     preflight?: string;
     replayFirst?: boolean;
+    capture?: string;
   }) => {
     const cfg = loadConfig();
     const runStartedAt = new Date().toISOString();
@@ -339,6 +344,7 @@ program
         signal: interrupt.signal,
         dryRun: cfg.AGENT_DRY_RUN,
         upload: opts.upload,
+        ...(opts.capture ? { capture: opts.capture } : {}),
       });
     } finally {
       process.off('SIGINT', onStop);
@@ -414,6 +420,56 @@ program
     }
     if (interrupt.signal.aborted) process.exitCode = stopCode;
     else if (code !== 0 || !rows.length) process.exitCode = code === 0 && !rows.length ? 1 : (code ?? 1);
+  });
+
+program
+  .command('eval-scrub <capture>')
+  .description('Turn a recording from `run --capture` into a shareable verdict-check fixture: replaces environment, account, company and test data names, drops screenshots')
+  .requiredOption('--expect <outcome>', 'The verdict you know is right for this run: passed, failed, skipped or blocked')
+  .option('--out <dir>', 'Folder for the fixture (default AGENT_EVAL_DIR or evals/fixtures)')
+  .option('--terms <file>', 'More words to replace, one per line (`word => replacement` to choose the replacement)')
+  .option('--keep <words>', 'Words that look like test data but must stay (comma-separated, repeatable)', collect, [] as string[])
+  .option('--id <id>', 'Fixture id (default: the case id, data row and capture time)')
+  .option('--note <text>', 'Why the expected verdict is right, for whoever reads the fixture later')
+  .option('--force', 'Replace a fixture of the same name')
+  .action(async (input: string, opts: { expect: string; out?: string; terms?: string; keep: string[]; id?: string; note?: string; force?: boolean }) => {
+    let cfg: Partial<ReturnType<typeof loadConfig>> = {};
+    try {
+      cfg = loadConfig();
+    } catch {
+      // Settings are only used to look for secret values; scrubbing works without them.
+    }
+    const { file, report } = await scrubFile(input, {
+      expect: opts.expect, out: opts.out, termsFile: opts.terms, id: opts.id, note: opts.note, force: opts.force, cfg,
+      keep: opts.keep.flatMap((k) => k.split(',')).map((k) => k.trim()).filter(Boolean),
+    });
+    console.log(`Wrote ${file}\nReplaced:`);
+    for (const line of describeScrub(report)) console.log(line);
+    console.log('Read the fixture before sharing it: names the scrubber does not know (customers, vendors, items) need --terms.');
+  });
+
+program
+  .command('eval')
+  .description('Check recorded runs reach the verdict a person confirmed. Without --with-model it replays the recorded answers: no model, browser or network')
+  .option('--fixtures <dir>', 'Folder of fixtures (default AGENT_EVAL_DIR or evals/fixtures)')
+  .option('--with-model', 'Let the configured model drive each case again against the recorded pages (uses model calls) and report its accuracy')
+  .option('--json <file>', 'Also write the report as JSON')
+  .action(async (opts: { fixtures?: string; withModel?: boolean; json?: string }) => {
+    const dir = resolve(opts.fixtures ?? fixtureDir());
+    let llmOpts = {};
+    if (opts.withModel) {
+      const cfg = loadConfig();
+      console.log(`LLM: ${cfg.LLM_PROVIDER} (${activeModel(cfg)})`);
+      llmOpts = { llm: createLlmProvider(cfg), llmConfig: modelSettings(cfg) };
+    }
+    const report = await runEval(dir, llmOpts);
+    console.log(formatEval(report));
+    if (opts.json) {
+      await writeFile(opts.json, JSON.stringify(report, null, 2) + '\n', 'utf8');
+      console.log(`Report: ${resolve(opts.json)}`);
+    }
+    if (!report.total && !report.unusable.length) console.error(`No fixtures in ${dir}.`);
+    if (evalFailed(report) || (!report.total && !report.unusable.length)) process.exitCode = 1;
   });
 
 program

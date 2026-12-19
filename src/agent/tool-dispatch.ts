@@ -1,8 +1,8 @@
 import type { AppConfig } from '../config/index.js';
-import type { McpManager } from '../mcp/manager.js';
+import type { McpTools } from '../mcp/manager.js';
 
 export class ToolDispatcher {
-  constructor(private cfg: AppConfig, private mcp: McpManager) {}
+  constructor(private cfg: AppConfig, private mcp: McpTools) {}
   metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
   call(server: string, tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<{ content: unknown; isError: boolean }> {
     if (this.cfg.AGENT_DRY_RUN && server === 'playwright' && isMutatingBrowserTool(tool)) {

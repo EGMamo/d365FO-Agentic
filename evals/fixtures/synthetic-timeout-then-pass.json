@@ -1,0 +1,389 @@
+{
+  "kind": "fixture",
+  "version": 1,
+  "capturedAt": "2026-12-19T00:00:00.000Z",
+  "testCase": {
+    "id": "SYN-AP-001",
+    "source": "local",
+    "title": "Create a supplier for Value2",
+    "module": "Accounts payable",
+    "steps": [
+      {
+        "index": 1,
+        "action": "Open All suppliers and click New"
+      },
+      {
+        "index": 2,
+        "action": "Enter vendor account V-0001 and name Value2, then save",
+        "expected": "The supplier V-0001 is saved"
+      }
+    ],
+    "parameterData": [
+      {
+        "names": [
+          "VendorAccount",
+          "VendorName"
+        ],
+        "rows": [
+          {
+            "VendorAccount": "V-0001",
+            "VendorName": "Value2"
+          }
+        ]
+      }
+    ]
+  },
+  "config": {
+    "LLM_PROVIDER": "anthropic",
+    "LLM_MODEL": "claude-opus-5-5",
+    "LLM_MAX_TOKENS": 16000,
+    "LLM_API_FORMAT": "anthropic",
+    "D365_COMPANY": "CO01",
+    "AGENT_ODATA": true,
+    "AGENT_D365_MCP": true,
+    "PW_TRACE": "off",
+    "PW_ACTION_TIMEOUT_MS": 15000,
+    "AGENT_DRY_RUN": false,
+    "AGENT_RECORD_TESTS": false,
+    "AGENT_VERBOSE": false,
+    "AGENT_MAX_STEPS": 40,
+    "AGENT_TOOL_TIMEOUT_MS": 60000,
+    "AGENT_NAV_TIMEOUT_MS": 90000,
+    "AGENT_MAX_REPEATED_CALLS": 3,
+    "AGENT_MAX_CONSECUTIVE_ERRORS": 5,
+    "AGENT_MAX_UNREACHABLE_TARGETS": 3,
+    "AGENT_STOP_ON_AUTH_FAILURE": true,
+    "AGENT_ALLOW_DESTRUCTIVE": false,
+    "AGENT_FNO_AUTO_WAIT": false,
+    "AGENT_SLIM_SNAPSHOTS": true,
+    "AGENT_CONTEXT_KEEP_RECENT": 3,
+    "AGENT_AUTO_BUDGET": false,
+    "AGENT_PREFLIGHT": "block",
+    "AGENT_IGNORE_USER_ROLE": true,
+    "AGENT_FILL_FROM_ERP": true,
+    "AGENT_JUDGE_UNSET": true,
+    "AGENT_DISCARD_UNSAVED": true,
+    "AGENT_ALLOW_PRODUCTION": false,
+    "AGENT_ALLOWED_HOSTS": [],
+    "AGENT_ALLOWED_TOOLS_EXTRA": [],
+    "D365_BASE_URL": "https://fno-env.sandbox.operations.dynamics.com",
+    "D365_USERNAME": "tester@example.com"
+  },
+  "mcpServers": [
+    "playwright",
+    "learn"
+  ],
+  "tools": {
+    "playwright": [
+      {
+        "server": "playwright",
+        "name": "browser_navigate",
+        "description": "Browser: navigate",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "server": "playwright",
+        "name": "browser_snapshot",
+        "description": "Browser: snapshot",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "server": "playwright",
+        "name": "browser_click",
+        "description": "Browser: click",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "server": "playwright",
+        "name": "browser_type",
+        "description": "Browser: type",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "server": "playwright",
+        "name": "browser_wait_for",
+        "description": "Browser: wait_for",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    ],
+    "learn": []
+  },
+  "toolsListedAt": {
+    "playwright": 2000,
+    "learn": 4000
+  },
+  "events": [
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_41",
+            "name": "playwright__browser_navigate",
+            "arguments": {
+              "url": "https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage"
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 6000
+    },
+    {
+      "type": "tool",
+      "server": "playwright",
+      "tool": "browser_navigate",
+      "args": {
+        "url": "https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage"
+      },
+      "error": {
+        "name": "Error",
+        "message": "MCP error -32001: Request timed out"
+      },
+      "at": 8000
+    },
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_42",
+            "name": "playwright__browser_navigate",
+            "arguments": {
+              "url": "https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage"
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 10000
+    },
+    {
+      "type": "tool",
+      "server": "playwright",
+      "tool": "browser_navigate",
+      "args": {
+        "url": "https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- text \"Supplier V-0001 saved\" [ref=e40]\n```"
+          }
+        ],
+        "isError": false
+      },
+      "at": 12000
+    },
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_43",
+            "name": "playwright__browser_click",
+            "arguments": {
+              "element": "New",
+              "ref": "e12"
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 14000
+    },
+    {
+      "type": "tool",
+      "server": "playwright",
+      "tool": "browser_click",
+      "args": {
+        "element": "New",
+        "ref": "e12"
+      },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- text \"Supplier V-0001 saved\" [ref=e40]\n```"
+          }
+        ],
+        "isError": false
+      },
+      "at": 16000
+    },
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_44",
+            "name": "report_step",
+            "arguments": {
+              "index": 1,
+              "status": "passed"
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 18000
+    },
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_45",
+            "name": "begin_step",
+            "arguments": {
+              "index": 2
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 20000
+    },
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_46",
+            "name": "playwright__browser_snapshot",
+            "arguments": {}
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 22000
+    },
+    {
+      "type": "tool",
+      "server": "playwright",
+      "tool": "browser_snapshot",
+      "args": {},
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "### Page state\n- Page URL: https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage\n- Page Title: Finance and Operations\n- Page Snapshot:\n```yaml\n- button \"New\" [ref=e12]\n- text \"Supplier V-0001 saved\" [ref=e40]\n```"
+          }
+        ],
+        "isError": false
+      },
+      "at": 24000
+    },
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_47",
+            "name": "report_step",
+            "arguments": {
+              "index": 2,
+              "status": "passed",
+              "observed": "Supplier V-0001 saved",
+              "verified": true
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 26000
+    },
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_48",
+            "name": "finish_test",
+            "arguments": {
+              "outcome": "passed"
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 28000
+    }
+  ],
+  "observed": {
+    "outcome": "passed",
+    "steps": [
+      [
+        1,
+        "passed"
+      ],
+      [
+        2,
+        "passed"
+      ]
+    ]
+  },
+  "id": "synthetic-timeout-then-pass",
+  "title": "Create a supplier for Value2",
+  "expected": {
+    "outcome": "passed",
+    "note": "A navigation times out once; the retry works and the case passes with a verified result."
+  },
+  "synthetic": true
+}

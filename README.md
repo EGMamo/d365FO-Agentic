@@ -103,6 +103,7 @@ The application no longer exposes Docker studio, the Python/Open WebUI runtime, 
 - [AI connection and gateways](docs/providers.md)
 - [F&O sign-in, evidence, and safety](docs/d365fo.md)
 - [Standalone recording and replay](docs/replay.md)
+- [Offline verdict check](docs/eval.md)
 - [Learned form map](docs/self-learning.md)
 - [Sandbox validation checklist](docs/sandbox-checklist.md)
 - [License](LICENSE)
