@@ -1,6 +1,6 @@
 // Electron main process: one local Node application and one web app containing Chat, Tests, Results and Settings.
 // The shell owns packaging, navigation and native confirmations; it contains no test or Chat model logic.
-import { app, BaseWindow, dialog, ipcMain, Menu, session, shell, WebContentsView } from 'electron';
+import { app, BaseWindow, dialog, ipcMain, Menu, safeStorage, session, shell, WebContentsView } from 'electron';
 import { cpSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -38,6 +38,23 @@ function workspace() {
     cpSync(join(appDir, 'examples'), join(dir, 'examples'), { recursive: true });
   }
   return dir;
+}
+
+/**
+ * Saved keys, tokens and passwords are encrypted with the operating system's protection: DPAPI for this Windows user,
+ * or the macOS Keychain. Linux keeps them as before, because without a secret store safeStorage falls back to a
+ * fixed key that protects nothing. The asynchronous API is used: Electron 46 removes the synchronous one.
+ */
+async function secretCipher() {
+  if (process.platform !== 'win32' && process.platform !== 'darwin') return undefined;
+  if (!(await safeStorage.isAsyncEncryptionAvailable().catch(() => false))) {
+    console.warn('[settings] this computer offers no protection for saved secrets; they are saved as before');
+    return undefined;
+  }
+  return {
+    encrypt: (plain) => safeStorage.encryptStringAsync(plain),
+    decrypt: async (data) => (await safeStorage.decryptStringAsync(data)).result,
+  };
 }
 
 function guardLinks(contents) {
@@ -233,6 +250,7 @@ async function main() {
     root,
     childEnv,
     approveToolAction,
+    secretCipher: await secretCipher(),
   });
   await appView.webContents.loadURL(ui.openUrl);
   // The page chooses Settings on first use and Chat when setup is complete.
