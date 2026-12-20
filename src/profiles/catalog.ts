@@ -143,6 +143,14 @@ export const FIELD_CATALOG: FieldSpec[] = [
   },
   { group: 'AI model', key: 'ANTHROPIC_AUTH_TOKEN', label: 'Gateway bearer token', secret: true, advanced: true },
   {
+    group: 'AI model',
+    key: 'LLM_PRICE',
+    label: 'Price per million tokens (USD)',
+    placeholder: '4,20',
+    advanced: true,
+    help: 'For the cost shown in Results: input,output, optionally followed by cache read and cache write, in US dollars per million tokens. Leave empty to use Anthropic list prices for Claude models. Set it for a company gateway or a negotiated rate.',
+  },
+  {
     group: 'Azure DevOps',
     key: 'AZDO_ORG_URL',
     label: 'Organization URL',

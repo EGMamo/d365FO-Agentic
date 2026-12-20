@@ -6,7 +6,9 @@ import { basename, join, relative, resolve, sep } from 'node:path';
 import type { TestResult } from '../testing/types.js';
 import { REPORT_FILES, runId, RunHistory, totals, type RunMeta } from '../ui/history.js';
 import { atomicWrite } from '../utils/atomic.js';
-import { writeReports } from './reporters.js';
+import { runCost, writeReports } from './reporters.js';
+
+export { runCost };
 
 interface Evidence { path: string; sha256: string }
 async function digest(path: string) {
@@ -47,6 +49,7 @@ async function withExportLock(root: string, work: () => Promise<void>): Promise<
     }
   }
 }
+
 
 export class RunArchive {
   private evidence: Evidence[] = [];
@@ -128,6 +131,7 @@ export class RunArchive {
       if (row.replay?.outcome === 'passed') m.replayed++;
       return m;
     }, { durationMs: 0, modelMs: 0, turns: 0, browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0, replays: 0, replayed: 0 });
+    Object.assign(metrics, runCost(results));
     await this.checkpoint(meta.status, { metrics, resultsHash: await digest(paths.json) });
     await atomicWrite(join(this.dir, 'meta.json'), JSON.stringify({ ...meta, id: this.id, totals: totals(results), metrics }, null, 2));
     if (opts?.publishLatest !== false) {

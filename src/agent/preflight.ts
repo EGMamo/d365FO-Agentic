@@ -1,3 +1,4 @@
+import { addCall, type ModelPrice } from '../llm/pricing.js';
 import type { LlmProvider, LlmTool } from '../llm/types.js';
 import type { CaseUsage, StepResult, TestCase } from '../testing/types.js';
 
@@ -23,6 +24,8 @@ export interface PreflightOptions {
   fillFromErp?: boolean;
   /** Test environment: the agent decides what a case leaves unset. Only a value an earlier case creates, or a secret, is missing; unset expected results are the agent's to judge. */
   judge?: boolean;
+  /** Prices for the cost estimate of the check's model call. */
+  price?: ModelPrice;
 }
 
 export interface Placeholder {
@@ -237,11 +240,7 @@ export async function preflightCase(tc: TestCase, llm: LlmProvider, signal?: Abo
   const maxTokens = Math.min(8192, 2048 + unique.length * 100);
   const response = await llm.complete({ system: classifySystem(opts), messages: [{ role: 'user', content: prompt }], tools: [CLASSIFY_TOOL], maxTokens, effort: 'low', signal });
   usage.modelMs = Date.now() - askedAt;
-  usage.turns = 1;
-  usage.inputTokens = response.usage?.inputTokens ?? 0;
-  usage.outputTokens = response.usage?.outputTokens ?? 0;
-  usage.cacheReadTokens = response.usage?.cacheReadTokens ?? 0;
-  usage.cacheWriteTokens = response.usage?.cacheWriteTokens ?? 0;
+  addCall(usage, response.usage, opts.price);
 
   const call = response.toolCalls.find((c) => c.name === CLASSIFY_TOOL.name);
   const list = call && Array.isArray(call.arguments?.placeholders) ? (call.arguments.placeholders as unknown[]) : undefined;

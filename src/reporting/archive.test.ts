@@ -4,12 +4,12 @@ import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { it } from 'node:test';
+import { describe, it } from 'node:test';
 import { publishOnce } from '../devops/publication.js';
 import { replayFilters } from '../replay/replay.js';
 import type { TestResult } from '../testing/types.js';
 import { MAX_KEPT, REPORT_FILES, RETAIN_LOCK_MAX_AGE_MS, retainHeld, RunHistory } from '../ui/history.js';
-import { RunArchive } from './archive.js';
+import { RunArchive, runCost } from './archive.js';
 import { readSavedResults } from './saved.js';
 
 it('keeps evidence independent across simultaneous run IDs and detects tampering', async t => {
@@ -249,4 +249,16 @@ it('prunes an old run whose retain lock was left by a crashed process', async t 
     await r.finish([row(startedAt)], meta(startedAt));
   }
   await assert.rejects(readFile(join(crashed.dir, 'results.json')), /ENOENT/);
+});
+
+describe('run cost', () => {
+  const row = (usage?: Partial<TestResult['usage']> & { turns: number }) => ({ usage } as unknown as TestResult);
+  it('adds up the cases that have a cost and counts the ones that called the model without a price', () => {
+    assert.deepEqual(runCost([]), {});
+    assert.deepEqual(runCost([row({ turns: 0 }), row()]), {}, 'cases that never called the model do not count');
+    assert.deepEqual(runCost([row({ turns: 2 })]), { unpricedCases: 1 });
+    assert.deepEqual(runCost([row({ turns: 2, costUsd: 0.1, priceSource: 'list' }), row({ turns: 1, costUsd: 0.2, priceSource: 'list' })]), { costUsd: 0.3, priceSource: 'list' });
+    assert.deepEqual(runCost([row({ turns: 2, costUsd: 0.1, priceSource: 'list' }), row({ turns: 1, costUsd: 0.2, priceSource: 'configured' }), row({ turns: 3 })]),
+      { costUsd: 0.3, unpricedCases: 1, priceSource: 'mixed' });
+  });
 });

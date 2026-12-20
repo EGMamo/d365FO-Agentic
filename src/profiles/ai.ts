@@ -13,6 +13,7 @@ import {
   type ProfileEntry,
 } from './store.js';
 import { isSealed, SecretBox } from './secrets.js';
+import { parsePrice } from '../llm/pricing.js';
 
 export const DEFAULT_MODEL = 'claude-opus-5-5';
 export const AI_KEYS = [
@@ -23,6 +24,7 @@ export const AI_KEYS = [
   'LLM_API_FORMAT',
   'LLM_MODEL',
   'LLM_MAX_TOKENS',
+  'LLM_PRICE',
 ] as const;
 export const aiFile = (home: string): string => join(home, 'ai.env');
 
@@ -96,6 +98,11 @@ export class AiSettings {
       .map((e) => ({ ...e, value: e.value === MASK && isSecretKey(e.key) ? (old.get(e.key) ?? '') : e.value }));
     const format = final.find((e) => e.key === 'LLM_API_FORMAT')?.value.trim().toLowerCase();
     if (format && !['anthropic', 'openai'].includes(format)) throw new ProfileError('Choose the Claude or the OpenAI-compatible API format.');
+    try {
+      parsePrice(final.find((e) => e.key === 'LLM_PRICE')?.value);
+    } catch (e) {
+      throw new ProfileError((e as Error).message);
+    }
     const url = final.find((e) => e.key === 'ANTHROPIC_BASE_URL')?.value;
     if (format === 'openai' && !url?.trim()) throw new ProfileError('The OpenAI-compatible format needs the gateway API URL.');
     if (url && !isAllowedApiUrl(url)) {

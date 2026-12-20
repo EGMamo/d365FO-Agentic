@@ -1,3 +1,4 @@
+// @ts-check
 import { $, api, busy, confirmAction, duration, el, fail, store, toast } from './ui.js';
 import { createSettingsPage } from './settings.js';
 import { createTestsPage } from './tests.js';
@@ -36,7 +37,7 @@ async function showTab(id) {
   if (!tabs.includes(id)) return;
   const leavingChat = currentTab === 'chat' && id !== 'chat';
   for (const tab of tabs) $('tab-' + tab).hidden = tab !== id;
-  for (const b of document.querySelectorAll('[data-tab]'))
+  for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-tab]')))
     if (b.dataset.tab === id) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   currentTab = id;
@@ -50,7 +51,7 @@ async function showTab(id) {
   if (id === 'cases') tests.show();
   if (id === 'settings') settings.show();
 }
-for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => showTab(b.dataset.tab);
+for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-tab]'))) b.onclick = () => showTab(b.dataset.tab);
 
 async function refresh() {
   await refreshState();
@@ -75,7 +76,7 @@ async function startJob(path, body) {
 
 async function refreshRun() {
   const request = ++run.request;
-  const query = run.current ? '?' + new URLSearchParams({ id: run.current.id, since: run.lineCount }) : '';
+  const query = run.current ? '?' + new URLSearchParams({ id: run.current.id, since: String(run.lineCount) }) : '';
   const r = await api('/api/run' + query);
   if (request === run.request) applyRun(r);
 }
@@ -122,11 +123,11 @@ function renderRun() {
   if (p && running && p.current) title += ` · ${p.current}`;
   if (p && p.total !== undefined) title += ` · ${p.finished} of ${p.total} iterations done`;
   $('runTitle').textContent = title;
-  $('runEta').textContent = running && p?.remainingSeconds ? `about ${duration(p.remainingSeconds * 1000)} left` : !running && r.finishedAt ? `took ${duration(new Date(r.finishedAt) - new Date(r.startedAt))}` : '';
+  $('runEta').textContent = running && p?.remainingSeconds ? `about ${duration(p.remainingSeconds * 1000)} left` : !running && r.finishedAt ? `took ${duration(Date.parse(r.finishedAt) - Date.parse(r.startedAt))}` : '';
   const bar = $('runProgress');
   const known = p && p.total;
   bar.classList.toggle('indeterminate', running && !known);
-  bar.firstElementChild.style.width = known ? `${Math.round((p.finished / p.total) * 100)}%` : running ? '' : '100%';
+  /** @type {HTMLElement} */ (bar.firstElementChild).style.width = known ? `${Math.round((p.finished / p.total) * 100)}%` : running ? '' : '100%';
   $('stopRun').hidden = !running || r.phase === 'finalizing';
   $('openRunResults').hidden = !r.savedAs || running;
   $('dismissRun').hidden = running;

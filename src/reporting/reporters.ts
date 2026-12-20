@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { TestResult } from '../testing/types.js';
+import { formatUsd } from '../llm/pricing.js';
 import { FAILURE_CATEGORY_HINTS, summarizeFailures, type FailureCategory } from '../testing/triage.js';
 
 /**
@@ -18,6 +19,29 @@ export async function writeReports(dir: string, results: TestResult[]): Promise<
     writeFile(htmlPath, toHtml(results)),
   ]);
   return { json: jsonPath, junit: junitPath, html: htmlPath };
+}
+
+/**
+ * The run's estimated model cost: the sum over cases that have one, how many cases called the model without a price
+ * (so the total is a lower bound), and which prices were used.
+ */
+export function runCost(results: TestResult[]): { costUsd?: number; unpricedCases?: number; priceSource?: 'list' | 'configured' | 'mixed' } {
+  let costUsd: number | undefined;
+  let unpricedCases = 0;
+  const sources = new Set<string>();
+  for (const row of results) {
+    const u = row.usage;
+    if (!u?.turns) continue;
+    if (u.costUsd === undefined) {
+      unpricedCases++;
+      continue;
+    }
+    costUsd = (costUsd ?? 0) + u.costUsd;
+    if (u.priceSource) sources.add(u.priceSource);
+  }
+  if (costUsd === undefined) return unpricedCases ? { unpricedCases } : {};
+  const priceSource = sources.size > 1 ? 'mixed' : ([...sources][0] as 'list' | 'configured' | undefined);
+  return { costUsd: Math.round(costUsd * 1e6) / 1e6, ...(unpricedCases ? { unpricedCases } : {}), ...(priceSource ? { priceSource } : {}) };
 }
 
 /** Hint for a category; empty for one this version does not know (a results file from elsewhere or edited by hand). */
@@ -81,6 +105,7 @@ function toHtml(results: TestResult[]): string {
   <td>${r.attemptCount ?? 1}</td>
   <td>${xmlEscape(`${r.firstOutcome ?? r.outcome} → ${r.outcome}`)}</td>
   <td>${(r.durationMs / 1000).toFixed(2)}s</td>
+  <td>${r.usage?.costUsd !== undefined ? xmlEscape(formatUsd(r.usage.costUsd)) : ''}</td>
   <td>${r.steps.length}</td>
   <td>${r.replay?.outcome === 'passed' ? '<div class="data">Replayed from the last passing run, without the AI.</div>' : ''}${
     r.replay?.outcome === 'failed' ? `<div class="data">Replay of the last passing run failed at step ${r.replay.step}, so the AI ran it: ${xmlEscape(r.replay.error ?? '')}</div>` : ''
@@ -104,6 +129,10 @@ function toHtml(results: TestResult[]): string {
     recoveredByRetry: results.filter((r) => (r.firstOutcome ?? r.outcome) !== 'passed' && r.outcome === 'passed').length,
     unresolvedAfterRetry: results.filter((r) => r.outcome === 'failed' || r.outcome === 'blocked').length,
   };
+  const cost = runCost(results);
+  const costBlock = cost.costUsd !== undefined
+    ? `<div title="Estimated from token usage and ${cost.priceSource === 'list' ? 'list prices' : cost.priceSource === 'configured' ? 'LLM_PRICE' : 'list prices and LLM_PRICE'}${cost.unpricedCases ? `; ${cost.unpricedCases} case(s) had no price` : ''}">Model cost: ${xmlEscape(formatUsd(cost.costUsd))}</div>`
+    : '';
   const triage = summarizeFailures(results);
   const triageBlock = triage.length
     ? `<h2>Why cases did not pass</h2><ul class="triage">${triage
@@ -143,10 +172,11 @@ h2{font-size:16px;margin:16px 0 6px}
   <div>Post-retry pass rate: ${postRetryRate}%</div>
   <div>Recovered by retry: ${summary.recoveredByRetry}</div>
   <div>Unresolved after retry: ${summary.unresolvedAfterRetry}</div>
+  ${costBlock}
 </div>
 ${triageBlock}
 <table>
-<thead><tr><th>ID</th><th>Title</th><th>Outcome</th><th>Category</th><th>Attempts</th><th>First→Final</th><th>Duration</th><th>Steps</th><th>Error</th></tr></thead>
+<thead><tr><th>ID</th><th>Title</th><th>Outcome</th><th>Category</th><th>Attempts</th><th>First→Final</th><th>Duration</th><th>Cost</th><th>Steps</th><th>Error</th></tr></thead>
 <tbody>${rows}</tbody></table>
 </body></html>`;
 }

@@ -1,4 +1,4 @@
-import type { LlmProvider, LlmTool } from '../llm/types.js';
+import type { LlmCompleteResponse, LlmProvider, LlmTool } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
 
 /**
@@ -12,6 +12,8 @@ export interface CaseBudget {
   /** Where the numbers came from, for the log and the report. */
   source: 'model' | 'default';
   reason?: string;
+  /** Tokens the sizing call used, so they count toward the case's usage and cost. */
+  usage?: LlmCompleteResponse['usage'];
 }
 
 /** What live cases on a strong model took per step: the baseline the model is shown and the default when it gives no answer. */
@@ -101,7 +103,8 @@ export async function planBudget(
     });
     const call = response.toolCalls.find((c) => c.name === BUDGET_TOOL.name);
     const bounded = call ? boundBudget(call.arguments as Record<string, unknown>, tc.steps.length) : undefined;
-    if (!bounded) return fallback;
+    const used = response.usage ? { usage: response.usage } : {};
+    if (!bounded) return { ...fallback, ...used };
     const reason = typeof call?.arguments?.reason === 'string' ? call.arguments.reason.replace(/\s+/g, ' ').trim().slice(0, 200) : undefined;
     return {
       turns: over.turns ?? bounded.turns,
@@ -109,6 +112,7 @@ export async function planBudget(
       tokens: over.tokens ?? bounded.tokens,
       source: 'model',
       ...(reason ? { reason } : {}),
+      ...used,
     };
   } catch {
     signal?.throwIfAborted();

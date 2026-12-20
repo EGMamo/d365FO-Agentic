@@ -52,7 +52,8 @@ export interface RunMeta {
   source?: RunSource;
   company?: string;
   destination?: string;
-  metrics?: Record<string, number>;
+  /** Run totals: durations and counts, and the estimated model cost (`costUsd`, `unpricedCases`, `priceSource`). */
+  metrics?: Record<string, number | string>;
   publishWarnings?: string[];
   publishState?: 'pending' | 'publishing' | 'completed' | 'partial' | 'uncertain';
   /** The profile the run belongs to (display name when it ran) and its permanent id. Uploads use this profile. */

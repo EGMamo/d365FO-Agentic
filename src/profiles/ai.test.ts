@@ -64,6 +64,9 @@ it('falls back to the active profile and leaves unsupported connections in the b
   );
   await assert.rejects(ai.write([{ key: 'LLM_PROVIDER', value: 'openai' }]), /uses Claude/);
   await assert.rejects(ai.write([{ key: 'ANTHROPIC_BASE_URL', value: 'not-an-address' }]), /HTTPS/);
+  await assert.rejects(ai.write([{ key: 'LLM_PRICE', value: '4 dollars' }]), /LLM_PRICE takes/);
+  await ai.write([{ key: 'LLM_PRICE', value: '4,20' }]);
+  assert.equal((await ai.read(true)).find((e) => e.key === 'LLM_PRICE')?.value, '4,20');
 });
 
 it('accepts a local model server over plain HTTP but keeps remote gateways on HTTPS', async () => {

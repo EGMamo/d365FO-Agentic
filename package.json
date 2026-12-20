@@ -16,7 +16,7 @@
     "start": "node dist/cli/index.js",
     "agent": "node dist/cli/index.js",
     "ui": "npm run build && node dist/cli/index.js ui",
-    "lint": "tsc -p tsconfig.json --noEmit --noUnusedLocals --noUnusedParameters",
+    "lint": "tsc -p tsconfig.json --noEmit --noUnusedLocals --noUnusedParameters && tsc -p web/tsconfig.json",
     "test": "npm run build && node scripts/run-tests.mjs",
     "test:offline": "npm run build && node scripts/run-tests.mjs --offline",
     "test:ui": "npm run build && playwright test scripts/ui.spec.mjs --workers=1 --output=screenshots/ui-tests",
