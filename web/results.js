@@ -1,3 +1,4 @@
+// @ts-check
 import { $, api, busy, confirmAction, duration, el, fail, menuAction, plural, promptText, toast } from './ui.js';
 
 export function createResultsPage({ state, run, showTab, startJob }) {
@@ -102,7 +103,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
         meta.profile || 'No environment',
         meta.mode === 'dry-run' ? 'Diagnostic run' : meta.mode === 'live' ? 'Live run' : 'Mode unknown',
         meta.company,
-        meta.finishedAt ? `took ${duration(new Date(meta.finishedAt) - new Date(meta.startedAt))}` : null,
+        meta.finishedAt ? `took ${duration(Date.parse(meta.finishedAt) - Date.parse(meta.startedAt))}` : null,
       ].filter(Boolean).join(' · ')) : null,
     );
     const failedCount = rerun?.cases.length ?? 0;
@@ -175,17 +176,36 @@ export function createResultsPage({ state, run, showTab, startJob }) {
     const notice = (publishBlock || uploadBlock) && !diagnostic ? el('div', { class: 'callout info' }, publishBlock || uploadBlock) : null;
     const stats = meta?.metrics;
     const metrics = stats ? el('div', { class: 'muted run-metrics' },
-      `Model ${duration(stats.modelMs)} · Browser ${duration(stats.browserMs)} · Lookups ${duration(stats.lookupMs)} · ${stats.snapshots} snapshots · ${stats.replayed} of ${stats.replays} replays completed`) : null;
+      `Model ${duration(stats.modelMs)} · Browser ${duration(stats.browserMs)} · Lookups ${duration(stats.lookupMs)} · ${stats.snapshots} snapshots · ${stats.replayed} of ${stats.replays} replays completed`,
+      runCostText(stats) ? el('span', { title: costTitle(stats.priceSource, stats.unpricedCases) }, ` · ${runCostText(stats)}`) : null) : null;
     const warnings = (meta?.publishWarnings || []).map(message => el('div', { class: 'callout info' }, message));
     const publishing = meta?.publishState && meta.publishState !== 'completed'
       ? el('div', { class: 'callout info' }, `Upload ${meta.publishState}. Review the run in Azure DevOps before retrying.`) : null;
     box.replaceChildren(...[head, actions, metrics, notice, publishing, ...warnings, diagnostic, ownerNotice, upload, params, el('div', { id: 'comparison' }), filters, list].filter(Boolean));
     filterRows('all');
   }
-  function usageSummary({ turns = 0, inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0 }) {
+  function usageSummary({ turns = 0, inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, costUsd }) {
     const input = inputTokens + cacheReadTokens + cacheWriteTokens;
     const cached = cacheReadTokens ? ` · ${Math.round(100 * cacheReadTokens / input)}% cached` : '';
-    return `${plural(turns, 'model turn')} · ${Math.round(input / 1000)}k tokens in, ${Math.round(outputTokens / 1000)}k out${cached}`;
+    const cost = costUsd === undefined ? '' : ` · ${money(costUsd)}`;
+    return `${plural(turns, 'model turn')} · ${Math.round(input / 1000)}k tokens in, ${Math.round(outputTokens / 1000)}k out${cached}${cost}`;
+  }
+  /** An estimate, so never more precise than a cent: `≈ $0.42`, `< $0.01`. */
+  function money(usd) {
+    if (usd > 0 && usd < 0.005) return '< $0.01';
+    return `≈ $${usd.toFixed(2)}`;
+  }
+  /** The run's cost line: the total, and how many cases had no price (the total is then a lower bound). */
+  function runCostText({ costUsd, unpricedCases }) {
+    if (costUsd === undefined) return unpricedCases ? 'Cost unknown (no price for this model; set LLM_PRICE)' : '';
+    return `Cost ${money(costUsd)}${unpricedCases ? ` + ${plural(unpricedCases, 'case')} without a price` : ''}`;
+  }
+  function costTitle(source, unpricedCases) {
+    const basis = source === 'configured' ? 'Estimated at the prices set in LLM_PRICE.'
+      : source === 'mixed' ? 'Estimated partly at Anthropic list prices and partly at the prices set in LLM_PRICE.'
+        : source === 'list' ? 'Estimated at Anthropic list prices. A company gateway, cloud platform or negotiated rate can differ: set LLM_PRICE to use your own.'
+          : 'Set LLM_PRICE (input,output in US dollars per million tokens) to estimate cost for this model.';
+    return unpricedCases ? `${basis} Cases without a price are not in the total.` : basis;
   }
 
   function caseResult(r, expandFailures) {
@@ -235,7 +255,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
           r.artifacts?.length ? el('span', {}, plural(r.artifacts.length, 'evidence file') + ' (in the HTML report)') : null,
           r.testPointId && el('span', {}, 'Point ' + r.testPointId),
           r.metrics && el('span', {}, r.metrics.actions + ' actions · ' + (r.metrics.repeated || 0) + ' repeated calls · ' + (r.metrics.held || 0) + ' held'),
-          usage ? el('span', { title: 'Model turns and tokens used' }, usageSummary(usage)) : null,
+          usage ? el('span', { title: usage.costUsd === undefined ? 'Model turns and tokens used' : `Model turns and tokens used. ${costTitle(usage.priceSource)}` }, usageSummary(usage)) : null,
         ),
       ),
     );

@@ -7,7 +7,7 @@ import type { AppConfig } from '../config/index.js';
  */
 
 export const DEFAULT_TEST_TIMEOUT_MS = 4 * 60_000;
-/** New tokens only: input minus cache reads, plus output. A resent prompt is not counted again. */
+/** New tokens only: uncached input plus output. A resent prompt read from the cache is not counted again. */
 export const DEFAULT_MAX_TOKENS_PER_TEST = 200_000;
 export const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
 
@@ -360,12 +360,13 @@ export class AttemptGuard {
   }
 
   /**
-   * Adds the tokens this turn actually added. Cache reads are the previous prompt sent again,
-   * so they are not counted: the budget is new input plus output.
+   * Adds the tokens this turn actually added. Cache reads are the previous prompt sent again, so they are not
+   * counted: the budget is uncached input plus output. `inputTokens` already leaves cached input out (see
+   * LlmCompleteResponse.usage). Input written to the Claude prompt cache is not counted either, as before: the
+   * per-step baselines were measured that way.
    */
-  recordUsage(usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }): void {
-    const freshInput = Math.max(0, (usage?.inputTokens ?? 0) - (usage?.cacheReadTokens ?? 0));
-    this.tokens += freshInput + (usage?.outputTokens ?? 0);
+  recordUsage(usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }): void {
+    this.tokens += (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0);
   }
 
   /** Tracks consecutive failing tool calls; any success resets the count. */

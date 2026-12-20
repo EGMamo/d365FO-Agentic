@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 /* App-owned chat page. Initialized by app.js. */
@@ -417,7 +418,7 @@
         conversationHead.replaceChildren(form);
         return;
       }
-      const sending = sends.has(activeId);
+      const sending = sends.get(activeId);
       conversationHead.replaceChildren(
         node(
           'div',

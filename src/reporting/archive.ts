@@ -48,6 +48,29 @@ async function withExportLock(root: string, work: () => Promise<void>): Promise<
   }
 }
 
+/**
+ * The run's estimated model cost: the sum over cases that have one, how many cases called the model without a price
+ * (so the total is a lower bound), and which prices were used.
+ */
+export function runCost(results: TestResult[]): { costUsd?: number; unpricedCases?: number; priceSource?: 'list' | 'configured' | 'mixed' } {
+  let costUsd: number | undefined;
+  let unpricedCases = 0;
+  const sources = new Set<string>();
+  for (const row of results) {
+    const u = row.usage;
+    if (!u?.turns) continue;
+    if (u.costUsd === undefined) {
+      unpricedCases++;
+      continue;
+    }
+    costUsd = (costUsd ?? 0) + u.costUsd;
+    if (u.priceSource) sources.add(u.priceSource);
+  }
+  if (costUsd === undefined) return unpricedCases ? { unpricedCases } : {};
+  const priceSource = sources.size > 1 ? 'mixed' : ([...sources][0] as 'list' | 'configured' | undefined);
+  return { costUsd: Math.round(costUsd * 1e6) / 1e6, ...(unpricedCases ? { unpricedCases } : {}), ...(priceSource ? { priceSource } : {}) };
+}
+
 export class RunArchive {
   private evidence: Evidence[] = [];
   constructor(readonly root: string, readonly id: string, readonly dir: string) {}
@@ -128,6 +151,7 @@ export class RunArchive {
       if (row.replay?.outcome === 'passed') m.replayed++;
       return m;
     }, { durationMs: 0, modelMs: 0, turns: 0, browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0, replays: 0, replayed: 0 });
+    Object.assign(metrics, runCost(results));
     await this.checkpoint(meta.status, { metrics, resultsHash: await digest(paths.json) });
     await atomicWrite(join(this.dir, 'meta.json'), JSON.stringify({ ...meta, id: this.id, totals: totals(results), metrics }, null, 2));
     if (opts?.publishLatest !== false) {

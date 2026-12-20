@@ -1,5 +1,6 @@
 import { selectPoints } from './points.js';
-import { RunArchive } from '../reporting/archive.js';
+import { RunArchive, runCost } from '../reporting/archive.js';
+import { formatUsd } from '../llm/pricing.js';
 import { replayDir } from '../replay/spec.js';
 import type { RunMeta } from '../ui/history.js';
 import { resolve } from 'node:path';
@@ -320,7 +321,8 @@ async function runPlan(
           return { results, aborted: 'Run interrupted', interrupted: true };
         }
         const attempts = result.attemptCount ?? 1;
-        log(`  → ${result.outcome} (${attempts} attempt${attempts > 1 ? 's' : ''}) in ${(result.durationMs / 1000).toFixed(1)}s`);
+        const cost = result.usage?.costUsd !== undefined ? `, ${formatUsd(result.usage.costUsd)}` : '';
+        log(`  → ${result.outcome} (${attempts} attempt${attempts > 1 ? 's' : ''}) in ${(result.durationMs / 1000).toFixed(1)}s${cost}`);
         if (result.outcome !== 'passed' && result.outcome !== 'skipped' && result.errorMessage) {
           log(`    reason: ${result.errorMessage.replace(/\s+/g, ' ').slice(0, 300)}`);
         }
@@ -355,7 +357,17 @@ async function runPlan(
   return { results };
 }
 
+/** The run's estimated model cost, and which prices it used. */
+function logCost(results: TestResult[], log: (line: string) => void): void {
+  const { costUsd, unpricedCases, priceSource } = runCost(results);
+  if (costUsd === undefined && !unpricedCases) return;
+  const basis = priceSource === 'configured' ? 'at LLM_PRICE' : priceSource === 'mixed' ? 'at list prices and LLM_PRICE' : 'at Anthropic list prices';
+  const unpriced = unpricedCases ? `${costUsd === undefined ? '' : '; '}${unpricedCases} case(s) without a price for this model (set LLM_PRICE)` : '';
+  log(`\nEstimated model cost: ${costUsd === undefined ? 'unknown' : `${formatUsd(costUsd)} ${basis}`}${unpriced}`);
+}
+
 function logTriage(results: TestResult[], log: (line: string) => void): void {
+  logCost(results, log);
   const counts = summarizeFailures(results);
   if (!counts.length) return;
   log(`\nWhy cases did not pass: ${counts.map(([c, n]) => `${c} ${n}`).join(', ')}`);

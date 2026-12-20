@@ -1,3 +1,4 @@
+// @ts-check
 import { $, api, el, promptText, toast } from './ui.js';
 
 const replacedNote = (id) => 'This file was deleted and recreated outside the app, so it is no longer linked to Azure case #' + id + '.';

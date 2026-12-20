@@ -26,7 +26,9 @@ if (!isDeepStrictEqual(lock.packages?.['']?.dependencies, manifest.dependencies)
 }
 
 rmSync(app, { recursive: true, force: true });
-for (const dir of ['dist', 'web', 'examples']) cpSync(join(root, dir), join(app, dir), { recursive: true, filter: (src) => !src.endsWith('.test.js') && !src.endsWith('.test.d.ts') });
+// web/tsconfig.json and web/globals.d.ts only type-check the pages; the app does not need them.
+const typeCheckOnly = new Set([join(root, 'web', 'tsconfig.json'), join(root, 'web', 'globals.d.ts')]);
+for (const dir of ['dist', 'web', 'examples']) cpSync(join(root, dir), join(app, dir), { recursive: true, filter: (src) => !src.endsWith('.test.js') && !src.endsWith('.test.d.ts') && !typeCheckOnly.has(src) });
 cpSync(join(root, 'LICENSE'), join(app, 'LICENSE'));
 cpSync(join(desktop, 'shell'), join(app, 'shell'), { recursive: true });
 cpSync(join(runtime, 'package.json'), join(app, 'package.json'));

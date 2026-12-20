@@ -1,4 +1,6 @@
-export const $ = (id) => document.getElementById(id);
+// @ts-check
+/** @param {string} id @returns {PageElement} */
+export const $ = (id) => /** @type {PageElement} */ (document.getElementById(id));
 export const el = (tag, props = {}, ...children) => {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
@@ -118,5 +120,5 @@ export function menuAction(e, fn) {
   Promise.resolve(fn()).catch(fail);
 }
 document.addEventListener('click', (e) => {
-  for (const m of document.querySelectorAll('details.menu[open]')) if (!m.contains(e.target)) m.open = false;
+  for (const m of /** @type {NodeListOf<HTMLDetailsElement>} */ (document.querySelectorAll('details.menu[open]'))) if (!m.contains(/** @type {Node} */ (e.target))) m.open = false;
 });
