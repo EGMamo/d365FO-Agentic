@@ -113,6 +113,14 @@ export const FIELD_CATALOG: FieldSpec[] = [
   },
   {
     group: 'Dynamics 365 F&O',
+    key: 'AGENT_USAGE_METER',
+    label: 'Show the agent its budget use',
+    options: ['', 'true', 'false'],
+    advanced: true,
+    help: 'true (default): after each turn the agent sees one line with the turns, tokens, estimated cost and time it has used against the case\'s budget, so it can pace itself. false: turn it off, for example if a small gateway model reacts badly to it.',
+  },
+  {
+    group: 'Dynamics 365 F&O',
     key: 'AGENT_REPLAY_DIR',
     label: 'Replay project folder',
     advanced: true,
