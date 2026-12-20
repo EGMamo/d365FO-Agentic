@@ -10,7 +10,7 @@ import { withoutProviderContent, type LlmCompleteResponse, type LlmMessage, type
 import type { McpTools, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
 import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, pageInfo, ranLocators, refFor, refLabels, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
-import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
+import type { CaseUsage, RunState, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, onSignInPage, redactSecrets, staySignedInCode, trustedRunCodeTool } from '../d365fo/login.js';
 import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, navigationOptions, navigationSearchPhrases, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, pickNavigationOption, resolveMenuItem, ukWording, type MenuItem } from '../d365fo/navigation.js';
@@ -22,16 +22,21 @@ import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
 import { planBudget, type CaseBudget } from './budget.js';
-import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, FORM_OPEN_MESSAGE, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
-import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
-import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
+import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
+import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
+import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
 import { replayProjectConfig } from '../replay/spec.js';
 import { loadReplayPlan, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
 import { valuesForRow } from '../devops/parameters.js';
 import { RecordingWriter } from '../replay/writer.js';
 import { addCall, priceFor } from '../llm/pricing.js';
 import { CallHolds } from './call-holds.js';
+import { LOCAL_TOOLS, PAGE_NOTE_TOOL, PAGE_NOTE_TOOL_NAME } from './local-tools.js';
+import { finishTest, reportStep, reportSteps, type VerdictContext } from './step-verdicts.js';
+import { LIMITS, MAX_DATA_KEYS } from './text-limits.js';
 import { ToolDispatcher, withCancellation, isMutatingBrowserTool } from './tool-dispatch.js';
+
+export { PAGE_NOTE_TOOL_NAME } from './local-tools.js';
 
 const DEFAULT_MAX_REPEATED_CALLS = 3;
 const DEFAULT_CONTEXT_KEEP_RECENT = 3;
@@ -39,20 +44,6 @@ const DEFAULT_CONTEXT_KEEP_RECENT = 3;
 const MAX_POLICY_BLOCKS = 5;
 /** Refused calls do not use a turn. A model that keeps asking for what is refused would otherwise run until the timeout. */
 export const MAX_REFUSALS_IN_A_ROW = 8;
-const STEP_STATUSES: readonly StepStatus[] = ['passed', 'failed', 'skipped', 'blocked'];
-/** Common slips from smaller models ("pass" / "fail") mapped onto the recorded status vocabulary. */
-const STEP_STATUS_ALIASES: Record<string, StepStatus> = { pass: 'passed', fail: 'failed', skip: 'skipped', block: 'blocked' };
-const STEP_CAUSES: readonly StepCause[] = ['not_found', 'no_access', 'sign_in', 'missing_data', 'other'];
-
-function normalizeStepStatus(value: unknown): StepStatus | undefined {
-  if (typeof value !== 'string') return undefined;
-  const key = value.trim().toLowerCase();
-  if ((STEP_STATUSES as readonly string[]).includes(key)) return key as StepStatus;
-  return STEP_STATUS_ALIASES[key];
-}
-/** A blocked step with one of these causes makes a later failure a likely consequence, not a defect of its own. */
-const DEPENDENCY_CAUSES: ReadonlySet<StepCause> = new Set(['missing_data', 'not_found', 'no_access']);
-const MAX_DATA_KEYS = 20;
 /** Text F&O shows on its blocking overlay while a form loads or a request is processed. */
 const FNO_BUSY_TEXT = 'Please wait';
 
@@ -82,100 +73,7 @@ const DISCARD_TIMEOUT_MS = 10000;
 /** One recorded step replayed in the agent's browser: F&O posting can take minutes, but a stuck step must not hold the run. */
 const REPLAY_STEP_TIMEOUT_MS = 5 * 60_000;
 
-const LIMITS = { dataKey: 60, dataValue: 500, observed: 2000, error: 2000, summary: 1000, blockNote: 300 };
 
-const STEP_VERDICT_PROPERTIES = {
-  index: { type: 'integer', description: '1-based step index' },
-  status: { type: 'string', enum: ['passed', 'failed', 'skipped', 'blocked'] },
-  observed: { type: 'string', description: 'What actually happened' },
-  errorMessage: { type: 'string' },
-  cause: {
-    type: 'string',
-    enum: ['not_found', 'no_access', 'sign_in', 'missing_data', 'other'],
-    description:
-      'Why a failed or blocked step could not be done. not_found: a page, menu item, path or record named in the test case does not exist. no_access: the user lacks permission. sign_in: sign-in needs MFA or was refused. missing_data: the test case leaves a value it needs unset (a TBC placeholder for existing data or setup). These stop pointless retries.',
-  },
-  verified: {
-    type: 'boolean',
-    description:
-      'Required when status is "passed" and the step has an expected result. true only if you checked the expected result against a fresh page snapshot (quote what you saw in `observed`); false if you could not check it.',
-  },
-  independent: {
-    type: 'boolean',
-    description:
-      'For a failed step after an earlier step was blocked: true only if this failure is a product defect of its own, not a consequence of the blocked step (a record that was never saved cannot be found). Without it, such a failure is recorded as blocked.',
-  },
-};
-
-const LOCAL_TOOLS: LlmTool[] = [
-  {
-    name: 'begin_step',
-    description: 'Mark the 1-based test step you are starting. Successful allowlisted Playwright calls that follow are recorded under this step for optional standalone replay.',
-    inputSchema: { type: 'object', required: ['index'], properties: { index: { type: 'integer', description: '1-based step index' } } },
-  },
-  {
-    name: 'capture_value',
-    description: 'Read a non-secret value created by F&O (for example a new document number) from a data-dyn-controlname control. The app constructs and executes the Playwright read; never provide JavaScript. Use mode value for an input field or text for text content.',
-    inputSchema: { type: 'object', required: ['name', 'control', 'mode'], properties: { name: { type: 'string', description: 'Variable identifier, e.g. salesOrderId' }, control: { type: 'string', description: 'Exact D365 data-dyn-controlname, e.g. SalesTable_SalesId' }, mode: { type: 'string', enum: ['value', 'text'] } } },
-  },
-  {
-    name: 'report_step',
-    description:
-      'Record the verdict for a single test step. Call this immediately after observing the result of each step.',
-    inputSchema: { type: 'object', required: ['index', 'status'], properties: STEP_VERDICT_PROPERTIES },
-  },
-  {
-    name: 'report_steps',
-    description:
-      'Record the verdicts of several steps in one call, e.g. a run of steps that are blocked or skipped for the same reason. Each entry takes the same fields as report_step.',
-    inputSchema: {
-      type: 'object',
-      required: ['steps'],
-      properties: {
-        steps: { type: 'array', items: { type: 'object', required: ['index', 'status'], properties: STEP_VERDICT_PROPERTIES } },
-      },
-    },
-  },
-  {
-    name: 'record_value',
-    description:
-      'Save a value created or discovered during this case so later steps of this case and the report can use it. Never store secrets. Use `recall_values` to read them back.',
-    inputSchema: {
-      type: 'object',
-      required: ['key', 'value'],
-      properties: { key: { type: 'string' }, value: { type: 'string' } },
-    },
-  },
-  {
-    name: 'recall_values',
-    description:
-      'Return every value saved with record_value in this test case.',
-    inputSchema: { type: 'object', properties: {} },
-  },
-  {
-    name: 'finish_test',
-    description: 'End the test case with an overall verdict and summary.',
-    inputSchema: {
-      type: 'object',
-      required: ['outcome'],
-      properties: {
-        outcome: { type: 'string', enum: ['passed', 'failed', 'skipped', 'blocked'] },
-        summary: { type: 'string' },
-        errorMessage: { type: 'string' },
-
-      },
-    },
-  },
-
-];
-
-export const PAGE_NOTE_TOOL_NAME = 'd365_page_note';
-const PAGE_NOTE_TOOL: LlmTool = {
-  name: PAGE_NOTE_TOOL_NAME,
-  description:
-    'Save a short, reusable fact about the F&O form the browser is on now, e.g. "Vendor group is on the General FastTab; expand it first" or "Save shows a confirmation dialog". It is shown the next time any test opens this form. Generic facts only: never data values, names or secrets.',
-  inputSchema: { type: 'object', required: ['note'], properties: { note: { type: 'string' } } },
-};
 
 /** Actions after which F&O typically shows its busy overlay while the server processes the change. */
 const FNO_SETTLE_TOOLS = new Set(['browser_click', 'browser_type', 'browser_fill_form', 'browser_select_option', 'browser_press_key', 'browser_handle_dialog']);
@@ -232,23 +130,6 @@ interface FillState {
   seen: string[];
 }
 
-/** Bookkeeping behind the step verdicts the run corrects on the model's behalf. */
-interface VerdictState {
-  /**
-   * Steps preflight found missing data for (blocked before the run, or with an unset expected result). Preflight
-   * blocks them for a reason of their own, so they never turn a later failure into blocked.
-   */
-  preflight: Set<number>;
-  /**
-   * Steps recorded because of another step: `from` is that step. With `original`, a failure recorded as blocked
-   * (restored if `from` turns out not to be blocked after all); without it, a step blocked on a shared placeholder.
-   */
-  derived: Map<number, { from: number; original?: StepResult }>;
-  /** Failures recorded as blocked in the current model response. */
-  converted: number[];
-  /** finish_test was already kept open once for such failures. */
-  confirmAsked: boolean;
-}
 
 interface DispatchResult {
   content: string;
@@ -267,26 +148,16 @@ interface DispatchResult {
 }
 
 /** What a tool call can read and change: the attempt's results so far and its bookkeeping. */
-interface DispatchContext {
-  tc: TestCase;
-  steps: StepResult[];
-  learnings: string[];
+interface DispatchContext extends VerdictContext {
   artifactsDir: string;
   artifacts: string[];
   policyBlocks: string[];
   timeouts: string[];
   data: Record<string, string>;
-  recording: RecordingState;
-  guard: AttemptGuard;
   /** The F&O form the browser is on, and the forms whose learned hints were already shown this attempt. */
   page: { key?: string; hinted: Set<string> };
-  /** Whether a form is already open, and how many observations have run since it opened. */
-  progress: { step: number | undefined; formOpen: boolean; observations: number };
-  /** The placeholders of each step (0 = preconditions), to block the other steps that use one found missing. */
-  placeholders: Map<number, Placeholder[]>;
   /** Set once a browser action that can change data was sent to the page. */
   browser: { changed: boolean };
-  verdicts: VerdictState;
   fill: FillState;
   signal?: AbortSignal;
 }
@@ -910,33 +781,8 @@ export class AgentOrchestrator {
       return { content: JSON.stringify({ ok: true, recordingStep: index }) };
     }
     if (call.name === 'capture_value') return this.captureValue(args, ctx);
-    if (call.name === 'report_step') {
-      const r = this.recordStep(args, ctx, 'report_step');
-      if ('error' in r) return { content: JSON.stringify({ error: r.error }), errored: true, ...(r.refused ? { refused: true } : {}) };
-      return { content: JSON.stringify(r.reply), ...(r.stop ? { stop: r.stop } : {}) };
-    }
-    if (call.name === 'report_steps') {
-      const list = Array.isArray(args.steps) ? args.steps : undefined;
-      if (!list?.length) return fail('Pass `steps`: a non-empty array of step verdicts, each with the fields of report_step. Nothing was recorded.');
-      if (list.length > ctx.tc.steps.length) return fail(`The case has ${ctx.tc.steps.length} steps; got ${list.length} verdicts. Nothing was recorded.`);
-      const replies: unknown[] = [];
-      let errors = 0;
-      let refused = false;
-      for (const item of list) {
-        const entry = item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
-        const r = this.recordStep(entry, ctx, 'report_steps');
-        if ('error' in r) {
-          errors++;
-          if (r.refused) refused = true;
-          replies.push({ index: entry.index ?? null, error: r.error });
-          continue;
-        }
-        replies.push(r.reply);
-        // A sign-in problem ends the attempt: the remaining entries are not recorded.
-        if (r.stop) return { content: JSON.stringify({ results: replies }), stop: r.stop };
-      }
-      return { content: JSON.stringify({ results: replies }), ...(errors === list.length ? { errored: true, ...(refused ? { refused: true } : {}) } : {}) };
-    }
+    if (call.name === 'report_step') return reportStep(args, ctx, this.clean.bind(this));
+    if (call.name === 'report_steps') return reportSteps(args, ctx, this.clean.bind(this));
     if (call.name === 'record_value') {
       const key = typeof args.key === 'string' ? args.key.trim() : '';
       const value = typeof args.value === 'string' ? args.value : '';
@@ -948,80 +794,22 @@ export class AgentOrchestrator {
     if (call.name === 'recall_values') {
       return { content: JSON.stringify(ctx.data) };
     }
-    if (call.name === CREDENTIAL_TOOL_NAME) {
-      const field = String(args.field);
-      const secret = credentialFor(this.cfg, args.field);
-      if (!secret) {
-        return {
-          content: JSON.stringify({
-            error: `No value configured for ${field}: set D365_USERNAME / D365_PASSWORD in .env. Mark the step BLOCKED.`,
-          }),
-        };
-      }
-      if (this.cfg.AGENT_DRY_RUN) return { content: JSON.stringify({ dryRun: true, note: 'Skipped credential entry' }) };
-      const runCode = trustedRunCodeTool(this.toolCache.get('playwright'));
-      if (!this.mcpServers.includes('playwright') || !runCode) {
-        return fail('Credential entry refused: this browser does not support trusted authentication checks. Sign in with a saved browser session.');
-      }
-      try {
-        const res = await this.tools.call(
-          'playwright',
-          runCode,
-          { code: credentialEntryCode(field as 'username' | 'password', secret, args.submit === true) },
-          this.cfg.AGENT_TOOL_TIMEOUT_MS,
-          ctx.signal,
-        );
-        const body = res.isError
-          ? { error: `The credential was configured, but typing it failed: ${mcpErrorText(res.content)}` }
-          : { ok: true, entered: args.field };
-        return { content: redactSecrets(this.cfg, JSON.stringify(body)) };
-      } catch (e) {
-        ctx.signal?.throwIfAborted();
-        return { content: redactSecrets(this.cfg, JSON.stringify({ error: `Typing the credential failed: ${(e as Error).message}` })) };
-      }
-    }
+    if (call.name === CREDENTIAL_TOOL_NAME) return this.enterCredential(args, ctx);
     if (call.name === OPEN_MENU_ITEM_TOOL_NAME) return this.openMenuItem(call, args, ctx);
     if (call.name === ODATA_TOOL_NAME) return this.odataQuery(args, ctx);
     if (call.name === RECORD_PARAMETER_TOOL_NAME) return this.recordParameter(args, ctx);
-    if (call.name === PAGE_NOTE_TOOL_NAME) {
-      if (!this.pageMap) return fail('Page learning is off (AGENT_LEARN_PAGES=false). Nothing was saved.');
-      if (!ctx.page.key) return fail('No F&O form is open yet. Open the form first, then save the note.');
-      const note = typeof args.note === 'string' ? this.clean(args.note, 200) : '';
-      if (!note.trim()) return fail('Give the note text. Nothing was saved.');
-      this.pageMap.addNote(ctx.page.key, note);
-      await this.savePages();
-      ctx.signal?.throwIfAborted();
-      return { content: JSON.stringify({ ok: true, savedFor: ctx.page.key }) };
-    }
-    if (call.name === 'finish_test') {
-      const outcome = normalizeStepStatus(args.outcome);
-      if (!outcome) {
-        return fail(`Invalid outcome ${JSON.stringify(args.outcome)}. Use one of: ${STEP_STATUSES.join(', ')}. The test is still open; call finish_test again.`);
-      }
-      // A failure recorded as blocked in this same response: the model has not seen why, so it could not say that
-      // the failure is a defect of its own. Keep the test open once to let it, rather than hide a real defect.
-      const unseen = ctx.verdicts.converted.filter((i) => ctx.steps.find((s) => s.index === i)?.status === 'blocked');
-      if (unseen.length && !ctx.verdicts.confirmAsked) {
-        ctx.verdicts.confirmAsked = true;
-        return {
-          content: JSON.stringify({
-            ok: false,
-            testStillOpen: true,
-            note: `Step ${unseen.join(', ')} ${unseen.length > 1 ? 'were' : 'was'} recorded as blocked, not failed, because an earlier step was blocked. If a failure is a product defect of its own, report that step again with independent: true. Then call finish_test again.`,
-          }),
-        };
-      }
-      const errorMessage = typeof args.errorMessage === 'string' ? this.clean(args.errorMessage, LIMITS.error) : undefined;
-      const summary = typeof args.summary === 'string' ? this.clean(args.summary, LIMITS.summary) : '';
-      if (summary) ctx.learnings.push(summary);
-      return {
-        content: JSON.stringify({ ok: true }),
-        done: true,
-        outcome,
-        errorMessage,
-      };
-    }
+    if (call.name === PAGE_NOTE_TOOL_NAME) return this.savePageNote(args, ctx);
+    if (call.name === 'finish_test') return finishTest(args, ctx, this.clean.bind(this));
 
+    return this.callTool(call, args, ctx, opts);
+  }
+
+  /**
+   * An MCP tool call (browser or F&O data): checks it against the guardrails, then runs it. A bare browser tool name
+   * from a weak model is mapped to its playwright__ name.
+   */
+  private async callTool(call: LlmToolCall, args: Record<string, unknown>, ctx: DispatchContext, opts: { noHint?: boolean; noDismiss?: boolean }): Promise<DispatchResult> {
+    const fail = (error: string): DispatchResult => ({ content: JSON.stringify({ error }), errored: true });
     // Weak models sometimes omit the `playwright__` prefix; map a bare allowlisted browser tool name.
     let callName = call.name;
     if (!callName.includes('__') && this.mcpServers.includes('playwright') && this.guardrails.isToolAllowed('playwright', callName)) {
@@ -1056,6 +844,11 @@ export class AgentOrchestrator {
         policyBlocked: true,
       };
     }
+    return this.runTool(call, server, toolName, args, ctx, opts);
+  }
+
+  /** Runs an allowed MCP tool call, waits for F&O where needed, and shapes what the model is shown. */
+  private async runTool(call: LlmToolCall, server: string, toolName: string, args: Record<string, unknown>, ctx: DispatchContext, opts: { noHint?: boolean; noDismiss?: boolean }): Promise<DispatchResult> {
     try {
       if (this.cfg.AGENT_DRY_RUN && server === 'playwright' && isMutatingBrowserTool(toolName)) {
         return { content: JSON.stringify({ dryRun: true, note: `Skipped mutating browser tool ${toolName}` }) };
@@ -1064,41 +857,8 @@ export class AgentOrchestrator {
       const autoWait = fno && this.cfg.AGENT_FNO_AUTO_WAIT !== false;
       // Before the call: one that errors or times out may still have filled part of a form.
       if (fno && isMutatingBrowserTool(toolName)) ctx.browser.changed = true;
-      let res = await this.tools.call(server, toolName, args, this.tools.timeoutMs(toolName, args), ctx.signal);
-      let text = responseText(res.content);
-      // F&O re-renders a dialog's controls as it settles, so a ref from the snapshot the agent just read can be gone.
-      // Find the same control (role and name) in a fresh snapshot and do the action on it once.
-      const refKey = typeof args.target === 'string' ? 'target' : typeof args.ref === 'string' ? 'ref' : undefined;
-      const staleRef = fno && refKey && isSnapshotRef(String(args[refKey])) && res.isError && /not found in the current page snapshot/i.test(text) ? String(args[refKey]) : undefined;
-      const label = staleRef ? this.seenRefs.get(staleRef) : undefined;
-      if (staleRef && label && refKey) {
-        const fresh = refFor(await this.snapshotText(ctx, this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000), label);
-        if (fresh) {
-          res = await this.tools.call(server, toolName, { ...args, [refKey]: fresh }, this.tools.timeoutMs(toolName, args), ctx.signal);
-          text = responseText(res.content);
-          if (!res.isError) text = `Ref ${staleRef} had been re-rendered; did this on ${fresh}, the same ${label}.\n${text}`;
-        }
-      }
-      // A locator target is resolved at once, without waiting, so it misses controls of a form that is still
-      // loading. Nothing was done in that case, so waiting for F&O and trying once more is safe.
-      const locatorTarget = fno && typeof args.target === 'string' && !isSnapshotRef(args.target) ? args.target : undefined;
-      if (res.isError && locatorTarget && isMissingTarget(text)) {
-        if (autoWait) {
-          await this.waitForFno(ctx.signal);
-          res = await this.tools.call(server, toolName, args, this.tools.timeoutMs(toolName, args), ctx.signal);
-          text = responseText(res.content);
-        }
-        if (res.isError && ctx.page.key) this.pageMap?.failControl(ctx.page.key, locatorTarget);
-      }
-      // The step says Vendor where this environment says Supplier: look for the UK caption too, in the same call.
-      if (fno && !res.isError && toolName === 'browser_find' && typeof args.text === 'string' && /No matches found/i.test(text)) {
-        const uk = ukWording(args.text);
-        if (uk !== args.text) {
-          const again = await this.tools.call(server, toolName, { ...args, text: uk }, this.tools.timeoutMs(toolName, args), ctx.signal);
-          const found = responseText(again.content);
-          if (!again.isError && !/No matches found/i.test(found)) text = `No match for "${args.text}". This environment says "${uk}":\n${found}`;
-        }
-      }
+      const { res, text: first } = await this.callWithRetries(server, toolName, args, ctx, fno, autoWait);
+      let text = first;
       // Read before a sign-in replaces the text: a navigation that landed on the Microsoft sign-in is still the step's
       // navigation, and replay (with a saved session) needs it.
       const ranCode = fno && !res.isError ? extractPlaywrightCode(text) : [];
@@ -1177,6 +937,98 @@ export class AgentOrchestrator {
       }
       return { content: redactSecrets(this.cfg, JSON.stringify({ error: (e as Error).message })), errored: true };
     }
+  }
+
+  /**
+   * Makes the MCP call, and retries the cases that are safe to retry once on F&O: a snapshot ref the form re-rendered
+   * (done on the same control), a locator on a form still loading (after waiting), and a find for a caption this
+   * environment words the UK way.
+   */
+  private async callWithRetries(server: string, toolName: string, args: Record<string, unknown>, ctx: DispatchContext, fno: boolean, autoWait: boolean): Promise<{ res: Awaited<ReturnType<ToolDispatcher['call']>>; text: string }> {
+  let res = await this.tools.call(server, toolName, args, this.tools.timeoutMs(toolName, args), ctx.signal);
+  let text = responseText(res.content);
+  // F&O re-renders a dialog's controls as it settles, so a ref from the snapshot the agent just read can be gone.
+  // Find the same control (role and name) in a fresh snapshot and do the action on it once.
+  const refKey = typeof args.target === 'string' ? 'target' : typeof args.ref === 'string' ? 'ref' : undefined;
+  const staleRef = fno && refKey && isSnapshotRef(String(args[refKey])) && res.isError && /not found in the current page snapshot/i.test(text) ? String(args[refKey]) : undefined;
+  const label = staleRef ? this.seenRefs.get(staleRef) : undefined;
+  if (staleRef && label && refKey) {
+    const fresh = refFor(await this.snapshotText(ctx, this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000), label);
+    if (fresh) {
+      res = await this.tools.call(server, toolName, { ...args, [refKey]: fresh }, this.tools.timeoutMs(toolName, args), ctx.signal);
+      text = responseText(res.content);
+      if (!res.isError) text = `Ref ${staleRef} had been re-rendered; did this on ${fresh}, the same ${label}.\n${text}`;
+    }
+  }
+  // A locator target is resolved at once, without waiting, so it misses controls of a form that is still
+  // loading. Nothing was done in that case, so waiting for F&O and trying once more is safe.
+  const locatorTarget = fno && typeof args.target === 'string' && !isSnapshotRef(args.target) ? args.target : undefined;
+  if (res.isError && locatorTarget && isMissingTarget(text)) {
+    if (autoWait) {
+      await this.waitForFno(ctx.signal);
+      res = await this.tools.call(server, toolName, args, this.tools.timeoutMs(toolName, args), ctx.signal);
+      text = responseText(res.content);
+    }
+    if (res.isError && ctx.page.key) this.pageMap?.failControl(ctx.page.key, locatorTarget);
+  }
+  // The step says Vendor where this environment says Supplier: look for the UK caption too, in the same call.
+  if (fno && !res.isError && toolName === 'browser_find' && typeof args.text === 'string' && /No matches found/i.test(text)) {
+    const uk = ukWording(args.text);
+    if (uk !== args.text) {
+      const again = await this.tools.call(server, toolName, { ...args, text: uk }, this.tools.timeoutMs(toolName, args), ctx.signal);
+      const found = responseText(again.content);
+      if (!again.isError && !/No matches found/i.test(found)) text = `No match for "${args.text}". This environment says "${uk}":\n${found}`;
+    }
+  }
+    return { res, text };
+  }
+
+  /** Types the configured user name or password into the sign-in page through the trusted run-code tool. */
+  private async enterCredential(args: Record<string, unknown>, ctx: DispatchContext): Promise<DispatchResult> {
+    const fail = (error: string): DispatchResult => ({ content: JSON.stringify({ error }), errored: true });
+    const field = String(args.field);
+    const secret = credentialFor(this.cfg, args.field);
+    if (!secret) {
+      return {
+        content: JSON.stringify({
+          error: `No value configured for ${field}: set D365_USERNAME / D365_PASSWORD in .env. Mark the step BLOCKED.`,
+        }),
+      };
+    }
+    if (this.cfg.AGENT_DRY_RUN) return { content: JSON.stringify({ dryRun: true, note: 'Skipped credential entry' }) };
+    const runCode = trustedRunCodeTool(this.toolCache.get('playwright'));
+    if (!this.mcpServers.includes('playwright') || !runCode) {
+      return fail('Credential entry refused: this browser does not support trusted authentication checks. Sign in with a saved browser session.');
+    }
+    try {
+      const res = await this.tools.call(
+        'playwright',
+        runCode,
+        { code: credentialEntryCode(field as 'username' | 'password', secret, args.submit === true) },
+        this.cfg.AGENT_TOOL_TIMEOUT_MS,
+        ctx.signal,
+      );
+      const body = res.isError
+        ? { error: `The credential was configured, but typing it failed: ${mcpErrorText(res.content)}` }
+        : { ok: true, entered: args.field };
+      return { content: redactSecrets(this.cfg, JSON.stringify(body)) };
+    } catch (e) {
+      ctx.signal?.throwIfAborted();
+      return { content: redactSecrets(this.cfg, JSON.stringify({ error: `Typing the credential failed: ${(e as Error).message}` })) };
+    }
+  }
+
+  /** Saves a reusable note about the open F&O form, shown the next time a test opens it. */
+  private async savePageNote(args: Record<string, unknown>, ctx: DispatchContext): Promise<DispatchResult> {
+    const fail = (error: string): DispatchResult => ({ content: JSON.stringify({ error }), errored: true });
+    if (!this.pageMap) return fail('Page learning is off (AGENT_LEARN_PAGES=false). Nothing was saved.');
+    if (!ctx.page.key) return fail('No F&O form is open yet. Open the form first, then save the note.');
+    const note = typeof args.note === 'string' ? this.clean(args.note, 200) : '';
+    if (!note.trim()) return fail('Give the note text. Nothing was saved.');
+    this.pageMap.addNote(ctx.page.key, note);
+    await this.savePages();
+    ctx.signal?.throwIfAborted();
+    return { content: JSON.stringify({ ok: true, savedFor: ctx.page.key }) };
   }
 
   /** Reads only an app-constructed D365 locator expression through the hidden trusted code tool. */
@@ -1277,173 +1129,6 @@ export class AgentOrchestrator {
     ctx.fill.values.set(match, { value: clean, source, ...(how ? { how } : {}) });
     if (`@${match}` in ctx.data || Object.keys(ctx.data).length < MAX_DATA_KEYS) ctx.data[`@${match}`] = clean;
     return { content: JSON.stringify({ ok: true, recorded: `@${match}`, source }) };
-  }
-
-  /**
-   * Validates and records one step verdict (report_step, or one entry of report_steps).
-   *
-   * Two corrections keep the verdicts honest without costing model turns:
-   * - A failure after an earlier step was blocked for missing data or a missing page is recorded as blocked: it is
-   *   almost always the consequence (the record that could not be saved is then not found), not a product defect.
-   *   The model can still record a defect of its own with `independent: true`.
-   * - A step blocked for missing data blocks every not-yet-reported step that uses the same placeholder.
-   */
-  private recordStep(
-    args: Record<string, unknown>,
-    ctx: DispatchContext,
-    tool: 'report_step' | 'report_steps',
-  ): { error: string; refused?: boolean } | { reply: Record<string, unknown>; stop?: RunStop } {
-    const validIndexes = ctx.tc.steps.map((s) => s.index);
-    const index = typeof args.index === 'string' && /^\d+$/.test(args.index) ? Number(args.index) : args.index;
-    if (typeof index !== 'number' || !validIndexes.includes(index)) {
-      return { error: `Invalid step index ${JSON.stringify(index)}. Use one of: ${validIndexes.join(', ')}. Nothing was recorded.` };
-    }
-    const status = normalizeStepStatus(args.status);
-    if (!status) {
-      return { error: `Invalid status ${JSON.stringify(args.status)} for step ${index}. Use one of: ${STEP_STATUSES.join(', ')}. Nothing was recorded.` };
-    }
-    if (ctx.progress.formOpen && args.cause === 'missing_data' && (status === 'blocked' || status === 'skipped' || status === 'failed')) {
-      return { error: FORM_OPEN_MESSAGE, refused: true };
-    }
-    const expected = ctx.tc.steps.find((s) => s.index === index)?.expected;
-    if (expected && status === 'passed' && typeof args.verified !== 'boolean') {
-      return { error: `Step ${index} has an expected result (${this.clean(expected, 200)}). Check it against a fresh browser_snapshot, then call ${tool} again with verified=true (quote what you saw in \`observed\`), or verified=false if you could not check it. Nothing was recorded.` };
-    }
-    const step: StepResult = {
-      index,
-      status,
-      ...((ctx.tc.sourceSteps ?? ctx.tc.steps).find((s) => s.index === index)?.actionPath ? { actionPath: (ctx.tc.sourceSteps ?? ctx.tc.steps).find((s) => s.index === index)!.actionPath } : {}),
-      ...(typeof args.verified === 'boolean' ? { verified: args.verified } : {}),
-      ...((status === 'failed' || status === 'blocked') && STEP_CAUSES.includes(args.cause as StepCause) ? { cause: args.cause as StepCause } : {}),
-      observed: typeof args.observed === 'string' ? this.clean(args.observed, LIMITS.observed) : undefined,
-      errorMessage: typeof args.errorMessage === 'string' ? this.clean(args.errorMessage, LIMITS.error) : undefined,
-      durationMs: 0,
-    };
-    const reply: Record<string, unknown> = { ok: true, recorded: index };
-    const v = ctx.verdicts;
-    // The model now speaks for this step itself: it is no longer derived from another one.
-    v.derived.delete(index);
-
-    // A sign-in failure is never a consequence of missing data: it must stop the run as it always did.
-    const original = { ...step };
-    if (step.status === 'failed' && args.independent !== true && step.cause !== 'sign_in') {
-      const blocker = this.blockerFor(index, ctx);
-      if (blocker) {
-        this.convertToBlocked(step, original, blocker);
-        v.derived.set(index, { from: blocker.index, original });
-        v.converted.push(index);
-        reply.recordedAs = 'blocked';
-        reply.note = `Recorded as blocked, not failed: step ${blocker.index} before it was blocked (${blocker.cause}), and a failure after that is usually its consequence (a record that was never saved cannot be found). If this step failed for a reason of its own, a product defect, report it again with independent: true.`;
-      }
-    }
-
-    const existing = ctx.steps.findIndex((s) => s.index === index);
-    if (existing >= 0) ctx.steps[existing] = step;
-    else ctx.steps.push(step);
-    finishRecordingStep(ctx.recording, index, step.status, step.observed ?? step.errorMessage);
-
-    // Only a block the model reported itself says which placeholder is missing.
-    if (step.status === 'blocked' && step.cause === 'missing_data' && reply.recordedAs === undefined) {
-      const also = this.blockSharedPlaceholders(step, ctx);
-      if (also.length) {
-        reply.alsoBlocked = also;
-        reply.alsoBlockedNote = `Step ${also.join(', ')} ${also.length > 1 ? 'use' : 'uses'} the same placeholder and ${also.length > 1 ? 'were' : 'was'} recorded as blocked too: do not run ${also.length > 1 ? 'them' : 'it'}.`;
-      }
-    }
-
-    // A step that is no longer blocked releases the steps recorded because of it.
-    if (!(step.status === 'blocked' && step.cause && DEPENDENCY_CAUSES.has(step.cause))) {
-      const { released, restored } = this.releaseDependents(index, ctx);
-      if (released.length) {
-        reply.released = released;
-        reply.releasedNote = `Step ${released.join(', ')} ${released.length > 1 ? 'were' : 'was'} only blocked because of step ${index} and ${released.length > 1 ? 'are' : 'is'} open again: run ${released.length > 1 ? 'them' : 'it'}.`;
-      }
-      if (restored.length) reply.restoredAsFailed = restored;
-    }
-
-    if ((step.status === 'failed' || step.status === 'blocked') && step.cause === 'sign_in') {
-      const stop = ctx.guard.authStop({ kind: 'mfa', evidence: step.observed ?? 'reported by the model' });
-      if (stop) return { reply, stop };
-    }
-    return { reply };
-  }
-
-  /** The closest earlier step blocked for missing data, a missing page or missing access. Preflight's blocks do not count. */
-  private blockerFor(index: number, ctx: DispatchContext, except?: number): StepResult | undefined {
-    return ctx.steps
-      .filter((s) => s.index < index && s.index !== except && !ctx.verdicts.preflight.has(s.index) && s.status === 'blocked' && s.cause && DEPENDENCY_CAUSES.has(s.cause))
-      .sort((a, b) => b.index - a.index)[0];
-  }
-
-  private convertToBlocked(step: StepResult, original: StepResult, blocker: StepResult): void {
-    step.status = 'blocked';
-    step.cause = blocker.cause;
-    const reported = original.errorMessage ?? original.observed ?? 'no details were given';
-    step.errorMessage = this.clean(`Depends on step ${blocker.index}, which was blocked (${blocker.cause}). Reported failure${original.cause ? ` (${original.cause})` : ''}: ${reported}`, LIMITS.error);
-  }
-
-  /**
-   * After step `from` was recorded as not blocked: steps blocked on its placeholder count as not reported again, and
-   * failures recorded as blocked because of it are failures again, unless another earlier step still blocks them.
-   */
-  private releaseDependents(from: number, ctx: DispatchContext): { released: number[]; restored: number[] } {
-    const released: number[] = [];
-    const restored: number[] = [];
-    // Released steps are sources too: a failure converted because of a step that was itself only blocked on step
-    // `from`'s placeholder is released with it.
-    const sources = [from];
-    for (let i = 0; i < sources.length; i++) {
-      for (const [index, d] of [...ctx.verdicts.derived]) {
-        if (d.from !== sources[i] || d.original) continue;
-        const at = ctx.steps.findIndex((s) => s.index === index);
-        ctx.verdicts.derived.delete(index);
-        if (at >= 0) ctx.steps.splice(at, 1);
-        released.push(index);
-        sources.push(index);
-      }
-    }
-    for (const [index, d] of [...ctx.verdicts.derived]) {
-      if (!d.original || !sources.includes(d.from)) continue;
-      const at = ctx.steps.findIndex((s) => s.index === index);
-      const other = this.blockerFor(index, ctx, from);
-      if (other && at >= 0) {
-        const step = { ...d.original };
-        this.convertToBlocked(step, d.original, other);
-        ctx.steps[at] = step;
-        ctx.verdicts.derived.set(index, { from: other.index, original: d.original });
-      } else {
-        ctx.verdicts.derived.delete(index);
-        if (at >= 0) ctx.steps[at] = { ...d.original };
-        restored.push(index);
-      }
-    }
-    return { released: released.sort((a, b) => a - b), restored: restored.sort((a, b) => a - b) };
-  }
-
-  /**
-   * Blocks the unreported steps that use the placeholder `step` was blocked on, and returns their indexes. Only a
-   * placeholder the agent named in its reason counts (rule 3 asks it to), so another one in the same step is not
-   * taken for the missing value.
-   */
-  private blockSharedPlaceholders(step: StepResult, ctx: DispatchContext): number[] {
-    const said = placeholderKey(`${step.errorMessage ?? ''} ${step.observed ?? ''}`);
-    const own = (ctx.placeholders.get(step.index) ?? []).filter((p) => isDescriptive(p.text) && said.includes(placeholderKey(p.text)));
-    if (!own.length) return [];
-    const keys = new Set(own.map((p) => placeholderKey(p.text)));
-    const reported = new Set(ctx.steps.map((s) => s.index));
-    const blocked: number[] = [];
-    for (const [index, list] of ctx.placeholders) {
-      if (index === 0 || reported.has(index)) continue;
-      const shared = list.find((p) => keys.has(placeholderKey(p.text)));
-      if (!shared) continue;
-      ctx.steps.push({
-        index, status: 'blocked', cause: 'missing_data', durationMs: 0, observed: 'Not run.',
-        errorMessage: this.clean(`Uses the placeholder "${shared.text}", which step ${step.index} was blocked on: the test case leaves it unset.`, LIMITS.error),
-      });
-      ctx.verdicts.derived.set(index, { from: step.index });
-      blocked.push(index);
-    }
-    return blocked.sort((a, b) => a - b);
   }
 
   /**
