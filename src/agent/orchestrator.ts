@@ -9,20 +9,20 @@ import type { LlmProvider } from '../llm/index.js';
 import { withoutProviderContent, type LlmCompleteResponse, type LlmMessage, type LlmTool, type LlmToolCall } from '../llm/types.js';
 import type { McpTools, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, openFormCaption, pageInfo, ranLocators, refFor, refLabels, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, pageInfo, ranLocators, refFor, refLabels, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepCause, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, onSignInPage, redactSecrets, staySignedInCode, trustedRunCodeTool } from '../d365fo/login.js';
 import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, navigationOptions, navigationSearchPhrases, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, pickNavigationOption, resolveMenuItem, ukWording, type MenuItem } from '../d365fo/navigation.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
-import { matchingRow, recordedRowNote, repeatsAcceptedLookup, type RecordedRow } from './query-match.js';
+import { matchingRow, recordedRowNote, type RecordedRow } from './query-match.js';
 import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
 import { planBudget, type CaseBudget } from './budget.js';
-import { AttemptGuard, DATA_LOOKUP_HOLD_MESSAGE, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, DATA_LOOKUP_LIMIT_MESSAGE, FORM_OPEN_MESSAGE, OBSERVATION_LIMIT, OBSERVATION_LIMIT_MESSAGE, RECORDED_FORM_MESSAGE, REPEAT_REFUSAL, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, forgetLast, forgetPage, malformedQuery, isBrowserScreenshot, isBrowserFind, isBrowserSnapshot, isDataQuery, isObservation, isUiAction, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, refusalSignature, type DataLookupState, type RunStop } from './run-guard.js';
+import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, FORM_OPEN_MESSAGE, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, isDescriptive, placeholderKey, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type Placeholder, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, finishRecordingStep, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, type RecordingState } from '../replay/recording.js';
 import { replayProjectConfig } from '../replay/spec.js';
@@ -30,6 +30,7 @@ import { loadReplayPlan, replayRecordedSteps, type ReplayOutcome } from '../repl
 import { valuesForRow } from '../devops/parameters.js';
 import { RecordingWriter } from '../replay/writer.js';
 import { addCall, priceFor } from '../llm/pricing.js';
+import { CallHolds } from './call-holds.js';
 import { ToolDispatcher, withCancellation, isMutatingBrowserTool } from './tool-dispatch.js';
 
 const DEFAULT_MAX_REPEATED_CALLS = 3;
@@ -265,6 +266,45 @@ interface DispatchResult {
   refused?: boolean;
 }
 
+/** What a tool call can read and change: the attempt's results so far and its bookkeeping. */
+interface DispatchContext {
+  tc: TestCase;
+  steps: StepResult[];
+  learnings: string[];
+  artifactsDir: string;
+  artifacts: string[];
+  policyBlocks: string[];
+  timeouts: string[];
+  data: Record<string, string>;
+  recording: RecordingState;
+  guard: AttemptGuard;
+  /** The F&O form the browser is on, and the forms whose learned hints were already shown this attempt. */
+  page: { key?: string; hinted: Set<string> };
+  /** Whether a form is already open, and how many observations have run since it opened. */
+  progress: { step: number | undefined; formOpen: boolean; observations: number };
+  /** The placeholders of each step (0 = preconditions), to block the other steps that use one found missing. */
+  placeholders: Map<number, Placeholder[]>;
+  /** Set once a browser action that can change data was sent to the page. */
+  browser: { changed: boolean };
+  verdicts: VerdictState;
+  fill: FillState;
+  signal?: AbortSignal;
+}
+
+/** One attempt at a case: the conversation, what the calls change, and how the attempt ends so far. */
+interface Attempt {
+  tc: TestCase;
+  signal?: AbortSignal;
+  messages: LlmMessage[];
+  ctx: DispatchContext;
+  holds: CallHolds;
+  outcome: StepStatus;
+  error?: string;
+  /** The outcome is the model's own finish_test verdict, not a stop the run imposed. */
+  modelVerdict: boolean;
+  stopped: boolean;
+}
+
 export class AgentOrchestrator {
   private cfg: AppConfig;
   private llm: LlmProvider;
@@ -489,7 +529,114 @@ export class AgentOrchestrator {
     const artifactsDir = join(this.cfg.REPORT_DIR, 'artifacts', tc.id, tc.parameters && tc.parameters.rows > 1 ? `row-${tc.parameters.row}` : '');
     await mkdir(artifactsDir, { recursive: true });
     signal?.throwIfAborted();
+    const tools = await this.attemptTools(signal);
+    const traceBefore = await this.startTrace(signal);
+    const a = this.newAttempt(tc, artifactsDir, signal, preflight, budget, replay);
+    const { messages, ctx } = a;
+    const guard = ctx.guard;
+    const maxTurns = budget ? Math.max(this.cfg.AGENT_MAX_STEPS, budget.turns) : turnBudget(this.cfg.AGENT_MAX_STEPS, tc.steps.length);
+    let turns = 0;
+    let finished = false;
+    /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
+    let emptyResponseNudge = false;
+    // The preflight call counts toward the case's usage and token budget, but not toward its agent turns.
+    const usage: CaseUsage = preflight ? { ...preflight.usage } : { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, modelMs: 0 };
+    this.spent = usage;
+    if (preflight?.usage.turns) guard.recordUsage(preflight.usage);
+    const price = this.price();
+    // The sizing call shows in usage and cost; it stays out of the token budget, which never counted it.
+    if (budget?.usage) addCall(usage, budget.usage, price);
 
+    try {
+      for (let iter = 0; iter < maxTurns && !a.stopped && !signal?.aborted; iter++) {
+        turns = iter + 1;
+        ctx.verdicts.converted = [];
+        const compacted = compactHistory(messages, this.cfg.AGENT_CONTEXT_KEEP_RECENT ?? DEFAULT_CONTEXT_KEEP_RECENT);
+        if (this.cfg.AGENT_VERBOSE && compacted > 0) this.log(`context: collapsed ${compacted} older tool result(s)`);
+        const overBudget = guard.checkBudgets();
+        if (overBudget) {
+          a.outcome = 'blocked';
+          a.error = overBudget.message;
+          break;
+        }
+        const askedAt = Date.now();
+        const response = await withCancellation(signal, () => this.llm.complete({
+          system: baseSystemPrompt(this.cfg),
+          messages,
+          tools,
+          signal,
+        }));
+        usage.modelMs += Date.now() - askedAt;
+        // The provider refused the kept reasoning; drop it from the history so later turns do not hit the same refusal.
+        if (response.reasoningReset) messages.splice(0, messages.length, ...withoutProviderContent(messages));
+        addCall(usage, response.usage, price);
+        guard.recordUsage(response.usage);
+        if (this.cfg.AGENT_VERBOSE && response.usage) {
+          const u = response.usage;
+          this.log(`tokens: in=${u.inputTokens ?? '?'} out=${u.outputTokens ?? '?'}${u.cacheReadTokens ? ` cached=${u.cacheReadTokens}` : ''}`);
+        }
+
+        if (response.stopReason === 'refusal') {
+          if (response.text || response.toolCalls.length) messages.push(assistantTurn(response));
+          a.error = this.clean(`The model declined to continue this case (safety refusal)${response.text?.trim() ? `: ${response.text.trim()}` : '.'} No verdict was reached.`, LIMITS.error);
+          a.outcome = 'blocked';
+          break;
+        }
+
+        if (response.toolCalls.length === 0) {
+          if (!emptyResponseNudge) {
+            emptyResponseNudge = true;
+            if (response.text?.trim()) messages.push(assistantTurn(response));
+            if (this.cfg.AGENT_VERBOSE) this.log('model returned no tool call; nudging once to continue with a tool');
+            messages.push({
+              role: 'user',
+              content:
+                'Continue by calling a tool now (for example report_step, a playwright__browser_* tool, or finish_test). Do not answer with prose only.',
+            });
+            continue;
+          }
+          messages.push(assistantTurn(response));
+          a.error = this.clean(response.text || 'Model produced no tool calls and no final verdict.', LIMITS.error);
+          a.outcome = 'blocked';
+          break;
+        }
+
+        messages.push(assistantTurn(response));
+        if (this.cfg.AGENT_VERBOSE && response.text) this.log(`model: ${response.text}`);
+        const acted = await this.runCalls(response.toolCalls, a);
+
+        if (!a.stopped && a.holds.refusedInARow >= MAX_REFUSALS_IN_A_ROW) {
+          a.outcome = 'blocked';
+          a.error = `Agent stopped: ${a.holds.refusedInARow} tool calls in a row were refused (repeated page reads or queries with no action between them). The run is not making progress.`;
+          a.stopped = true;
+        }
+        if (!acted && response.toolCalls.length > 0 && !a.stopped) iter -= 1;
+
+        if (response.stopReason === 'end_turn' && !a.stopped) {
+          finished = true;
+          break;
+        }
+      }
+      // The loop ran out of turns with the model still working: say so instead of "ended without a reason".
+      if (!a.stopped && !finished && !a.error && turns >= maxTurns && !signal?.aborted) {
+        const reported = new Set(ctx.steps.map((s) => s.index));
+        const left = tc.steps.map((s) => s.index).filter((i) => !reported.has(i));
+        a.error = `Agent stopped: the test used all ${maxTurns} model turns (AGENT_MAX_STEPS) before it finished${left.length ? `; step ${left.join(', ')} ${left.length > 1 ? 'were' : 'was'} not reported` : ''}. Raise AGENT_MAX_STEPS for long cases, or split the case.`;
+      }
+    } catch (e) {
+      const unavailable = signal?.aborted ? undefined : toUnavailable(e);
+      if (unavailable) throw unavailable;
+      a.outcome = 'blocked';
+      a.error = this.clean(`Transient orchestration failure: ${(e as Error).message}`, LIMITS.error);
+    }
+    return this.finishAttempt(a, startedAt, usage, traceBefore);
+  }
+
+  /**
+   * The tools the model is offered for this attempt: the allowed MCP tools, the local ones, and the F&O helpers this run
+   * can use. Also loads the learned pages and menu items those helpers need.
+   */
+  private async attemptTools(signal?: AbortSignal): Promise<LlmTool[]> {
     const mcpTools: McpToolDescriptor[] = [];
     for (const server of this.mcpServers) {
       try {
@@ -522,7 +669,7 @@ export class AgentOrchestrator {
     }
     // Reloaded per case. A form learned on an earlier visit can be opened by its caption.
     if (canOpenPages) this.menuItems = mergeMenuItems(await withCancellation(signal, () => loadMenuItems(this.cfg.KB_DIR ?? './knowledge')), this.pageMap?.menuItems() ?? []);
-    const tools: LlmTool[] = [
+    return [
       ...allowedTools.map((t) => ({
         name: `${t.server}__${t.name}`,
         description: `[${t.server}] ${t.description}`,
@@ -535,306 +682,137 @@ export class AgentOrchestrator {
       ...(this.fillEnabled() ? [RECORD_PARAMETER_TOOL] : []),
       ...(this.pageMap ? [PAGE_NOTE_TOOL] : []),
     ];
+  }
 
-    let traceBefore: Set<string> | undefined;
-    if (tracingEnabled(this.cfg) && this.mcpServers.includes('playwright')) {
-      try {
-        traceBefore = await withCancellation(signal, () => snapshotFiles(traceOutputDir(this.cfg)));
-        await this.tools.call('playwright', 'browser_start_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
-      } catch (e) {
-        signal?.throwIfAborted();
-        traceBefore = undefined;
-        console.warn(`[agent] could not start a Playwright trace (${(e as Error).message}); continuing without one`);
-      }
+  /** Starts a Playwright trace when tracing is on. Returns the trace files there were before, or undefined for no trace. */
+  private async startTrace(signal?: AbortSignal): Promise<Set<string> | undefined> {
+    if (!tracingEnabled(this.cfg) || !this.mcpServers.includes('playwright')) return undefined;
+    try {
+      const before = await withCancellation(signal, () => snapshotFiles(traceOutputDir(this.cfg)));
+      await this.tools.call('playwright', 'browser_start_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
+      return before;
+    } catch (e) {
+      signal?.throwIfAborted();
+      console.warn(`[agent] could not start a Playwright trace (${(e as Error).message}); continuing without one`);
+      return undefined;
     }
+  }
 
+  /** The state of a new attempt: the first prompt, the steps already settled (by preflight or replay), and the limits. */
+  private newAttempt(tc: TestCase, artifactsDir: string, signal?: AbortSignal, preflight?: PreflightReport, budget?: CaseBudget, replay?: ReplayOutcome): Attempt {
     // In partial mode the steps preflight found missing data for are recorded as blocked up front, so the agent
     // runs only the others instead of working out, step by step, what it already cannot do. A step that only lacks
     // its expected result is still done (later steps may need what it creates); it just cannot be checked.
     const split = preflight?.missing.length ? splitMissing(preflight.missing) : { cannotRun: [], cannotCheck: [] };
     const preBlocked = split.cannotRun.length ? preflightSteps(tc, split.cannotRun).filter((s) => s.status === 'blocked') : [];
     const messages: LlmMessage[] = [{ role: 'user', content: testCaseUserPrompt(tc, preBlocked, split.cannotCheck, preflight?.lookup ?? [], (this.fillEnabled() || this.cfg.AGENT_JUDGE_UNSET === true) && (!preflight || preflight.error) ? { company: tc.legalEntity ?? this.cfg.D365_COMPANY, ignoreUserRole: this.cfg.AGENT_IGNORE_USER_ROLE === true, judge: this.cfg.AGENT_JUDGE_UNSET === true } : undefined, this.cfg.AGENT_IGNORE_USER_ROLE === true, replay?.handoff ? { replayed: replay.replayed.map((s) => s.index), next: replay.handoff.index, reason: replay.handoff.reason } : undefined) }];
-    const fill: FillState = { values: new Map(), seen: [] };
-    const steps: StepResult[] = [...preBlocked, ...(replay?.replayed ?? [])];
     // Placeholders a step blocked on can block the other steps that use them; never ones preflight found to be
     // values the agent may generate or the configuration covers.
     const notMissing = new Set((preflight?.error ? [] : preflight?.placeholders ?? []).filter((p) => p.kind !== 'missing').map((p) => `${p.step}|${p.text}`));
-    const placeholders = placeholdersByStep(findPlaceholders(tc).filter((p) => !notMissing.has(`${p.step}|${p.text}`)));
-    const browser = { changed: Boolean(replay?.changed) };
-    const verdicts: VerdictState = { preflight: new Set([...preBlocked.map((s) => s.index), ...split.cannotCheck.map((p) => p.step)]), derived: new Map(), converted: [], confirmAsked: false };
-    const learnings: string[] = [];
-    const artifacts: string[] = [];
-    const policyBlocks: string[] = [];
-    const timeouts: string[] = [];
-    const data: Record<string, string> = { ...(replay?.vars ?? {}) };
-    const recording = newRecording(tc);
-    const page = { key: undefined as string | undefined, hinted: new Set<string>() };
-    let outcome: StepStatus = 'blocked';
-    let overallError: string | undefined;
-    /** The outcome is the model's own finish_test verdict, not a stop the run imposed. */
-    let modelVerdict = false;
-    let stopped = false;
-    const maxRepeats = this.cfg.AGENT_MAX_REPEATED_CALLS ?? DEFAULT_MAX_REPEATED_CALLS;
-    let lastCallKey: string | undefined;
-    let refusedInARow = 0;
-    let repeats = 0;
-    let dataLookups: DataLookupState = { step: undefined, seen: [] };
-    let browserFinds: DataLookupState = { step: undefined, seen: [] };
-    let browserSnapshots: DataLookupState = { step: undefined, seen: [] };
-    const recordedRows: Array<RecordedRow & { step: number | undefined }> = [];
-    /** A step was just reported succeeded. Snapshots and queries wait until the next step starts. */
-    let stepSucceeded = false;
-    /** Whether a form is already open, and how many snapshots, finds, or queries have run since then. */
-    const progress = { step: undefined as number | undefined, formOpen: false, observations: 0 };
-    /** Signatures already refused. A second refusal of the same signature adds no payload. */
-    const refused = new Set<string>();
-    /** One chance to recover when a model returns neither tools nor a verdict (common with weak local gateways). */
-    let emptyResponseNudge = false;
+    const holds = new CallHolds(this.cfg.AGENT_MAX_REPEATED_CALLS ?? DEFAULT_MAX_REPEATED_CALLS, this.tools.metrics);
     const guard = new AttemptGuard({
       ...this.cfg,
       AGENT_TEST_TIMEOUT_MS: budget?.timeMs ?? timeBudget(this.cfg.AGENT_TEST_TIMEOUT_MS, tc.steps.length),
       AGENT_MAX_TOKENS_PER_TEST: budget?.tokens ?? tokenBudget(this.cfg.AGENT_MAX_TOKENS_PER_TEST, tc.steps.length),
     }, this.clock);
-    const maxTurns = budget ? Math.max(this.cfg.AGENT_MAX_STEPS, budget.turns) : turnBudget(this.cfg.AGENT_MAX_STEPS, tc.steps.length);
-    let turns = 0;
-    let finished = false;
-    // The preflight call counts toward the case's usage and token budget, but not toward its agent turns.
-    const usage: CaseUsage = preflight ? { ...preflight.usage } : { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, modelMs: 0 };
-    this.spent = usage;
-    if (preflight?.usage.turns) guard.recordUsage(preflight.usage);
-    const price = this.price();
-    // The sizing call shows in usage and cost; it stays out of the token budget, which never counted it.
-    if (budget?.usage) addCall(usage, budget.usage, price);
+    const ctx: DispatchContext = {
+      tc,
+      steps: [...preBlocked, ...(replay?.replayed ?? [])],
+      learnings: [],
+      artifactsDir,
+      artifacts: [],
+      policyBlocks: [],
+      timeouts: [],
+      data: { ...(replay?.vars ?? {}) },
+      recording: newRecording(tc),
+      guard,
+      page: { key: undefined, hinted: new Set<string>() },
+      progress: holds.progress,
+      placeholders: placeholdersByStep(findPlaceholders(tc).filter((p) => !notMissing.has(`${p.step}|${p.text}`))),
+      browser: { changed: Boolean(replay?.changed) },
+      verdicts: { preflight: new Set([...preBlocked.map((s) => s.index), ...split.cannotCheck.map((p) => p.step)]), derived: new Map(), converted: [], confirmAsked: false },
+      fill: { values: new Map(), seen: [] },
+      signal,
+    };
+    return { tc, signal, messages, ctx, holds, outcome: 'blocked', modelVerdict: false, stopped: false };
+  }
 
-    try {
-      for (let iter = 0; iter < maxTurns && !stopped && !signal?.aborted; iter++) {
-        turns = iter + 1;
-        verdicts.converted = [];
-        const compacted = compactHistory(messages, this.cfg.AGENT_CONTEXT_KEEP_RECENT ?? DEFAULT_CONTEXT_KEEP_RECENT);
-        if (this.cfg.AGENT_VERBOSE && compacted > 0) this.log(`context: collapsed ${compacted} older tool result(s)`);
-        const overBudget = guard.checkBudgets();
-        if (overBudget) {
-          outcome = 'blocked';
-          overallError = overBudget.message;
-          break;
-        }
-        const askedAt = Date.now();
-        const response = await withCancellation(signal, () => this.llm.complete({
-          system: baseSystemPrompt(this.cfg),
-          messages,
-          tools,
-          signal,
-        }));
-        usage.modelMs += Date.now() - askedAt;
-        // The provider refused the kept reasoning; drop it from the history so later turns do not hit the same refusal.
-        if (response.reasoningReset) messages.splice(0, messages.length, ...withoutProviderContent(messages));
-        addCall(usage, response.usage, price);
-        guard.recordUsage(response.usage);
-        if (this.cfg.AGENT_VERBOSE && response.usage) {
-          const u = response.usage;
-          this.log(`tokens: in=${u.inputTokens ?? '?'} out=${u.outputTokens ?? '?'}${u.cacheReadTokens ? ` cached=${u.cacheReadTokens}` : ''}`);
-        }
-
-        if (response.stopReason === 'refusal') {
-          if (response.text || response.toolCalls.length) messages.push(assistantTurn(response));
-          overallError = this.clean(`The model declined to continue this case (safety refusal)${response.text?.trim() ? `: ${response.text.trim()}` : '.'} No verdict was reached.`, LIMITS.error);
-          outcome = 'blocked';
-          break;
-        }
-
-        if (response.toolCalls.length === 0) {
-          if (!emptyResponseNudge) {
-            emptyResponseNudge = true;
-            if (response.text?.trim()) messages.push(assistantTurn(response));
-            if (this.cfg.AGENT_VERBOSE) this.log('model returned no tool call; nudging once to continue with a tool');
-            messages.push({
-              role: 'user',
-              content:
-                'Continue by calling a tool now (for example report_step, a playwright__browser_* tool, or finish_test). Do not answer with prose only.',
-            });
-            continue;
-          }
-          messages.push(assistantTurn(response));
-          overallError = this.clean(response.text || 'Model produced no tool calls and no final verdict.', LIMITS.error);
-          outcome = 'blocked';
-          break;
-        }
-
-        messages.push(assistantTurn(response));
-        if (this.cfg.AGENT_VERBOSE && response.text) this.log(`model: ${response.text}`);
-
-        let acted = false;
-        const refuse = (call: LlmToolCall, signature: string, content: string): void => {
-          const first = !refused.has(signature);
-          this.tools.metrics.held++;
-          refused.add(signature);
-          refusedInARow += 1;
-          if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${signature})`);
-          messages.push({
-            role: 'tool',
-            // An observation hold covers every reading tool, so a different one tried next is told why, not just refused.
-            content: first || signature.startsWith('observation:') ? content : REPEAT_REFUSAL,
-            toolCallId: call.id,
-            toolName: call.name,
-          });
-        };
-
-        for (const call of response.toolCalls) {
-          signal?.throwIfAborted();
-          const callKey = `${call.name}:${JSON.stringify(call.arguments)}`;
-          repeats = callKey === lastCallKey ? repeats + 1 : 1;
-          if (repeats > 1) this.tools.metrics.repeated++;
-          lastCallKey = callKey;
-          // A repeated data query, browser find, or browser snapshot is held and pointed at the open form. It does not end the case.
-          if (maxRepeats > 0 && repeats > maxRepeats && !isDataQuery(call.name) && !isBrowserFind(call.name) && !isBrowserSnapshot(call.name)) {
-            outcome = 'blocked';
-            overallError = `Agent stopped: ${call.name} was called ${repeats} times in a row with identical arguments (limit ${maxRepeats}, AGENT_MAX_REPEATED_CALLS). The run is not making progress.`;
-            stopped = true;
-            break;
-          }
-          const callArgs = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments) ? call.arguments : {};
-          const stepIndex = recordingStep(recording, tc, steps);
-          if (progress.step !== stepIndex) {
-            progress.step = stepIndex;
-            progress.formOpen = false;
-            progress.observations = 0;
-          }
-          if (call.name === 'begin_step') {
-            const index = typeof callArgs.index === 'string' && /^\d+$/.test(callArgs.index) ? Number(callArgs.index) : callArgs.index;
-            if (typeof index === 'number' && !steps.some((s) => s.index === index && s.status === 'passed')) stepSucceeded = false;
-          }
-          if (stepSucceeded && (isBrowserSnapshot(call.name) || isDataQuery(call.name) || isBrowserFind(call.name))) {
-            refuse(call, `succeeded:${refusalSignature(call.name, callArgs)}`, 'This step already succeeded. Start the next step. Do not snapshot or query the finished step.');
-            continue;
-          }
-          const recorded = recordedRows.find((row) => row.step === stepIndex && repeatsAcceptedLookup(call.name, callArgs, row.signature));
-          if (recorded) {
-            refuse(call, `recorded:${recorded.signature}`, recordedRowNote(recorded));
-            continue;
-          }
-          const stepRecorded = recordedRows.some((row) => row.step === stepIndex);
-          if (stepRecorded && progress.formOpen && isObservation(call.name)) {
-            refuse(call, `recorded-form:${refusalSignature(call.name, callArgs)}`, RECORDED_FORM_MESSAGE);
-            continue;
-          }
-          const lookup = nextDataLookups(dataLookups, call.name, callArgs, stepIndex);
-          dataLookups = lookup.state;
-          const find = lookup.hold ? { state: browserFinds, hold: false as const } : nextBrowserFinds(browserFinds, call.name, callArgs, stepIndex);
-          browserFinds = find.state;
-          const shot = lookup.hold || find.hold ? { state: browserSnapshots, hold: false as const } : nextBrowserSnapshots(browserSnapshots, call.name, callArgs, stepIndex);
-          browserSnapshots = shot.state;
-          if (lookup.hold || find.hold || shot.hold) {
-            const accepted = lookup.hold === 'same'
-              ? recordedRows.find((row) => row.step === stepIndex && repeatsAcceptedLookup(call.name, callArgs, row.signature))
-              : undefined;
-            refuse(
-              call,
-              refusalSignature(call.name, callArgs),
-              accepted ? recordedRowNote(accepted) : lookup.hold ? DATA_LOOKUP_LIMIT_MESSAGE : DATA_LOOKUP_HOLD_MESSAGE,
-            );
-            continue;
-          }
-          if (progress.formOpen && isObservation(call.name) && progress.observations >= OBSERVATION_LIMIT) {
-            refuse(call, `observation:${stepIndex ?? ''}`, OBSERVATION_LIMIT_MESSAGE);
-            continue;
-          }
-          if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} ${JSON.stringify(call.arguments)}`);
-          const passedBefore = new Set(steps.filter((s) => s.status === 'passed').map((s) => s.index));
-          const dispatched = await this.dispatch(call, {
-            tc,
-            steps,
-            learnings,
-            artifactsDir,
-            artifacts,
-            policyBlocks,
-            timeouts,
-            data,
-            recording,
-            guard,
-            page,
-            progress,
-            placeholders,
-            browser,
-            verdicts,
-            fill,
-            signal,
-          });
-          signal?.throwIfAborted();
-          if (dispatched.refused) {
-            refuse(call, `missing_data:${stepIndex ?? ''}`, dispatched.content);
-            continue;
-          }
-          acted = true;
-          refusedInARow = 0;
-          if (isUiAction(call.name)) {
-            // The page changed: reading it again is not a repeat.
-            progress.observations = 0;
-            browserFinds = forgetPage(browserFinds);
-            browserSnapshots = forgetPage(browserSnapshots);
-          } else if (isDataQuery(call.name) && malformedQuery(dispatched)) {
-            // F&O rejected how the query was written (a column it does not have): the corrected query may run, and the
-            // rejected one answered nothing, so it is not counted.
-            dataLookups = forgetLast(dataLookups, call.name, callArgs);
-          } else if (dispatched.errored && (isBrowserSnapshot(call.name) || isBrowserFind(call.name))) {
-            // A target that did not resolve showed nothing: a corrected one may run, and this one is not counted.
-            if (isBrowserSnapshot(call.name)) browserSnapshots = forgetLast(browserSnapshots, call.name, callArgs);
-            else browserFinds = forgetLast(browserFinds, call.name, callArgs);
-          } else if (progress.formOpen && isObservation(call.name)) progress.observations += 1;
-          if (openFormCaption(dispatched.content)) progress.formOpen = true;
-          if (dispatched.recorded) recordedRows.push({ step: stepIndex, ...dispatched.recorded });
-          if (steps.some((s) => s.status === 'passed' && !passedBefore.has(s.index))) stepSucceeded = true;
-          if (this.cfg.AGENT_VERBOSE) this.log(`← ${dispatched.content}`);
-          messages.push({
-            role: 'tool',
-            content: slimToolResult(dispatched.content),
-            toolCallId: call.id,
-            toolName: call.name,
-          });
-          const stop = dispatched.stop ?? (dispatched.done ? undefined : guard.recordToolResult(Boolean(dispatched.errored)));
-          if (dispatched.done) {
-            outcome = dispatched.outcome ?? 'blocked';
-            overallError = dispatched.errorMessage;
-            modelVerdict = true;
-            stopped = true;
-            break;
-          } else if (stop) {
-            outcome = 'blocked';
-            overallError = stop.message;
-            stopped = true;
-            break;
-          } else if (dispatched.policyBlocked && policyBlocks.length >= MAX_POLICY_BLOCKS) {
-            outcome = 'blocked';
-            overallError = `Agent stopped: ${policyBlocks.length} tool calls were refused by the guardrails (e.g. ${policyBlocks[0]}). The run was steered outside its permitted scope.`;
-            stopped = true;
-            break;
-          }
-        }
-
-        if (!stopped && refusedInARow >= MAX_REFUSALS_IN_A_ROW) {
-          outcome = 'blocked';
-          overallError = `Agent stopped: ${refusedInARow} tool calls in a row were refused (repeated page reads or queries with no action between them). The run is not making progress.`;
-          stopped = true;
-        }
-        if (!acted && response.toolCalls.length > 0 && !stopped) iter -= 1;
-
-        if (response.stopReason === 'end_turn' && !stopped) {
-          finished = true;
-          break;
-        }
+  /**
+   * Runs one model response's tool calls in order, each unless it is held, until one ends the attempt (a verdict or a
+   * run limit). Returns whether any call ran.
+   */
+  private async runCalls(calls: LlmToolCall[], a: Attempt): Promise<boolean> {
+    const { tc, ctx, holds, messages, signal } = a;
+    let acted = false;
+    const refuse = (call: LlmToolCall, signature: string, content: string): void => {
+      const reply = holds.refuse(signature, content);
+      if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} held (${signature})`);
+      messages.push({ role: 'tool', content: reply, toolCallId: call.id, toolName: call.name });
+    };
+    for (const call of calls) {
+      signal?.throwIfAborted();
+      const repeated = holds.repeat(call);
+      if (repeated) {
+        a.outcome = 'blocked';
+        a.error = repeated;
+        a.stopped = true;
+        break;
       }
-      // The loop ran out of turns with the model still working: say so instead of "ended without a reason".
-      if (!stopped && !finished && !overallError && turns >= maxTurns && !signal?.aborted) {
-        const reported = new Set(steps.map((s) => s.index));
-        const left = tc.steps.map((s) => s.index).filter((i) => !reported.has(i));
-        overallError = `Agent stopped: the test used all ${maxTurns} model turns (AGENT_MAX_STEPS) before it finished${left.length ? `; step ${left.join(', ')} ${left.length > 1 ? 'were' : 'was'} not reported` : ''}. Raise AGENT_MAX_STEPS for long cases, or split the case.`;
+      const callArgs = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments) ? call.arguments : {};
+      const stepIndex = recordingStep(ctx.recording, tc, ctx.steps);
+      const held = holds.hold(call.name, callArgs, stepIndex, ctx.steps);
+      if (held) {
+        refuse(call, held.signature, held.content);
+        continue;
       }
-    } catch (e) {
-      const unavailable = signal?.aborted ? undefined : toUnavailable(e);
-      if (unavailable) throw unavailable;
-      outcome = 'blocked';
-      overallError = this.clean(`Transient orchestration failure: ${(e as Error).message}`, LIMITS.error);
+      if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} ${JSON.stringify(call.arguments)}`);
+      const passedBefore = new Set(ctx.steps.filter((s) => s.status === 'passed').map((s) => s.index));
+      const dispatched = await this.dispatch(call, ctx);
+      signal?.throwIfAborted();
+      if (dispatched.refused) {
+        refuse(call, `missing_data:${stepIndex ?? ''}`, dispatched.content);
+        continue;
+      }
+      acted = true;
+      holds.ran(call.name, callArgs, dispatched, stepIndex, passedBefore, ctx.steps);
+      if (this.cfg.AGENT_VERBOSE) this.log(`← ${dispatched.content}`);
+      messages.push({
+        role: 'tool',
+        content: slimToolResult(dispatched.content),
+        toolCallId: call.id,
+        toolName: call.name,
+      });
+      const stop = dispatched.stop ?? (dispatched.done ? undefined : ctx.guard.recordToolResult(Boolean(dispatched.errored)));
+      if (dispatched.done) {
+        a.outcome = dispatched.outcome ?? 'blocked';
+        a.error = dispatched.errorMessage;
+        a.modelVerdict = true;
+        a.stopped = true;
+        break;
+      } else if (stop) {
+        a.outcome = 'blocked';
+        a.error = stop.message;
+        a.stopped = true;
+        break;
+      } else if (dispatched.policyBlocked && ctx.policyBlocks.length >= MAX_POLICY_BLOCKS) {
+        a.outcome = 'blocked';
+        a.error = `Agent stopped: ${ctx.policyBlocks.length} tool calls were refused by the guardrails (e.g. ${ctx.policyBlocks[0]}). The run was steered outside its permitted scope.`;
+        a.stopped = true;
+        break;
+      }
     }
+    return acted;
+  }
 
+  /**
+   * Settles the attempt's verdict (an interruption, the model's verdict against its step verdicts, the verified-steps
+   * check), leaves the browser clean, and saves the trace and the standalone recording.
+   */
+  private async finishAttempt(a: Attempt, startedAt: Date, usage: CaseUsage, traceBefore?: Set<string>): Promise<AttemptResult> {
+    const { tc, signal, ctx } = a;
+    const { steps, artifacts, learnings, data, recording } = ctx;
+    let outcome = a.outcome;
+    let overallError = a.error;
     // Ctrl+C also reaches the browser, so whatever this attempt reported cannot be trusted as a verdict.
     const interrupted = Boolean(signal?.aborted);
     if (interrupted) {
@@ -843,7 +821,7 @@ export class AgentOrchestrator {
     }
 
     // The model's failed/blocked verdict must agree with its step verdicts: "failed" means a step failed.
-    if (modelVerdict && !interrupted && (outcome === 'failed' || outcome === 'blocked')) {
+    if (a.modelVerdict && !interrupted && (outcome === 'failed' || outcome === 'blocked')) {
       const rolled = rollupOutcome(outcome, steps);
       if (rolled.outcome !== outcome) {
         outcome = rolled.outcome;
@@ -865,7 +843,7 @@ export class AgentOrchestrator {
     }
 
     // A case that stopped partway through a form must not leave its half-made record to be saved later.
-    if (browser.changed && outcome !== 'passed' && !signal?.aborted && this.cfg.AGENT_DISCARD_UNSAVED !== false && !this.cfg.AGENT_DRY_RUN) {
+    if (ctx.browser.changed && outcome !== 'passed' && !signal?.aborted && this.cfg.AGENT_DISCARD_UNSAVED !== false && !this.cfg.AGENT_DRY_RUN) {
       await this.discardUnsaved(signal);
     }
 
@@ -874,7 +852,7 @@ export class AgentOrchestrator {
     if (traceBefore && !signal?.aborted) {
       try {
         await this.tools.call('playwright', 'browser_stop_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
-        artifacts.push(...(await withCancellation(signal, () => finishTrace(this.cfg, traceBefore!, outcome))));
+        artifacts.push(...(await withCancellation(signal, () => finishTrace(this.cfg, traceBefore, outcome))));
       } catch (e) {
         console.warn(`[agent] could not finish the Playwright trace: ${(e as Error).message}`);
       }
@@ -905,12 +883,12 @@ export class AgentOrchestrator {
       artifacts,
       errorMessage: overallError,
       learnings,
-      policyBlocks,
-      timeouts,
+      policyBlocks: ctx.policyBlocks,
+      timeouts: ctx.timeouts,
       data,
       ...(generated ?? {}),
       // Only values from a case that passed are worth saving: only then is it known that they worked.
-      ...(outcome === 'passed' && fill.values.size ? { suggestedParameters: [...fill.values].map(([name, v]) => ({ name, ...v })) } : {}),
+      ...(outcome === 'passed' && ctx.fill.values.size ? { suggestedParameters: [...ctx.fill.values].map(([name, v]) => ({ name, ...v })) } : {}),
       usage,
       ...(signal?.aborted ? { interrupted: true } : {}),
     };
@@ -918,29 +896,7 @@ export class AgentOrchestrator {
 
   private async dispatch(
     call: LlmToolCall,
-    ctx: {
-      tc: TestCase;
-      steps: StepResult[];
-      learnings: string[];
-      artifactsDir: string;
-      artifacts: string[];
-      policyBlocks: string[];
-      timeouts: string[];
-      data: Record<string, string>;
-      recording: RecordingState;
-      guard: AttemptGuard;
-      /** The F&O form the browser is on, and the forms whose learned hints were already shown this attempt. */
-      page: { key?: string; hinted: Set<string> };
-      /** Whether a form is already open, and how many observations have run since it opened. */
-      progress: { step: number | undefined; formOpen: boolean; observations: number };
-      /** The placeholders of each step (0 = preconditions), to block the other steps that use one found missing. */
-      placeholders: Map<number, Placeholder[]>;
-      /** Set once a browser action that can change data was sent to the page. */
-      browser: { changed: boolean };
-      verdicts: VerdictState;
-      fill: FillState;
-      signal?: AbortSignal;
-    },
+    ctx: DispatchContext,
     opts: { noHint?: boolean; noDismiss?: boolean } = {},
   ): Promise<DispatchResult> {
     ctx.signal?.throwIfAborted();
@@ -1224,7 +1180,7 @@ export class AgentOrchestrator {
   }
 
   /** Reads only an app-constructed D365 locator expression through the hidden trusted code tool. */
-  private async captureValue(args: Record<string, unknown>, ctx: Parameters<AgentOrchestrator['dispatch']>[1]): Promise<DispatchResult> {
+  private async captureValue(args: Record<string, unknown>, ctx: DispatchContext): Promise<DispatchResult> {
     const fail = (error: string): DispatchResult => ({ content: JSON.stringify({ error }), errored: true });
     if ('expression' in args || 'code' in args || 'javascript' in args) return fail('capture_value does not accept JavaScript or expressions. Pass only name, control and mode.');
     const problem = validCaptureRequest(args.name, args.control, args.mode);
@@ -1267,7 +1223,7 @@ export class AgentOrchestrator {
    * to the model without counting as a failing tool call, so a missing data-access sign-in never stops a run: the
    * agent carries on in the browser.
    */
-  private async odataQuery(args: Record<string, unknown>, ctx: Parameters<AgentOrchestrator['dispatch']>[1]): Promise<DispatchResult> {
+  private async odataQuery(args: Record<string, unknown>, ctx: DispatchContext): Promise<DispatchResult> {
     if (!this.odataEnabled()) return { content: JSON.stringify({ error: 'Reading F&O data over OData is off. Use the browser.' }), errored: true };
     const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v : undefined);
     const company = text(args.company)?.trim();
@@ -1303,7 +1259,7 @@ export class AgentOrchestrator {
    * Saves the value the agent chose for a parameter the case leaves unset. Only a parameter that is still unfilled
    * in the steps can be recorded: that is what could later be suggested for the test case's parameter values.
    */
-  private recordParameter(args: Record<string, unknown>, ctx: Parameters<AgentOrchestrator['dispatch']>[1]): DispatchResult {
+  private recordParameter(args: Record<string, unknown>, ctx: DispatchContext): DispatchResult {
     const fail = (error: string): DispatchResult => ({ content: JSON.stringify({ error }), errored: true });
     if (!this.fillEnabled()) return fail('Filling unset values from F&O is off. Nothing was recorded.');
     const name = typeof args.name === 'string' ? args.name.trim().replace(/^@/, '') : '';
@@ -1334,7 +1290,7 @@ export class AgentOrchestrator {
    */
   private recordStep(
     args: Record<string, unknown>,
-    ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+    ctx: DispatchContext,
     tool: 'report_step' | 'report_steps',
   ): { error: string; refused?: boolean } | { reply: Record<string, unknown>; stop?: RunStop } {
     const validIndexes = ctx.tc.steps.map((s) => s.index);
@@ -1413,7 +1369,7 @@ export class AgentOrchestrator {
   }
 
   /** The closest earlier step blocked for missing data, a missing page or missing access. Preflight's blocks do not count. */
-  private blockerFor(index: number, ctx: Parameters<AgentOrchestrator['dispatch']>[1], except?: number): StepResult | undefined {
+  private blockerFor(index: number, ctx: DispatchContext, except?: number): StepResult | undefined {
     return ctx.steps
       .filter((s) => s.index < index && s.index !== except && !ctx.verdicts.preflight.has(s.index) && s.status === 'blocked' && s.cause && DEPENDENCY_CAUSES.has(s.cause))
       .sort((a, b) => b.index - a.index)[0];
@@ -1430,7 +1386,7 @@ export class AgentOrchestrator {
    * After step `from` was recorded as not blocked: steps blocked on its placeholder count as not reported again, and
    * failures recorded as blocked because of it are failures again, unless another earlier step still blocks them.
    */
-  private releaseDependents(from: number, ctx: Parameters<AgentOrchestrator['dispatch']>[1]): { released: number[]; restored: number[] } {
+  private releaseDependents(from: number, ctx: DispatchContext): { released: number[]; restored: number[] } {
     const released: number[] = [];
     const restored: number[] = [];
     // Released steps are sources too: a failure converted because of a step that was itself only blocked on step
@@ -1469,7 +1425,7 @@ export class AgentOrchestrator {
    * placeholder the agent named in its reason counts (rule 3 asks it to), so another one in the same step is not
    * taken for the missing value.
    */
-  private blockSharedPlaceholders(step: StepResult, ctx: Parameters<AgentOrchestrator['dispatch']>[1]): number[] {
+  private blockSharedPlaceholders(step: StepResult, ctx: DispatchContext): number[] {
     const said = placeholderKey(`${step.errorMessage ?? ''} ${step.observed ?? ''}`);
     const own = (ctx.placeholders.get(step.index) ?? []).filter((p) => isDescriptive(p.text) && said.includes(placeholderKey(p.text)));
     if (!own.length) return [];
@@ -1498,7 +1454,7 @@ export class AgentOrchestrator {
   private async openMenuItem(
     call: LlmToolCall,
     args: Record<string, unknown>,
-    ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+    ctx: DispatchContext,
   ): Promise<DispatchResult> {
     const fail = (error: string): DispatchResult => ({ content: JSON.stringify({ error }), errored: true });
     if (!this.cfg.D365_BASE_URL || !this.menuItems) return fail('No F&O URL is configured (D365_BASE_URL).');
@@ -1561,7 +1517,7 @@ export class AgentOrchestrator {
   private async searchForStepWords(
     call: LlmToolCall,
     page: string,
-    ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+    ctx: DispatchContext,
     lead = '',
   ): Promise<DispatchResult> {
     const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
@@ -1635,7 +1591,7 @@ export class AgentOrchestrator {
   /** Saves a query row that matches the lookup as a whole, and tells the step to continue. */
   private attachMatchingRow(
     content: string,
-    ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+    ctx: DispatchContext,
     toolName: string,
     args: Record<string, unknown>,
   ): { content: string; recorded?: RecordedRow } {
@@ -1654,7 +1610,7 @@ export class AgentOrchestrator {
    */
   private async dismissMismatchedDialog(
     snapshot: string,
-    ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+    ctx: DispatchContext,
   ): Promise<{ note: string; snapshot: string } | undefined> {
     if (this.cfg.AGENT_DRY_RUN) return undefined;
     const dialog = openDialog(snapshot);
@@ -1692,7 +1648,7 @@ export class AgentOrchestrator {
    * the values and spends no turns on it. Returns the page after signing in, or undefined when nothing was done.
    * MFA or a refused password stays on the page, and the result shows it.
    */
-  private async signInIfAsked(text: string, ctx: Parameters<AgentOrchestrator['dispatch']>[1]): Promise<string | undefined> {
+  private async signInIfAsked(text: string, ctx: DispatchContext): Promise<string | undefined> {
     if (this.cfg.AGENT_DRY_RUN || !onSignInPage(pageInfo(text)?.url)) return undefined;
     const username = credentialFor(this.cfg, 'username');
     const password = credentialFor(this.cfg, 'password');
@@ -1729,7 +1685,7 @@ export class AgentOrchestrator {
     return `Signed in with the configured test account (the saved session had expired).\n${snap}`;
   }
 
-  private async snapshotText(ctx: Parameters<AgentOrchestrator['dispatch']>[1], timeout: number): Promise<string> {
+  private async snapshotText(ctx: DispatchContext, timeout: number): Promise<string> {
     const snap = await this.tools.call('playwright', 'browser_snapshot', {}, timeout, ctx.signal);
     const raw = responseText(snap.content);
     if (!snap.isError) {
@@ -1762,7 +1718,7 @@ export class AgentOrchestrator {
     company: string,
     requested: string,
     snapshot: string,
-    ctx: Parameters<AgentOrchestrator['dispatch']>[1],
+    ctx: DispatchContext,
   ): string {
     const title = pageInfo(snapshot)?.title;
     const caption = formCaption(title)?.replace(/:\s*$/, '');
@@ -1784,7 +1740,7 @@ export class AgentOrchestrator {
    * menu item, else the page title) and stores the stable locator each control resolved to under the
    * form it was used on, so the next visit can act on it without a snapshot.
    */
-  private learnFromResult(toolName: string, args: Record<string, unknown>, text: string, ctx: Parameters<AgentOrchestrator['dispatch']>[1]): void {
+  private learnFromResult(toolName: string, args: Record<string, unknown>, text: string, ctx: DispatchContext): void {
     if (!this.pageMap) return;
     const before = ctx.page.key;
     const info = pageInfo(text);
@@ -1806,7 +1762,7 @@ export class AgentOrchestrator {
   }
 
   /** The learned hint for the current form, once per form per attempt. */
-  private takeHint(ctx: Parameters<AgentOrchestrator['dispatch']>[1]): string | undefined {
+  private takeHint(ctx: DispatchContext): string | undefined {
     const key = ctx.page.key;
     if (!key || !this.pageMap || ctx.page.hinted.has(key)) return undefined;
     ctx.page.hinted.add(key);
