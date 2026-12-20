@@ -34,6 +34,7 @@ import { CallHolds } from './call-holds.js';
 import { LOCAL_TOOLS, PAGE_NOTE_TOOL, PAGE_NOTE_TOOL_NAME } from './local-tools.js';
 import { finishTest, reportStep, reportSteps, type VerdictContext } from './step-verdicts.js';
 import { LIMITS, MAX_DATA_KEYS } from './text-limits.js';
+import { meterLine } from './usage-meter.js';
 import { ToolDispatcher, withCancellation, isMutatingBrowserTool } from './tool-dispatch.js';
 
 export { PAGE_NOTE_TOOL_NAME } from './local-tools.js';
@@ -482,6 +483,7 @@ export class AgentOrchestrator {
           a.stopped = true;
         }
         if (!acted && response.toolCalls.length > 0 && !a.stopped) iter -= 1;
+        if (!a.stopped && this.cfg.AGENT_USAGE_METER === true) this.showMeter(messages, guard, iter + 1, maxTurns, usage);
 
         if (response.stopReason === 'end_turn' && !a.stopped) {
           finished = true;
@@ -501,6 +503,16 @@ export class AgentOrchestrator {
       a.error = this.clean(`Transient orchestration failure: ${(e as Error).message}`, LIMITS.error);
     }
     return this.finishAttempt(a, startedAt, usage, traceBefore);
+  }
+
+  /**
+   * Appends the usage meter to the newest tool result, so the model sees what it has used against its budget. The
+   * message is new this turn, so the history stays append-only and the prompt cache holds.
+   */
+  private showMeter(messages: LlmMessage[], guard: AttemptGuard, turns: number, maxTurns: number, usage: CaseUsage): void {
+    const last = messages.at(-1);
+    if (last?.role !== 'tool' || typeof last.content !== 'string') return;
+    last.content += `\n\n${meterLine({ turns, maxTurns, ...guard.budgetUse(), ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}) })}`;
   }
 
   /**

@@ -56,6 +56,7 @@
     "AGENT_ALLOW_DESTRUCTIVE": false,
     "AGENT_FNO_AUTO_WAIT": false,
     "AGENT_SLIM_SNAPSHOTS": true,
+    "AGENT_USAGE_METER": true,
     "AGENT_CONTEXT_KEEP_RECENT": 3,
     "AGENT_AUTO_BUDGET": false,
     "AGENT_PREFLIGHT": "block",

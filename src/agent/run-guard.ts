@@ -398,6 +398,16 @@ export class AttemptGuard {
     };
   }
 
+  /** How much of the attempt's time and token budgets is used; a limit of 0 means none. */
+  budgetUse(): { elapsedMs: number; timeoutMs: number; tokens: number; tokenLimit: number } {
+    return {
+      elapsedMs: this.now() - this.startedAt,
+      timeoutMs: this.cfg.AGENT_TEST_TIMEOUT_MS ?? DEFAULT_TEST_TIMEOUT_MS,
+      tokens: this.tokens,
+      tokenLimit: this.cfg.AGENT_MAX_TOKENS_PER_TEST ?? DEFAULT_MAX_TOKENS_PER_TEST,
+    };
+  }
+
   /** Checked before each model call: the time and token budgets for one attempt. */
   checkBudgets(): RunStop | undefined {
     const timeout = this.cfg.AGENT_TEST_TIMEOUT_MS ?? DEFAULT_TEST_TIMEOUT_MS;
