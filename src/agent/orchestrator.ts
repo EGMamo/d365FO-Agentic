@@ -598,10 +598,8 @@ export class AgentOrchestrator {
     const usage: CaseUsage = preflight ? { ...preflight.usage } : { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, modelMs: 0 };
     if (preflight?.usage.turns) guard.recordUsage(preflight.usage);
     const price = this.price();
-    if (budget?.usage) {
-      addCall(usage, budget.usage, price);
-      guard.recordUsage(budget.usage);
-    }
+    // The sizing call shows in usage and cost; it stays out of the token budget, which never counted it.
+    if (budget?.usage) addCall(usage, budget.usage, price);
 
     try {
       for (let iter = 0; iter < maxTurns && !stopped && !signal?.aborted; iter++) {

@@ -7,7 +7,7 @@ import type { AppConfig } from '../config/index.js';
  */
 
 export const DEFAULT_TEST_TIMEOUT_MS = 4 * 60_000;
-/** New tokens only: uncached input plus output. A resent prompt read from the cache is not counted again. */
+/** New tokens only: input not read from the cache, plus output (see AttemptGuard.recordUsage). */
 export const DEFAULT_MAX_TOKENS_PER_TEST = 200_000;
 export const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
 
@@ -264,6 +264,7 @@ type GuardConfig = Partial<
     AppConfig,
     | 'AGENT_TEST_TIMEOUT_MS'
     | 'AGENT_MAX_TOKENS_PER_TEST'
+    | 'LLM_API_FORMAT'
     | 'AGENT_MAX_CONSECUTIVE_ERRORS'
     | 'AGENT_MAX_UNREACHABLE_TARGETS'
     | 'AGENT_STOP_ON_AUTH_FAILURE'
@@ -360,13 +361,15 @@ export class AttemptGuard {
   }
 
   /**
-   * Adds the tokens this turn actually added. Cache reads are the previous prompt sent again, so they are not
-   * counted: the budget is uncached input plus output. `inputTokens` already leaves cached input out (see
-   * LlmCompleteResponse.usage). Input written to the Claude prompt cache is not counted either, as before: the
-   * per-step baselines were measured that way.
+   * Adds the tokens this turn actually added: input that was not read from the cache, plus output. The count is kept
+   * exactly as the per-step baselines were measured (Mahmoud, 2026-12-20). On the OpenAI-compatible format that is
+   * uncached input plus output. On the Claude format, input_tokens already leaves cache reads and writes out, and the
+   * count subtracts cache reads from it again, so once the cache is in use it is mostly output.
    */
   recordUsage(usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }): void {
-    this.tokens += (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0);
+    const input = usage?.inputTokens ?? 0;
+    const fresh = this.cfg.LLM_API_FORMAT === 'openai' ? input : Math.max(0, input - (usage?.cacheReadTokens ?? 0));
+    this.tokens += fresh + (usage?.outputTokens ?? 0);
   }
 
   /** Tracks consecutive failing tool calls; any success resets the count. */
