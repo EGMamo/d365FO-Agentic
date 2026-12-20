@@ -30,9 +30,10 @@ interface Run {
   testCase?: TestCase;
   /** Reply to the preflight classification; by default every placeholder is missing. */
   classify?: (req: LlmCompleteRequest) => LlmCompleteResponse;
+  signal?: AbortSignal;
 }
 
-async function run({ turns = [], cfg: over = {}, testCase = supplier, classify }: Run) {
+async function run({ turns = [], cfg: over = {}, testCase = supplier, classify, signal }: Run) {
   const dir = await mkdtemp(join(tmpdir(), 'orch-out-'));
   const cfg = {
     LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 30, REPORT_DIR: dir, D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com',
@@ -53,12 +54,13 @@ async function run({ turns = [], cfg: over = {}, testCase = supplier, classify }
       if (prompts.length === 0) prompts.push(req.messages[0].content);
       const last = req.messages.at(-1);
       if (last?.role === 'tool') toolResults.push(last.content);
-      return turns.shift() ?? finish('blocked');
+      const next = turns.shift() as LlmCompleteResponse | (() => LlmCompleteResponse) | undefined;
+      return typeof next === 'function' ? next() : next ?? finish('blocked');
     },
   };
   const browser: Array<[string, Record<string, unknown>]> = [];
   const mcp = { async listTools() { return []; }, async callTool(_s: string, tool: string, args: Record<string, unknown>) { browser.push([tool, args]); return { content: 'page', isError: false }; } };
-  const result = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(testCase);
+  const result = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(testCase, signal);
   return { result, toolResults, prompts, browser, classifyCalls };
 }
 
@@ -375,6 +377,42 @@ describe('review fixes', () => {
     assert.equal(result.usage?.turns, 2);
     assert.equal(result.usage?.inputTokens, 310);
     assert.equal(result.usage?.outputTokens, 45);
+  });
+
+  it('estimates the case cost from every model call: preflight, budget sizing and the agent', async () => {
+    const turns = () => [
+      { ...call('set_budget', { turns: 20, seconds: 120, tokens: 100000 }), usage: { inputTokens: 1000, outputTokens: 100 } },
+      { ...finish('blocked'), usage: { inputTokens: 2000, outputTokens: 200, cacheReadTokens: 50000, cacheWriteTokens: 4000 } },
+    ];
+    const classify = () => ({ ...call('classify_placeholders', { placeholders: [{ id: 0, kind: 'generate' }, { id: 1, kind: 'generate' }] }), usage: { inputTokens: 500, outputTokens: 50 } });
+    const listed = await run({ cfg: { LLM_MODEL: 'claude-opus-5-5', AGENT_AUTO_BUDGET: true }, classify, turns: turns() });
+    assert.equal(listed.result.usage?.turns, 3);
+    // Opus 5.5 at $4 in, $20 out, $0.20 cache read, $5 cache write per million tokens.
+    const expected = (3500 * 4 + 350 * 20 + 50000 * 0.2 + 4000 * 5) / 1e6;
+    assert.equal(listed.result.usage?.costUsd, Math.round(expected * 1e6) / 1e6);
+    assert.equal(listed.result.usage?.priceSource, 'list');
+
+    const set = await run({ cfg: { LLM_MODEL: 'company-gpt', LLM_PRICE: '1,2', AGENT_AUTO_BUDGET: true }, classify, turns: turns() });
+    assert.equal(set.result.usage?.costUsd, (3500 + 54000 + 350 * 2) / 1e6, 'cache prices left out are charged at the input price');
+    assert.equal(set.result.usage?.priceSource, 'configured');
+
+    const unknown = await run({ cfg: { LLM_MODEL: 'company-gpt' }, classify, turns: [finish('blocked')] });
+    assert.equal(unknown.result.usage?.costUsd, undefined);
+  });
+
+  it('keeps what a case stopped before the agent loop already spent', async () => {
+    const stop = new AbortController();
+    const classify = () => ({ ...call('classify_placeholders', { placeholders: [{ id: 0, kind: 'generate' }, { id: 1, kind: 'generate' }] }), usage: { inputTokens: 500, outputTokens: 50 } });
+    // Stopped while the budget was being sized: the placeholder check had already answered.
+    const sizing = (): LlmCompleteResponse => {
+      stop.abort();
+      throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    };
+    const { result } = await run({ cfg: { LLM_MODEL: 'claude-opus-5-5', AGENT_AUTO_BUDGET: true }, classify, signal: stop.signal, turns: [sizing as never] });
+    assert.equal(result.interrupted, true);
+    assert.equal(result.usage?.turns, 1);
+    assert.equal(result.usage?.inputTokens, 500);
+    assert.equal(result.usage?.costUsd, (500 * 4 + 50 * 20) / 1e6);
   });
 
   it('discards after a form fill that errored part-way, and stops if the revert fails', async () => {

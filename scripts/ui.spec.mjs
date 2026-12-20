@@ -349,3 +349,22 @@ test('shows the selected run even when the previous request arrives late', async
   await expect(app.locator('#questionInput')).toHaveValue('');
   await app.click('#questionCancel');
 });
+
+test('shows the estimated model cost of each case and of the run', async ({ app }) => {
+  await setup(app, 'fixture-key');
+  const metrics = { modelMs: 60000, browserMs: 30000, lookupMs: 0, snapshots: 4, replays: 0, replayed: 0, costUsd: 0.4249, unpricedCases: 1, priceSource: 'list' };
+  await app.route('**/api/history', (route) => route.fulfill({ json: [{ id: 'run1', profile: 'demo', startedAt: '2026-04-01T01:00:00Z', mode: 'live', metrics }] }));
+  const usage = { turns: 12, inputTokens: 2000, outputTokens: 3000, cacheReadTokens: 90000, cacheWriteTokens: 8000, modelMs: 60000 };
+  await app.route('**/api/history/run1', (route) => route.fulfill({ json: { rows: [
+    { testCaseId: '11', title: 'Purchase order', outcome: 'passed', usage: { ...usage, costUsd: 0.4249, priceSource: 'list' } },
+    { testCaseId: '12', title: 'Sales order', outcome: 'passed', usage },
+  ] } }));
+  await app.click('[data-tab=results]');
+  await expect(app.locator('.run-metrics')).toContainText('Cost ≈ $0.42 + 1 case without a price');
+  await expect(app.locator('.run-metrics [title*="Anthropic list prices"]')).toHaveCount(1);
+  const [priced, unpriced] = await app.locator('.result-case').all();
+  await priced.locator('summary').click();
+  await expect(priced.locator('.stats')).toContainText('12 model turns · 100k tokens in, 3k out · 90% cached · ≈ $0.42');
+  await unpriced.locator('summary').click();
+  await expect(unpriced.locator('.stats')).not.toContainText('$');
+});

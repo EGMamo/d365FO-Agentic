@@ -153,7 +153,8 @@ function fromWireResponse(choice: NonNullable<WireResponse['choices']>[number], 
     toolCalls,
     stopReason,
     usage: {
-      inputTokens: usage?.prompt_tokens,
+      // prompt_tokens includes the cached part; the rest of the app counts input without it, as Claude reports it.
+      inputTokens: usage?.prompt_tokens === undefined ? undefined : Math.max(0, usage.prompt_tokens - (usage.prompt_tokens_details?.cached_tokens ?? 0)),
       outputTokens: usage?.completion_tokens,
       cacheReadTokens: usage?.prompt_tokens_details?.cached_tokens,
     },

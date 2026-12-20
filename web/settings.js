@@ -1,3 +1,4 @@
+// @ts-check
 import { $, api, busy, confirmAction, el, fail, menuAction, promptText, toast } from './ui.js';
 
 export function createSettingsPage({ state, run, showTab, refreshState, useEnvironment, resetDevops }) {
@@ -6,13 +7,13 @@ export function createSettingsPage({ state, run, showTab, refreshState, useEnvir
   const settings = { editing: null, entries: [], aiEntries: [], snapshot: '[]', aiSnapshot: '[]' };
 
   function values(root) {
-    return [...$(root).querySelectorAll('[data-key]')].map((i) => ({ key: i.dataset.key, value: i.value }));
+    return [.../** @type {NodeListOf<PageElement>} */ ($(root).querySelectorAll('[data-key]'))].map((i) => ({ key: i.dataset.key, value: i.value }));
   }
 
   // Keep settings without a visible field. Replace newly saved secrets in the form and snapshots
   // with the same mask the server returns on reload, without overwriting newer edits.
   async function saveFields(root, path, previous) {
-    const fields = [...$(root).querySelectorAll('[data-key]')];
+    const fields = [.../** @type {NodeListOf<PageElement>} */ ($(root).querySelectorAll('[data-key]'))];
     const form = values(root);
     const keys = new Set(form.map((e) => e.key));
     const entries = [...previous.filter((e) => !keys.has(e.key)), ...form];
@@ -440,7 +441,7 @@ export function createSettingsPage({ state, run, showTab, refreshState, useEnvir
       const snapshot = JSON.parse(settings.snapshot);
       const session = snapshot.find((e) => e.key === 'D365_STORAGE_STATE');
       // Only the session was saved. Preserve any edits made during the sign-in.
-      if (ss.value === session.value && $('profileFields').querySelector('[name=signInMethod]:checked').value === 'session') ss.value = r.saved;
+      if (ss.value === session.value && /** @type {HTMLInputElement} */ ($('profileFields').querySelector('[name=signInMethod]:checked')).value === 'session') ss.value = r.saved;
       session.value = r.saved;
       settings.snapshot = JSON.stringify(snapshot);
       settings.entries = settings.entries.filter((e) => e.key !== 'D365_STORAGE_STATE').concat({ key: 'D365_STORAGE_STATE', value: r.saved });
@@ -678,7 +679,7 @@ export function createSettingsPage({ state, run, showTab, refreshState, useEnvir
     invalid?.removeAttribute('aria-describedby');
   };
   $('wizardPage').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && e.target.tagName === 'INPUT') {
+    if (e.key === 'Enter' && /** @type {HTMLElement} */ (e.target).tagName === 'INPUT') {
       e.preventDefault();
       $('wizardNext').click();
     }

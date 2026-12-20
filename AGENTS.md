@@ -17,7 +17,7 @@ npm ci
 |---|---|
 | `npm run build` | Clean + `tsc` compile `src/` → `dist/`. Required before `test`, `ui`, or `node dist/cli/index.js ...`. |
 | `npm run dev` | Clean + `tsc --watch`. |
-| `npm run lint` | `tsc --noEmit --noUnusedLocals --noUnusedParameters` (the only lint; there is no eslint/prettier). |
+| `npm run lint` | `tsc --noEmit --noUnusedLocals --noUnusedParameters` for `src/`, then `tsc -p web/tsconfig.json` to type-check the pages (`web/*.js` with JSDoc; shared `window` globals in `web/globals.d.ts`). There is no eslint/prettier. |
 | `npm run typecheck` | `tsc --noEmit`. |
 | `npm test` | `npm run build && node scripts/run-tests.mjs` — runs every `dist/**/*.test.js` with the built-in `node --test`. |
 | `npm run ui` | Build + serve the Chat/Tests/Results/Settings pages locally (`node dist/cli/index.js ui`). |
