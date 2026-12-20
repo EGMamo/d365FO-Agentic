@@ -125,9 +125,16 @@ describe('AttemptGuard', () => {
     g.recordUsage({ inputTokens: 80, outputTokens: 30 });
     assert.equal(g.checkBudgets()?.reason, 'budget');
     const cached = new AttemptGuard({ AGENT_MAX_TOKENS_PER_TEST: 200 });
-    // As the Claude API reports it: input_tokens leaves out what was read from or written to the cache.
-    cached.recordUsage({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 4900 });
+    cached.recordUsage({ inputTokens: 5000, outputTokens: 20, cacheReadTokens: 4900 });
     assert.equal(cached.checkBudgets(), undefined, 'a resent prompt is not counted again');
+    // Claude format: counted as the baselines were measured, input_tokens minus cache reads, so 500 here.
+    const claude = new AttemptGuard({ AGENT_MAX_TOKENS_PER_TEST: 501 });
+    claude.recordUsage({ inputTokens: 2000, outputTokens: 500, cacheReadTokens: 80000, cacheWriteTokens: 3000 });
+    assert.equal(claude.checkBudgets(), undefined);
+    // OpenAI-compatible format: inputTokens is already prompt_tokens minus cached_tokens.
+    const gateway = new AttemptGuard({ AGENT_MAX_TOKENS_PER_TEST: 501, LLM_API_FORMAT: 'openai' });
+    gateway.recordUsage({ inputTokens: 100, outputTokens: 500, cacheReadTokens: 4900 });
+    assert.equal(gateway.checkBudgets()?.reason, 'budget');
     const off = new AttemptGuard({ AGENT_MAX_TOKENS_PER_TEST: 0 });
     off.recordUsage({ inputTokens: 1e9 });
     assert.equal(off.checkBudgets(), undefined);
