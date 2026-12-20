@@ -279,6 +279,8 @@ export class AgentOrchestrator {
   private toolCache = new Map<string, McpToolDescriptor[]>();
   /** The control each snapshot ref named, so an action on a ref F&O re-rendered can find the control again. */
   private seenRefs = new Map<string, string>();
+  /** The model use of the case in progress, so a case stopped part-way still reports what it spent. */
+  private spent?: CaseUsage;
   /** Keep earlier captures when a later iteration rewrites the same case's data file. */
   private recordings: RecordingWriter;
   private tools: ToolDispatcher;
@@ -309,11 +311,13 @@ export class AgentOrchestrator {
     const startedAt = new Date().toISOString();
     this.tools.metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
     this.seenRefs.clear();
+    this.spent = undefined;
     let result: AttemptResult;
     try {
       const replay = tc.problems?.length ? undefined : await this.replayFirst(tc, signal);
       // The recording passed before, so its data was complete: a hand-off skips the placeholder check.
       const preflight = tc.problems?.length || replay || this.cfg.AGENT_PREFLIGHT === 'off' ? undefined : await this.preflight(tc, signal);
+      if (preflight?.usage.turns) this.spent = { ...preflight.usage };
       result = tc.problems?.length && !signal?.aborted
         ? this.dependencyBlocked(tc, startedAt)
         : replay && !replay.handoff
@@ -329,7 +333,7 @@ export class AgentOrchestrator {
       result = {
         interrupted: true, outcome: 'blocked', runState: 'blocked', startedAt, finishedAt: new Date().toISOString(),
         durationMs: Date.now() - Date.parse(startedAt), steps: [], artifacts: [], learnings: [], policyBlocks: [], timeouts: [], data: {},
-        usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, modelMs: 0 }, errorMessage: INTERRUPTED_MESSAGE,
+        usage: this.spent ?? { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, modelMs: 0 }, errorMessage: INTERRUPTED_MESSAGE,
       };
     }
     const category = classifyFailure(result);
@@ -596,6 +600,7 @@ export class AgentOrchestrator {
     let finished = false;
     // The preflight call counts toward the case's usage and token budget, but not toward its agent turns.
     const usage: CaseUsage = preflight ? { ...preflight.usage } : { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, modelMs: 0 };
+    this.spent = usage;
     if (preflight?.usage.turns) guard.recordUsage(preflight.usage);
     const price = this.price();
     // The sizing call shows in usage and cost; it stays out of the token budget, which never counted it.

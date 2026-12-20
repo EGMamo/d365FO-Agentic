@@ -30,9 +30,10 @@ interface Run {
   testCase?: TestCase;
   /** Reply to the preflight classification; by default every placeholder is missing. */
   classify?: (req: LlmCompleteRequest) => LlmCompleteResponse;
+  signal?: AbortSignal;
 }
 
-async function run({ turns = [], cfg: over = {}, testCase = supplier, classify }: Run) {
+async function run({ turns = [], cfg: over = {}, testCase = supplier, classify, signal }: Run) {
   const dir = await mkdtemp(join(tmpdir(), 'orch-out-'));
   const cfg = {
     LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 30, REPORT_DIR: dir, D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com',
@@ -53,12 +54,13 @@ async function run({ turns = [], cfg: over = {}, testCase = supplier, classify }
       if (prompts.length === 0) prompts.push(req.messages[0].content);
       const last = req.messages.at(-1);
       if (last?.role === 'tool') toolResults.push(last.content);
-      return turns.shift() ?? finish('blocked');
+      const next = turns.shift() as LlmCompleteResponse | (() => LlmCompleteResponse) | undefined;
+      return typeof next === 'function' ? next() : next ?? finish('blocked');
     },
   };
   const browser: Array<[string, Record<string, unknown>]> = [];
   const mcp = { async listTools() { return []; }, async callTool(_s: string, tool: string, args: Record<string, unknown>) { browser.push([tool, args]); return { content: 'page', isError: false }; } };
-  const result = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(testCase);
+  const result = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(testCase, signal);
   return { result, toolResults, prompts, browser, classifyCalls };
 }
 
@@ -396,6 +398,21 @@ describe('review fixes', () => {
 
     const unknown = await run({ cfg: { LLM_MODEL: 'company-gpt' }, classify, turns: [finish('blocked')] });
     assert.equal(unknown.result.usage?.costUsd, undefined);
+  });
+
+  it('keeps what a case stopped before the agent loop already spent', async () => {
+    const stop = new AbortController();
+    const classify = () => ({ ...call('classify_placeholders', { placeholders: [{ id: 0, kind: 'generate' }, { id: 1, kind: 'generate' }] }), usage: { inputTokens: 500, outputTokens: 50 } });
+    // Stopped while the budget was being sized: the placeholder check had already answered.
+    const sizing = (): LlmCompleteResponse => {
+      stop.abort();
+      throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    };
+    const { result } = await run({ cfg: { LLM_MODEL: 'claude-opus-5-5', AGENT_AUTO_BUDGET: true }, classify, signal: stop.signal, turns: [sizing as never] });
+    assert.equal(result.interrupted, true);
+    assert.equal(result.usage?.turns, 1);
+    assert.equal(result.usage?.inputTokens, 500);
+    assert.equal(result.usage?.costUsd, (500 * 4 + 50 * 20) / 1e6);
   });
 
   it('discards after a form fill that errored part-way, and stops if the revert fails', async () => {

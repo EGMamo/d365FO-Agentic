@@ -46,3 +46,16 @@ test('reports say when a case was replayed without the AI, and where a failed re
   assert.match(html, /failed at step 2, so the AI ran it: locator\.click: &lt;Timeout&gt;/);
   assert.match(await readFile(paths.junit, 'utf8'), /replay=failed at step 2/);
 });
+
+test('the HTML report shows the estimated cost of each case and of the run', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'rep-'));
+  const usage = { turns: 2, inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, modelMs: 0 };
+  const priced: TestResult = { ...base, testCaseId: '6', usage: { ...usage, costUsd: 1.25, priceSource: 'list' } };
+  const unpriced: TestResult = { ...base, testCaseId: '7', usage };
+  const html = await readFile((await writeReports(dir, [priced, unpriced])).html, 'utf8');
+  assert.match(html, /<th>Duration<\/th><th>Cost<\/th>/);
+  assert.match(html, /<td>≈ \$1\.25<\/td>/);
+  assert.match(html, /title="Estimated from token usage and list prices; 1 case\(s\) had no price">Model cost: ≈ \$1\.25</);
+  const none = await readFile((await writeReports(dir, [base])).html, 'utf8');
+  assert.doesNotMatch(none, /Model cost/);
+});

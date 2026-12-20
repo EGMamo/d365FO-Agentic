@@ -6,7 +6,9 @@ import { basename, join, relative, resolve, sep } from 'node:path';
 import type { TestResult } from '../testing/types.js';
 import { REPORT_FILES, runId, RunHistory, totals, type RunMeta } from '../ui/history.js';
 import { atomicWrite } from '../utils/atomic.js';
-import { writeReports } from './reporters.js';
+import { runCost, writeReports } from './reporters.js';
+
+export { runCost };
 
 interface Evidence { path: string; sha256: string }
 async function digest(path: string) {
@@ -48,28 +50,6 @@ async function withExportLock(root: string, work: () => Promise<void>): Promise<
   }
 }
 
-/**
- * The run's estimated model cost: the sum over cases that have one, how many cases called the model without a price
- * (so the total is a lower bound), and which prices were used.
- */
-export function runCost(results: TestResult[]): { costUsd?: number; unpricedCases?: number; priceSource?: 'list' | 'configured' | 'mixed' } {
-  let costUsd: number | undefined;
-  let unpricedCases = 0;
-  const sources = new Set<string>();
-  for (const row of results) {
-    const u = row.usage;
-    if (!u?.turns) continue;
-    if (u.costUsd === undefined) {
-      unpricedCases++;
-      continue;
-    }
-    costUsd = (costUsd ?? 0) + u.costUsd;
-    if (u.priceSource) sources.add(u.priceSource);
-  }
-  if (costUsd === undefined) return unpricedCases ? { unpricedCases } : {};
-  const priceSource = sources.size > 1 ? 'mixed' : ([...sources][0] as 'list' | 'configured' | undefined);
-  return { costUsd: Math.round(costUsd * 1e6) / 1e6, ...(unpricedCases ? { unpricedCases } : {}), ...(priceSource ? { priceSource } : {}) };
-}
 
 export class RunArchive {
   private evidence: Evidence[] = [];
