@@ -377,6 +377,27 @@ describe('review fixes', () => {
     assert.equal(result.usage?.outputTokens, 45);
   });
 
+  it('estimates the case cost from every model call: preflight, budget sizing and the agent', async () => {
+    const turns = () => [
+      { ...call('set_budget', { turns: 20, seconds: 120, tokens: 100000 }), usage: { inputTokens: 1000, outputTokens: 100 } },
+      { ...finish('blocked'), usage: { inputTokens: 2000, outputTokens: 200, cacheReadTokens: 50000, cacheWriteTokens: 4000 } },
+    ];
+    const classify = () => ({ ...call('classify_placeholders', { placeholders: [{ id: 0, kind: 'generate' }, { id: 1, kind: 'generate' }] }), usage: { inputTokens: 500, outputTokens: 50 } });
+    const listed = await run({ cfg: { LLM_MODEL: 'claude-opus-5-5', AGENT_AUTO_BUDGET: true }, classify, turns: turns() });
+    assert.equal(listed.result.usage?.turns, 3);
+    // Opus 5.5 at $4 in, $20 out, $0.20 cache read, $5 cache write per million tokens.
+    const expected = (3500 * 4 + 350 * 20 + 50000 * 0.2 + 4000 * 5) / 1e6;
+    assert.equal(listed.result.usage?.costUsd, Math.round(expected * 1e6) / 1e6);
+    assert.equal(listed.result.usage?.priceSource, 'list');
+
+    const set = await run({ cfg: { LLM_MODEL: 'company-gpt', LLM_PRICE: '1,2', AGENT_AUTO_BUDGET: true }, classify, turns: turns() });
+    assert.equal(set.result.usage?.costUsd, (3500 + 54000 + 350 * 2) / 1e6, 'cache prices left out are charged at the input price');
+    assert.equal(set.result.usage?.priceSource, 'configured');
+
+    const unknown = await run({ cfg: { LLM_MODEL: 'company-gpt' }, classify, turns: [finish('blocked')] });
+    assert.equal(unknown.result.usage?.costUsd, undefined);
+  });
+
   it('discards after a form fill that errored part-way, and stops if the revert fails', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'orch-disc-'));
     const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 10, REPORT_DIR: dir, D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_COMPANY: 'USMF', AGENT_FNO_AUTO_WAIT: false, AGENT_LEARN_PAGES: false, ...off } as AppConfig;

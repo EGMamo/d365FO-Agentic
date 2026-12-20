@@ -78,6 +78,10 @@ export interface LlmCompleteResponse {
    * providerContent from every message before this turn, or each later turn is refused and retried again.
    */
   reasoningReset?: boolean;
+  /**
+   * Tokens this call used. `inputTokens` is input that was neither read from nor written to the prompt cache, as the
+   * Claude API reports it; providers that count cached input inside the prompt total subtract it.
+   */
   usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number };
 }
 

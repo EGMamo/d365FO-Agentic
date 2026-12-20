@@ -97,7 +97,7 @@ describe('OpenAI-compatible gateway adapter', () => {
       text: '',
       toolCalls: [{ id: 'call_9', name: 'list_profiles', arguments: { all: true } }],
       stopReason: 'tool_use',
-      usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 8 },
+      usage: { inputTokens: 4, outputTokens: 3, cacheReadTokens: 8 },
     });
   });
 

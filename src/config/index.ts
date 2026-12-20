@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { z } from 'zod';
 import { DEFAULT_MODEL } from '../profiles/ai.js';
 import { productionIssue } from '../d365fo/environment.js';
+import { parsePrice } from '../llm/pricing.js';
 
 /**
  * Central configuration loaded from environment variables. All secrets and
@@ -28,6 +29,11 @@ const envSchema = z.object({
   LLM_TEMPERATURE: z.preprocess((v) => (typeof v === 'string' && !v.trim() ? undefined : v), z.coerce.number().min(0).max(2).optional()),
   // Thinking depth for test runs and Chat, on models that support it. Unset: the model's own default.
   LLM_EFFORT: z.preprocess((v) => (typeof v === 'string' ? v.trim().toLowerCase() || undefined : v), z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional()),
+  // Prices to estimate cost with: input,output[,cache read[,cache write]] in US dollars per million tokens.
+  // Unset: Anthropic's list prices for a recognised Claude model, and no estimate for other models.
+  LLM_PRICE: z.preprocess((v) => (typeof v === 'string' ? v.trim() || undefined : v), z.string().optional().refine((v) => {
+    try { parsePrice(v); return true; } catch { return false; }
+  }, 'LLM_PRICE takes input,output[,cache read[,cache write]] in US dollars per million tokens, for example 4,20.')),
   // Anthropic only: cache the system prompt, tool schemas and conversation prefix between turns.
   LLM_PROMPT_CACHE: z
     .string()

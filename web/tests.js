@@ -1,3 +1,4 @@
+// @ts-check
 import { syncCase } from './sync.js';
 import { $, api, busy, confirmAction, el, fail, plural, promptText, store, toast } from './ui.js';
 
@@ -49,13 +50,13 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
   function setSource(source) {
     tests.source = source;
     store.set('source', source);
-    for (const b of document.querySelectorAll('[data-source]')) b.setAttribute('aria-pressed', String(b.dataset.source === source));
+    for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-source]'))) b.setAttribute('aria-pressed', String(b.dataset.source === source));
     $('localSource').hidden = source !== 'local';
     $('devopsSource').hidden = source !== 'devops';
     clearCases();
     if (isVisible()) autoloadCases();
   }
-  for (const b of document.querySelectorAll('[data-source]')) b.onclick = () => b.dataset.source !== tests.source && setSource(b.dataset.source);
+  for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-source]'))) b.onclick = () => b.dataset.source !== tests.source && setSource(b.dataset.source);
 
   function resetDevops() {
     tests.plans = null;
@@ -295,7 +296,7 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
     const n = tests.selected.size;
     const running = run.current?.status === 'running';
     const checked = shown.filter((c) => tests.selected.has(c.id)).length;
-    const all = $('caseList').querySelector('.head input');
+    const all = /** @type {HTMLInputElement | null} */ ($('caseList').querySelector('.head input'));
     if (all) {
       all.checked = checked > 0 && checked === shown.length;
       all.indeterminate = checked > 0 && checked < shown.length;
@@ -546,7 +547,7 @@ export function createTestsPage({ state, run, showTab, startJob, isVisible }) {
       ...draft,
       id: copyId || $('caseId').value.trim(),
       title: $('caseTitle').value.trim(),
-      steps: [...$('steps').children].map((row) => ({ action: row.querySelector('[data-action]').value, expected: row.querySelector('[data-expected]').value })),
+      steps: [...$('steps').children].map((row) => ({ action: /** @type {HTMLInputElement} */ (row.querySelector('[data-action]')).value, expected: /** @type {HTMLInputElement} */ (row.querySelector('[data-expected]')).value })),
     };
   }
   async function saveCase(copyId) {

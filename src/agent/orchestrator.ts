@@ -29,6 +29,7 @@ import { replayProjectConfig } from '../replay/spec.js';
 import { loadReplayPlan, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
 import { valuesForRow } from '../devops/parameters.js';
 import { RecordingWriter } from '../replay/writer.js';
+import { addCall, priceFor } from '../llm/pricing.js';
 import { ToolDispatcher, withCancellation, isMutatingBrowserTool } from './tool-dispatch.js';
 
 const DEFAULT_MAX_REPEATED_CALLS = 3;
@@ -420,6 +421,11 @@ export class AgentOrchestrator {
    * AGENT_TEST_TIMEOUT_MS or AGENT_MAX_TOKENS_PER_TEST is used exactly as set; AGENT_MAX_STEPS stays the turn minimum.
    * AGENT_AUTO_BUDGET=false keeps the fixed per-step defaults.
    */
+  /** Prices for this run's cost estimate: LLM_PRICE, or the model's list price. */
+  private price() {
+    return priceFor(this.cfg.LLM_MODEL, this.cfg.LLM_PRICE);
+  }
+
   private async caseBudget(tc: TestCase, signal?: AbortSignal): Promise<CaseBudget | undefined> {
     if (this.cfg.AGENT_AUTO_BUDGET !== true || this.cfg.AGENT_DRY_RUN) return undefined;
     const budget = await planBudget(tc, this.llm, { timeMs: this.cfg.AGENT_TEST_TIMEOUT_MS, tokens: this.cfg.AGENT_MAX_TOKENS_PER_TEST }, signal);
@@ -430,7 +436,7 @@ export class AgentOrchestrator {
   private async preflight(tc: TestCase, signal?: AbortSignal): Promise<PreflightReport | undefined> {
     if (this.cfg.AGENT_PREFLIGHT === 'off') return undefined;
     try {
-      const report = await withCancellation(signal, () => preflightCase(tc, this.llm, signal, { ignoreUserRole: this.cfg.AGENT_IGNORE_USER_ROLE === true, fillFromErp: this.fillEnabled(), judge: this.cfg.AGENT_JUDGE_UNSET === true }));
+      const report = await withCancellation(signal, () => preflightCase(tc, this.llm, signal, { ignoreUserRole: this.cfg.AGENT_IGNORE_USER_ROLE === true, fillFromErp: this.fillEnabled(), judge: this.cfg.AGENT_JUDGE_UNSET === true, price: this.price() }));
       if (report.error) console.warn(`[agent] preflight skipped: ${report.error}`);
       else if (this.cfg.AGENT_VERBOSE && report.placeholders.length) {
         this.log(`preflight: ${report.placeholders.length} placeholder(s), ${report.missing.length} missing${report.missing.length ? `: ${describeMissing(report.missing)}` : ''}`);
@@ -591,6 +597,11 @@ export class AgentOrchestrator {
     // The preflight call counts toward the case's usage and token budget, but not toward its agent turns.
     const usage: CaseUsage = preflight ? { ...preflight.usage } : { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, modelMs: 0 };
     if (preflight?.usage.turns) guard.recordUsage(preflight.usage);
+    const price = this.price();
+    if (budget?.usage) {
+      addCall(usage, budget.usage, price);
+      guard.recordUsage(budget.usage);
+    }
 
     try {
       for (let iter = 0; iter < maxTurns && !stopped && !signal?.aborted; iter++) {
@@ -614,11 +625,7 @@ export class AgentOrchestrator {
         usage.modelMs += Date.now() - askedAt;
         // The provider refused the kept reasoning; drop it from the history so later turns do not hit the same refusal.
         if (response.reasoningReset) messages.splice(0, messages.length, ...withoutProviderContent(messages));
-        usage.turns++;
-        usage.inputTokens += response.usage?.inputTokens ?? 0;
-        usage.outputTokens += response.usage?.outputTokens ?? 0;
-        usage.cacheReadTokens += response.usage?.cacheReadTokens ?? 0;
-        usage.cacheWriteTokens += response.usage?.cacheWriteTokens ?? 0;
+        addCall(usage, response.usage, price);
         guard.recordUsage(response.usage);
         if (this.cfg.AGENT_VERBOSE && response.usage) {
           const u = response.usage;

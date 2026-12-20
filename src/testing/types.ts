@@ -84,6 +84,10 @@ export interface CaseUsage {
   cacheWriteTokens: number;
   /** Time spent waiting for the model, the rest of durationMs is mostly the browser. */
   modelMs: number;
+  /** Estimated cost in US dollars; absent when the model has no known price and LLM_PRICE is not set. */
+  costUsd?: number;
+  /** `list`: Anthropic's list prices for the model. `configured`: the prices in LLM_PRICE. */
+  priceSource?: 'list' | 'configured';
 }
 
 export interface TestResult {
