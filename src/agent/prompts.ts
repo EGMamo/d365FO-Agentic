@@ -3,6 +3,7 @@ import type { StepResult, TestCase } from '../testing/types.js';
 import { d365SystemGuidance } from '../d365fo/guidance.js';
 import { normalizeCaption } from '../d365fo/navigation.js';
 import { fillFromErpEnabled } from '../d365fo/odata.js';
+import { METER_PREFIX } from './usage-meter.js';
 
 const LINE_WORD = /\blines?\b/i;
 const LINE_VERB = /\b(add|adding|added|create|creating|insert|enter|edit|editing|update|change|remove|delete|modify)\b/i;
@@ -151,6 +152,12 @@ export function baseSystemPrompt(cfg: AppConfig): string {
     ...(cfg.AGENT_IGNORE_USER_ROLE
       ? [
           `${fillFromErpEnabled(cfg) ? '14' : '13'}. Some cases name a user role or another user to act as (for example "User Role = Category Head", a role left as TBC, "Sign in as a named person", "sign in as the approver"). A person named in the step is not a second account. Do not block the case, do not report it before you try, and do not look for other credentials: do those steps as the user who is signed in, and say so in \`observed\` ("done as the signed-in user, not as <name>"). Do the approval action the step names, on the document already open. Report \`cause: "no_access"\` only after F&O itself refuses the action for lack of permission.`,
+        ]
+      : []),
+    ...(cfg.AGENT_USAGE_METER === true
+      ? [
+          '',
+          `A message starting \`${METER_PREFIX}\` after your tool results comes from the test runner, not from a page or a tool. It shows the model turns, tokens, estimated cost and time this case has used, and its limits. Calls the run refused or held do not use a turn. Pace the case so it finishes within those limits.`,
         ]
       : []),
     '',

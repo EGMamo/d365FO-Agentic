@@ -46,17 +46,18 @@ describe('usage meter in a run', () => {
     return seen;
   }
 
-  it('appends the meter to the newest tool result, after the result itself', async () => {
+  it('adds the meter as its own message after the tool results, leaving them unchanged', async () => {
     const seen = await run({ AGENT_USAGE_METER: true });
-    const tool = seen[1].at(-1)!;
+    const [tool, meter] = seen[1].slice(-2);
     assert.equal(tool.role, 'tool');
-    const [result, meter] = tool.content.split('\n\n');
-    assert.deepEqual(JSON.parse(result), { ok: true, recorded: 'a' });
-    assert.equal(meter, `${METER_PREFIX} Turn 1 of 20, 1K of 100K tokens, under $0.01, 0s of 4m.`);
+    assert.deepEqual(JSON.parse(tool.content), { ok: true, recorded: 'a' });
+    assert.equal(meter.role, 'user');
+    assert.equal(meter.content, `${METER_PREFIX} Turn 1 of 20, 1K of 100K tokens, under $0.01, 0s of 4m.`);
   });
 
   it('shows nothing when it is off', async () => {
     const seen = await run({ AGENT_USAGE_METER: false });
-    assert.doesNotMatch(seen[1].at(-1)!.content, /Run budget/);
+    assert.equal(seen[1].at(-1)!.role, 'tool');
+    assert.ok(seen[1].every((m) => !m.content.includes(METER_PREFIX)));
   });
 });
