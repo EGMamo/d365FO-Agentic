@@ -177,7 +177,7 @@ export function toAnthropicMessages(messages: LlmMessage[], keepReasoning: boole
   for (const m of messages) {
     if (m.role === 'system') continue; // handled via top-level `system`
     if (m.role === 'user') {
-      out.push({ role: 'user', content: m.content });
+      pushUser(out, m.content);
     } else if (m.role === 'assistant') {
       if (keepReasoning && m.providerContent?.length) {
         out.push({ role: 'assistant', content: JSON.parse(JSON.stringify(m.providerContent)) });
@@ -193,19 +193,25 @@ export function toAnthropicMessages(messages: LlmMessage[], keepReasoning: boole
       }
       out.push({ role: 'assistant', content: blocks });
     } else if (m.role === 'tool') {
-      out.push({
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: m.toolCallId ?? '',
-            content: m.content,
-          },
-        ],
-      });
+      pushUser(out, [{ type: 'tool_result', tool_use_id: m.toolCallId ?? '', content: m.content }]);
     }
   }
   return out;
+}
+
+/**
+ * Adds user content, joined to the previous message when that is a user turn too: several tool results, or tool results
+ * and the run budget line that follows them, go out as one user turn. The Claude API joins consecutive user turns
+ * itself, but some gateways and Bedrock routes insist that roles alternate.
+ */
+function pushUser(out: Anthropic.MessageParam[], content: string | Anthropic.ContentBlockParam[]): void {
+  const prev = out.at(-1);
+  if (prev?.role !== 'user') {
+    out.push({ role: 'user', content });
+    return;
+  }
+  const blocks = (c: string | Anthropic.ContentBlockParam[]): Anthropic.ContentBlockParam[] => (typeof c === 'string' ? (c ? [{ type: 'text', text: c }] : []) : c);
+  prev.content = [...blocks(prev.content), ...blocks(content)];
 }
 
 /** A 400 that names a thinking block or its signature. */
