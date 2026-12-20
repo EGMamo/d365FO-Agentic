@@ -104,12 +104,9 @@ export class CallHolds {
     const shot = lookup.hold || find.hold ? { state: this.browserSnapshots, hold: false as const } : nextBrowserSnapshots(this.browserSnapshots, name, args, step);
     this.browserSnapshots = shot.state;
     if (lookup.hold || find.hold || shot.hold) {
-      const accepted = lookup.hold === 'same'
-        ? this.recordedRows.find((row) => row.step === step && repeatsAcceptedLookup(name, args, row.signature))
-        : undefined;
       return {
         signature: refusalSignature(name, args),
-        content: accepted ? recordedRowNote(accepted) : lookup.hold ? DATA_LOOKUP_LIMIT_MESSAGE : DATA_LOOKUP_HOLD_MESSAGE,
+        content: lookup.hold ? DATA_LOOKUP_LIMIT_MESSAGE : DATA_LOOKUP_HOLD_MESSAGE,
       };
     }
     if (progress.formOpen && isObservation(name) && progress.observations >= OBSERVATION_LIMIT) {
