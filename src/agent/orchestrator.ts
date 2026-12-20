@@ -510,9 +510,10 @@ export class AgentOrchestrator {
    * message is new this turn, so the history stays append-only and the prompt cache holds.
    */
   private showMeter(messages: LlmMessage[], guard: AttemptGuard, turns: number, maxTurns: number, usage: CaseUsage): void {
-    const last = messages.at(-1);
-    if (last?.role !== 'tool' || typeof last.content !== 'string') return;
-    last.content += `\n\n${meterLine({ turns, maxTurns, ...guard.budgetUse(), ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}) })}`;
+    // A message of its own after the tool results: the results stay byte-identical (repeat collapsing and JSON replies
+    // keep working) and the history stays append-only, so the prompt cache is kept.
+    if (messages.at(-1)?.role !== 'tool') return;
+    messages.push({ role: 'user', content: meterLine({ turns, maxTurns, ...guard.budgetUse(), ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}) }) });
   }
 
   /**
