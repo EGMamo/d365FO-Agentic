@@ -1212,7 +1212,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         const owner = { id: asked ?? (named ? await store.idOf(named) : null), name: named ?? null };
         const row = Number(url.searchParams.get('row') ?? 1);
         if (!Number.isInteger(row) || row < 1) return send(res, 400, { error: 'row must be a whole number from 1.' });
-        return send(res, 200, { outcomes: await history.outcomesOf(decodeURIComponent(ch[1]), row, owner, 20) });
+        const point = url.searchParams.get('testPointId');
+        const company = url.searchParams.get('company');
+        if (point !== null && !/^\d+$/.test(point)) return send(res, 400, { error: 'testPointId must be a number.' });
+        const ctx = { caseId: decodeURIComponent(ch[1]), row, ...(point ? { testPointId: Number(point) } : {}), ...(company ? { company } : {}) };
+        return send(res, 200, { outcomes: await history.outcomesOf(ctx, owner, 20) });
       }
       const hx = /^\/api\/history\/([\w-]+)\/(rerun|compare)$/.exec(url.pathname);
       if (hx && hx[2] === 'rerun' && method === 'POST') {

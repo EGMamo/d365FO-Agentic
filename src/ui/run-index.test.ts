@@ -10,7 +10,7 @@ const Sqlite = await loadSqlite();
 const noSqlite = Sqlite ? false : 'node:sqlite is used from Node 24';
 
 /** Writes a run folder as the CLI does: meta.json and, when given, results.json. */
-async function addRun(reportDir: string, id: string, meta: Partial<RunMeta>, results?: Array<{ id: string; outcome: string; row?: number }>): Promise<void> {
+async function addRun(reportDir: string, id: string, meta: Partial<RunMeta>, results?: Array<{ id: string; outcome: string; row?: number; point?: number; company?: string }>): Promise<void> {
   const dir = join(reportDir, 'history', id);
   await mkdir(dir, { recursive: true });
   const [d, t, seq] = id.split('-');
@@ -18,7 +18,7 @@ async function addRun(reportDir: string, id: string, meta: Partial<RunMeta>, res
   await writeFile(join(dir, 'meta.json'), JSON.stringify({ id, status: 'passed', args: ['run'], mode: 'live', profileId: 'p1', startedAt, ...meta }));
   if (results) {
     await writeFile(join(dir, 'results.json'), JSON.stringify(results.map((r) => ({
-      testCaseId: r.id, title: `Case ${r.id}`, outcome: r.outcome, ...(r.row ? { iteration: { row: r.row, count: 2 } } : {}),
+      testCaseId: r.id, title: `Case ${r.id}`, outcome: r.outcome, ...(r.row ? { iteration: { row: r.row, count: 2 } } : {}), ...(r.point ? { testPointId: r.point } : {}), ...(r.company ? { company: r.company } : {}),
     }))));
   }
 }
@@ -80,16 +80,31 @@ for (const kind of ['memory', 'sqlite'] as const) {
       const index = new HistoryIndex(async () => [w.reports], s);
       const latest = await index.caseHistory('20261206-090000-6');
       // The dry run (2) and the other environment (4) are left out; run 5 has no results.
-      assert.deepEqual(latest['TC-1#1'].outcomes.map((o) => [o.runId, o.outcome]), [
+      assert.deepEqual(latest['TC-1#1##'].outcomes.map((o) => [o.runId, o.outcome]), [
         ['20261206-090000-6', 'passed'], ['20261203-090000-3', 'failed'], ['20261201-090000-1', 'passed'],
       ]);
-      assert.equal(latest['TC-1#1'].flaky, true);
-      assert.deepEqual(latest['TC-1#2'].outcomes.map((o) => o.outcome), ['blocked'], 'each parameter row has its own history');
+      assert.equal(latest['TC-1#1##'].flaky, true);
+      assert.deepEqual(latest['TC-1#2##'].outcomes.map((o) => o.outcome), ['blocked'], 'each parameter row has its own history');
       const earlier = await index.caseHistory('20261203-090000-3');
-      assert.deepEqual(earlier['TC-2#1'].outcomes.map((o) => o.outcome), ['failed', 'failed'], 'later runs are not shown for an earlier run');
-      assert.equal(earlier['TC-2#1'].flaky, false);
-      assert.deepEqual((await index.outcomesOf('TC-1', 1, { id: 'p2', name: null })).map((o) => o.runId), ['20261204-090000-4']);
+      assert.deepEqual(earlier['TC-2#1##'].outcomes.map((o) => o.outcome), ['failed', 'failed'], 'later runs are not shown for an earlier run');
+      assert.equal(earlier['TC-2#1##'].flaky, false);
+      assert.deepEqual((await index.outcomesOf({ caseId: 'TC-1', row: 1 }, { id: 'p2', name: null })).map((o) => o.runId), ['20261204-090000-4']);
       assert.deepEqual(await index.caseHistory('20991231-000000-1'), {});
+    });
+
+    it('keeps a case run in two test configurations or legal entities as separate histories', async (t) => {
+      const w = await workspace(t);
+      await addRun(w.reports, '20261201-090000-1', {}, [{ id: 'TC-1', outcome: 'passed', point: 11 }, { id: 'TC-1', outcome: 'failed', point: 12 }]);
+      await addRun(w.reports, '20261202-090000-2', {}, [{ id: 'TC-1', outcome: 'passed', point: 11 }, { id: 'TC-1', outcome: 'failed', point: 12 }, { id: 'TC-1', outcome: 'failed', point: 11, company: 'DEMF' }]);
+      const s = await store(w.dbFile);
+      t.after(() => s.close());
+      const index = new HistoryIndex(async () => [w.reports], s);
+      const trend = await index.caseHistory('20261202-090000-2');
+      assert.deepEqual(trend['TC-1#1#11#'].outcomes.map((o) => o.outcome), ['passed', 'passed']);
+      assert.deepEqual(trend['TC-1#1#12#'].outcomes.map((o) => o.outcome), ['failed', 'failed']);
+      assert.deepEqual(trend['TC-1#1#11#DEMF'].outcomes.map((o) => o.outcome), ['failed']);
+      assert.equal(Object.values(trend).some((h) => h.flaky), false);
+      assert.deepEqual((await index.outcomesOf({ caseId: 'TC-1', row: 1, testPointId: 12 }, { id: 'p1', name: null })).map((o) => o.outcome), ['failed', 'failed']);
     });
 
     it('counts an older run that saved only the profile name, and shows a run written from the terminal at once', async (t) => {
@@ -101,11 +116,11 @@ for (const kind of ['memory', 'sqlite'] as const) {
       t.after(() => s.close());
       const index = new HistoryIndex(async () => [w.reports], s);
       const trend = await index.caseHistory('20261203-090000-3');
-      assert.deepEqual(trend['TC-1#1'].outcomes.map((o) => o.runId), ['20261203-090000-3', '20261201-090000-1']);
-      assert.equal(trend['TC-1#1'].flaky, true);
+      assert.deepEqual(trend['TC-1#1##'].outcomes.map((o) => o.runId), ['20261203-090000-3', '20261201-090000-1']);
+      assert.equal(trend['TC-1#1##'].flaky, true);
       // The terminal rewrites a run's results inside its folder, which leaves the history folder's mtime alone.
       await addRun(w.reports, '20261203-090000-3', { profile: 'UAT' }, [{ id: 'TC-1', outcome: 'blocked' }]);
-      assert.deepEqual((await index.outcomesOf('TC-1', 1, { id: 'p1', name: 'UAT' })).map((o) => o.outcome), ['blocked', 'failed']);
+      assert.deepEqual((await index.outcomesOf({ caseId: 'TC-1', row: 1 }, { id: 'p1', name: 'UAT' })).map((o) => o.outcome), ['blocked', 'failed']);
     });
   });
 }

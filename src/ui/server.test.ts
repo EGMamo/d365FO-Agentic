@@ -433,12 +433,13 @@ describe('test-case editor, run history and upload', () => {
     const id = runs[0].id;
     const detail = (await (await hcall(`/api/history/${id}`)).json()) as any;
     for (const r of detail.rows) {
-      assert.deepEqual(detail.caseHistory[`${r.testCaseId}#${r.iteration?.row ?? 1}`].outcomes.map((o: any) => [o.runId, o.outcome]), [[id, r.outcome]]);
+      assert.deepEqual(detail.caseHistory[`${r.testCaseId}#${r.iteration?.row ?? 1}#${r.testPointId ?? ''}#${r.company ?? ''}`].outcomes.map((o: any) => [o.runId, o.outcome]), [[id, r.outcome]]);
     }
     const first = detail.rows[0];
     const trend = (await (await hcall(`/api/cases/${encodeURIComponent(first.testCaseId)}/history`)).json()) as any;
     assert.deepEqual(trend.outcomes.map((o: any) => o.outcome), [first.outcome]);
     assert.equal((await hcall(`/api/cases/${encodeURIComponent(first.testCaseId)}/history?row=0`)).status, 400);
+    assert.equal((await hcall(`/api/cases/${encodeURIComponent(first.testCaseId)}/history?testPointId=x`)).status, 400);
     assert.match(await (await hcall(`/report?run=${id}`)).text(), /report/);
     const junit = await hcall(`/download/results.json?run=${id}`);
     assert.match(String(junit.headers.get('content-disposition')), /attachment/);

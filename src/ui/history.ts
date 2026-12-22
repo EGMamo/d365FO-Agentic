@@ -4,7 +4,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { RunSource } from '../core/runner.js';
 import type { TestResult } from '../testing/types.js';
-import { MemoryStore, caseOutcomes, isFlaky, syncRuns, type CaseOutcome, type IndexedRun, type RunIndexStore, type RunOwner } from './run-index.js';
+import { MemoryStore, caseKey, caseOutcomes, isFlaky, syncRuns, type CaseContext, type CaseOutcome, type IndexedRun, type RunIndexStore, type RunOwner } from './run-index.js';
 
 /**
  * Keeps a copy of every finished run's reports under `<report dir>/history/<run id>/` so the UI can list earlier
@@ -275,7 +275,7 @@ export class HistoryIndex {
 
   /**
    * The earlier live results of every case in a run, newest first and the run itself included (when live), in the same
-   * environment, with whether each case is flaky. Keyed `<case id>#<row>`.
+   * environment, test point and legal entity, with whether each case is flaky. Keyed by `caseKey`.
    */
   async caseHistory(id: string, limit = 10): Promise<Record<string, { outcomes: CaseOutcome[]; flaky: boolean }>> {
     const all = await this.indexed(true);
@@ -286,15 +286,15 @@ export class HistoryIndex {
     const upTo = all.slice(at);
     const out: Record<string, { outcomes: CaseOutcome[]; flaky: boolean }> = {};
     for (const c of me.cases) {
-      const outcomes = caseOutcomes(upTo, c.caseId, c.row, owner, limit);
-      out[`${c.caseId}#${c.row}`] = { outcomes, flaky: isFlaky(outcomes) };
+      const outcomes = caseOutcomes(upTo, c, owner, limit);
+      out[caseKey(c)] = { outcomes, flaky: isFlaky(outcomes) };
     }
     return out;
   }
 
   /** The latest live results of one case in one environment, newest first. */
-  async outcomesOf(caseId: string, row: number, owner: RunOwner, limit = 20): Promise<CaseOutcome[]> {
-    return caseOutcomes(await this.indexed(true), caseId, row, owner, limit);
+  async outcomesOf(ctx: CaseContext, owner: RunOwner, limit = 20): Promise<CaseOutcome[]> {
+    return caseOutcomes(await this.indexed(true), ctx, owner, limit, false);
   }
 
   private async holder(id: string): Promise<RunHistory | undefined> {
