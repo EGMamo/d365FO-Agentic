@@ -28,6 +28,11 @@ describe('case action rules', () => {
     assert.doesNotMatch(prompt, /Supplier requests|Supplier payment journal|SystemDefinedNewButton|Work items assigned to me/);
   });
 
+  it('explains the run budget line only when the meter is on', () => {
+    assert.match(baseSystemPrompt({ ...cfg, AGENT_USAGE_METER: true }), /`\[Run budget\]` after your tool results comes from the test runner/);
+    assert.doesNotMatch(baseSystemPrompt({ ...cfg, AGENT_USAGE_METER: false }), /Run budget/);
+  });
+
   it('states the repeat rules once and does not ask for a snapshot after every action', () => {
     const prompt = baseSystemPrompt(cfg);
     assert.equal(prompt.split('the same browser snapshot').length, 2);

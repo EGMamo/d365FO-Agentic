@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, it } from 'node:test';
-import { AnthropicProvider, anthropicClientOptions } from './anthropic.js';
+import { AnthropicProvider, anthropicClientOptions, toAnthropicMessages } from './anthropic.js';
 import { checkAnthropicEndpoint, normalizeAnthropicBaseUrl } from './endpoint.js';
 import { createLlmProvider } from './index.js';
 import { parseConfig, validateForRun } from '../config/index.js';
@@ -290,5 +290,23 @@ describe('anthropic: the model\'s reasoning between turns', () => {
     const { seen, llm } = scripted([other]);
     await assert.rejects(() => llm.complete({ messages: [{ role: 'user', content: 'x' }, { role: 'assistant', content: 'y', providerContent: thinkingReply.content }, { role: 'user', content: 'z' }] }), /too large/);
     assert.equal(seen.length, 1);
+  });
+});
+
+describe('toAnthropicMessages', () => {
+  it('sends tool results and the run budget line after them as one user turn, so roles alternate', () => {
+    const out = toAnthropicMessages([
+      { role: 'user', content: 'Run the test' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'a', name: 'x', arguments: {} }, { id: 'b', name: 'y', arguments: {} }] },
+      { role: 'tool', toolCallId: 'a', content: 'one' },
+      { role: 'tool', toolCallId: 'b', content: 'two' },
+      { role: 'user', content: '[Run budget] Turn 1 of 20, 1K tokens, 3s.' },
+    ], false);
+    assert.deepEqual(out.map((m) => m.role), ['user', 'assistant', 'user']);
+    assert.deepEqual(out[2].content, [
+      { type: 'tool_result', tool_use_id: 'a', content: 'one' },
+      { type: 'tool_result', tool_use_id: 'b', content: 'two' },
+      { type: 'text', text: '[Run budget] Turn 1 of 20, 1K tokens, 3s.' },
+    ]);
   });
 });

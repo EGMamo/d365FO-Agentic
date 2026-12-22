@@ -177,6 +177,11 @@ const envSchema = z.object({
     .string()
     .default('true')
     .transform((v) => v.toLowerCase() !== 'false'),
+  // After each turn, show the model one line with the turns, tokens, cost and time it has used against its budget.
+  AGENT_USAGE_METER: z
+    .string()
+    .default('true')
+    .transform((v) => v.toLowerCase() !== 'false'),
   AGENT_LEARN_PAGES: z
     .string()
     .default('true')
