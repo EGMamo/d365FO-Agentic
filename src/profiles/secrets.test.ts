@@ -7,6 +7,7 @@ import { unlockSealed } from '../config/load-env.js';
 import { AiSettings, aiFile } from './ai.js';
 import { isSealed, SecretBox, UNLOCKED_ENV, type SecretCipher } from './secrets.js';
 import { MASK, ProfileStore } from './store.js';
+import { protectStoredSecrets } from './protect-files.js';
 
 /** Stands in for safeStorage: reversible, but the plain text never appears in what it returns. */
 const fakeCipher = (): SecretCipher & { calls: number } => {
@@ -111,5 +112,60 @@ describe('a command started by the app', () => {
     assert.equal(env.AZDO_PAT, undefined, 'an encrypted value never reaches the config');
     assert.equal(env.ANTHROPIC_API_KEY, 'from-env', 'the real environment still wins');
     assert.deepEqual(loaded, { D365_PASSWORD: 'pw', D365_BASE_URL: 'https://x' });
+  });
+});
+
+describe('secrets outside the settings files', () => {
+  it('encrypts the data-access sign-in, hands it to commands, and encrypts a renewed one again', async () => {
+    const dir = await home();
+    await mkdir(join(dir, 'odata'), { recursive: true });
+    const file = join(dir, 'odata', 'abc12345.json');
+    await writeFile(file, JSON.stringify({ origin: 'https://x', tenant: 't', refreshToken: 'R1', account: 'jo@contoso.com' }));
+    const box = new SecretBox(fakeCipher());
+    assert.deepEqual(await protectStoredSecrets(dir, box), []);
+    const stored = JSON.parse(await readFile(file, 'utf8'));
+    assert.ok(isSealed(stored.refreshToken) && !JSON.stringify(stored).includes('R1'));
+    assert.deepEqual({ ...stored, refreshToken: '' }, { origin: 'https://x', tenant: 't', refreshToken: '', account: 'jo@contoso.com' });
+    assert.equal(box.unlocked()[stored.refreshToken], 'R1');
+    // The app starts again: the encrypted token is unlocked for the commands it starts.
+    const later = new SecretBox(fakeCipher());
+    await protectStoredSecrets(dir, later);
+    assert.equal(later.unlocked()[stored.refreshToken], 'R1');
+    // A command renewed the token and wrote it as plain text.
+    await writeFile(file, JSON.stringify({ ...stored, refreshToken: 'R2' }));
+    await protectStoredSecrets(dir, later);
+    const renewed = JSON.parse(await readFile(file, 'utf8')).refreshToken;
+    assert.ok(isSealed(renewed));
+    assert.equal(later.unlocked()[renewed], 'R2');
+  });
+
+  it('encrypts the settings backup and old model files without handing their values to commands', async () => {
+    const dir = await home();
+    const backup = join(dir, 'backups', 'before-simplification-v1');
+    await mkdir(join(backup, 'profiles'), { recursive: true });
+    await mkdir(join(dir, 'models'), { recursive: true });
+    await writeFile(join(backup, 'profiles', 'Old.env'), "D365_BASE_URL=https://x\nAZDO_PAT=pat123\nD365_PASSWORD='p#w'\n");
+    await writeFile(join(dir, 'models', 'abc12345.env'), 'ANTHROPIC_API_KEY=key-1\nLLM_MODEL=m\n');
+    const box = new SecretBox(fakeCipher());
+    assert.deepEqual(await protectStoredSecrets(dir, box), []);
+    const old = await readFile(join(backup, 'profiles', 'Old.env'), 'utf8');
+    const model = await readFile(join(dir, 'models', 'abc12345.env'), 'utf8');
+    assert.ok(!/pat123|p#w|key-1/.test(old + model));
+    assert.match(old, /D365_BASE_URL=https:\/\/x/);
+    assert.match(old, /AZDO_PAT=sealed:v1:/);
+    assert.match(model, /LLM_MODEL=m/);
+    assert.deepEqual(box.unlocked(), {});
+    const reopened = new SecretBox(fakeCipher());
+    const sealedPat = /AZDO_PAT=(\S+)/.exec(old)![1];
+    assert.equal(await reopened.open('AZDO_PAT', sealedPat), 'pat123');
+  });
+
+  it('changes nothing where the computer offers no protection', async () => {
+    const dir = await home();
+    await mkdir(join(dir, 'odata'), { recursive: true });
+    const text = JSON.stringify({ origin: 'https://x', tenant: 't', refreshToken: 'R1' });
+    await writeFile(join(dir, 'odata', 'default.json'), text);
+    assert.deepEqual(await protectStoredSecrets(dir, new SecretBox()), []);
+    assert.equal(await readFile(join(dir, 'odata', 'default.json'), 'utf8'), text);
   });
 });

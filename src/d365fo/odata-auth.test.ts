@@ -175,6 +175,18 @@ describe('browser sign-in', () => {
     await assert.rejects(source.login({ open: async () => undefined, timeoutMs: 50, tenant: 'organizations' }), /did not finish: no sign-in was completed/);
   });
 
+  it('uses a sign-in the desktop app encrypted when the app handed it over, and says what to do otherwise', async () => {
+    const file = join(await mkdtemp(join(tmpdir(), 'odata-')), 'p.json');
+    await writeFile(file, JSON.stringify({ origin: ORIGIN, tenant: 'contoso.com', refreshToken: 'sealed:v1:abc' }));
+    const ep = tokenEndpoint(() => json({ access_token: 'T', refresh_token: 'R2', expires_in: 3600 }));
+    const handed = new BrowserTokenSource(ORIGIN, file, ep.f, undefined, undefined, (sealed) => (sealed === 'sealed:v1:abc' ? 'R1' : undefined));
+    assert.equal(await handed.token(), 'T');
+    assert.equal(ep.forms.at(-1)?.get('refresh_token'), 'R1');
+    assert.equal(JSON.parse(await readFile(file, 'utf8')).refreshToken, 'R2');
+    await writeFile(file, JSON.stringify({ origin: ORIGIN, tenant: 'contoso.com', refreshToken: 'sealed:v1:abc' }));
+    await assert.rejects(new BrowserTokenSource(ORIGIN, file, ep.f, undefined, undefined, () => undefined).token(), /saved encrypted by the desktop app.*d365-data-login/);
+  });
+
   it('asks to sign in again when the refresh token no longer works, and forgets a sign-in on logout', async () => {
     const { file } = await setup();
     await new BrowserTokenSource(ORIGIN, file, tokenEndpoint(() => json({ access_token: 'a', refresh_token: 'r' })).f).login({ open: browser().open, tenant: 'organizations' });
