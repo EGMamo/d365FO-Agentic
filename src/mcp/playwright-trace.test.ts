@@ -111,7 +111,7 @@ describe('tracing and sign-in', () => {
   const snapshot = { server: 'playwright', name: 'browser_snapshot', description: '', inputSchema: { properties: {} } };
 
   /** A fake browser whose trace file holds every call made while tracing, as a real trace does. */
-  async function signIn(opts: { failStop?: boolean; pageAfter?: string } = {}) {
+  async function signIn(opts: { failStop?: boolean | 'result' | 'always'; pageAfter?: string } = {}) {
     const dir = await mkdtemp(join(tmpdir(), 'orch-'));
     const out = join(traceOutputDir({ REPORT_DIR: dir }), 'traces');
     await mkdir(out, { recursive: true });
@@ -133,7 +133,9 @@ describe('tracing and sign-in', () => {
       async callTool(_s: string, tool: string, args: Record<string, unknown>) {
         called.push(tool);
         if (tool === 'browser_start_tracing') { tracing = join(out, `trace-${++n}.trace`); await writeFile(tracing, ''); await writeFile(tracing.replace(/\.trace$/, '.network'), ''); return { content: 'ok', isError: false }; }
-        if (tool === 'browser_stop_tracing') { if (opts.failStop && n === 1 && called.filter((t) => t === tool).length === 1) throw new Error('stop failed'); tracing = undefined; return { content: 'ok', isError: false }; }
+        if (tool === 'browser_stop_tracing') { if (opts.failStop === 'always') throw new Error('stop failed');
+          if (opts.failStop && n === 1 && called.filter((t) => t === tool).length === 1) { if (opts.failStop === 'result') return { content: 'Error: stop failed', isError: true }; throw new Error('stop failed'); }
+          tracing = undefined; return { content: 'ok', isError: false }; }
         if (tracing) await writeFile(tracing, JSON.stringify(args) + '\n', { flag: 'a' });
         if (tool === 'browser_snapshot') return { content: `### Page\n- Page URL: ${opts.pageAfter ?? 'https://x.sandbox.operations.dynamics.com/?mi=DefaultDashboard'}\n- Page Title: Dashboard`, isError: false };
         return { content: 'ok', isError: false };
@@ -162,6 +164,23 @@ describe('tracing and sign-in', () => {
 
   it('deletes the whole trace when it could not be stopped before the password was typed', async () => {
     const { result, kept, text } = await signIn({ failStop: true });
+    assert.ok(!text.includes(PASSWORD));
+    assert.deepEqual(kept, []);
+    assert.deepEqual(result.artifacts.filter(isTraceFile), []);
+  });
+
+  it('treats an error result from stopping the trace as not stopped', async () => {
+    const { result, called, kept, text } = await signIn({ failStop: 'result' });
+    assert.ok(!text.includes(PASSWORD));
+    assert.deepEqual(kept, []);
+    assert.deepEqual(result.artifacts.filter(isTraceFile), []);
+    // Still tracing as far as the app knows, so it does not start a second trace and stops this one at the end.
+    assert.equal(called.filter((t) => t === 'browser_start_tracing').length, 1);
+    assert.equal(called.at(-1), 'browser_stop_tracing');
+  });
+
+  it('deletes the trace even when it never stops', async () => {
+    const { result, kept, text } = await signIn({ failStop: 'always' });
     assert.ok(!text.includes(PASSWORD));
     assert.deepEqual(kept, []);
     assert.deepEqual(result.artifacts.filter(isTraceFile), []);
