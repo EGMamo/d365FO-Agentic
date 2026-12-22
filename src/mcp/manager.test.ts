@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { McpManager } from './manager.js';
+import { McpManager, toolEnvironment } from './manager.js';
 
 function managerWith(client: object): McpManager {
   const manager = new McpManager();
@@ -56,5 +56,17 @@ describe('http server with a token provider', () => {
     assert.ok(seen.length >= 2, 'at least two requests were made');
     assert.equal(seen[0], 'Bearer t1');
     assert.equal(seen[1], 'Bearer t2');
+  });
+});
+
+describe('tool server environment', () => {
+  it('leaves out keys, tokens and passwords and keeps what a browser tool needs', () => {
+    const env = toolEnvironment({
+      PATH: '/bin', APPDATA: 'C:\\Users\\a\\AppData\\Roaming', HTTPS_PROXY: 'http://proxy:8080', NODE_EXTRA_CA_CERTS: '/ca.pem', ELECTRON_RUN_AS_NODE: '1',
+      PLAYWRIGHT_BROWSERS_PATH: '/pw', D365_BASE_URL: 'https://x', D365_STORAGE_STATE: '/s.json', UNSET: undefined,
+      ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 't', AZDO_PAT: 'p', D365_PASSWORD: 'pw', D365_USERNAME: 'u@x', D365_CLIENT_SECRET: 's',
+      GITHUB_TOKEN: 'g', D365FO_UNLOCKED_SECRETS: '{"sealed:v1:a":"pw"}', MY_SIGNING_KEY: 'x',
+    }, { EXTRA: '1' });
+    assert.deepEqual(Object.keys(env).sort(), ['APPDATA', 'D365_BASE_URL', 'D365_STORAGE_STATE', 'ELECTRON_RUN_AS_NODE', 'EXTRA', 'HTTPS_PROXY', 'NODE_EXTRA_CA_CERTS', 'PATH', 'PLAYWRIGHT_BROWSERS_PATH']);
   });
 });
