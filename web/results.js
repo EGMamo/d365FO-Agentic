@@ -80,7 +80,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       return;
     }
     if (request !== results.request) return;
-    const { rows, source, rerun, suggestions = [], publishBlock, uploadBlock } = detail;
+    const { rows, source, rerun, suggestions = [], publishBlock, uploadBlock, caseHistory = {} } = detail;
     if (!meta && !rows.length) {
       const running = run.current?.kind === 'run' && !run.current.settled;
       box.replaceChildren(el('div', { class: 'empty' },
@@ -155,7 +155,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
     function filterRows(key) {
       for (const b of filters.children) b.setAttribute('aria-pressed', String(b.dataset.outcome === key));
       const shown = rows.filter((r) => key === 'all' || r.outcome === key);
-      list.replaceChildren(...shown.map((r) => caseResult(r, shown.length <= 12)));
+      list.replaceChildren(...shown.map((r) => caseResult(r, shown.length <= 12, caseHistory[`${r.testCaseId}#${r.iteration?.row ?? 1}`])));
     }
     const filters = el(
       'div',
@@ -208,7 +208,23 @@ export function createResultsPage({ state, run, showTab, startJob }) {
     return unpricedCases ? `${basis} Cases without a price are not in the total.` : basis;
   }
 
-  function caseResult(r, expandFailures) {
+  /**
+   * The case's recent live results in this environment, oldest on the left, and a flag when they both pass and fail.
+   * Shown only when there is more than this run's own result.
+   */
+  function caseTrend(history) {
+    const outcomes = history?.outcomes || [];
+    if (outcomes.length < 2) return [];
+    const recent = outcomes.slice().reverse();
+    const label = `Last ${outcomes.length} live results, oldest first: ${recent.map((o) => o.outcome).join(', ')}`;
+    return [
+      history.flaky ? el('span', { class: 'chip warn', title: 'Passed and failed within its last 5 live runs.' }, 'flaky') : null,
+      el('span', { class: 'trend', role: 'img', 'aria-label': label, title: label },
+        ...recent.map((o) => el('span', { class: 'dot ' + (TREND_CLASS[o.outcome] || ''), title: `${new Date(o.startedAt).toLocaleString()}: ${o.outcome}` }))),
+    ];
+  }
+  const TREND_CLASS = { passed: 'good', failed: 'bad', blocked: 'warn' };
+  function caseResult(r, expandFailures, history) {
     const bad = r.outcome !== 'passed' && r.outcome !== 'skipped';
     const hint = r.failureCategory && bad ? state.categoryHints?.[r.failureCategory] : '';
     const usage = r.usage;
@@ -223,6 +239,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
           r.iteration?.count > 1 ? el('span', { class: 'muted' }, ` · Row ${r.iteration.row} of ${r.iteration.count}`) : null),
         r.interrupted ? el('span', { class: 'chip warn' }, 'interrupted') : null,
         r.failureCategory && bad ? el('span', { class: 'chip' }, r.failureCategory.replace(/_/g, ' ')) : null,
+        ...caseTrend(history),
         el('span', { class: 'muted' }, duration(r.durationMs)),
       ),
       el(
