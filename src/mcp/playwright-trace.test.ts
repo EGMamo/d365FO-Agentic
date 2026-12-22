@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -7,7 +7,7 @@ import type { AppConfig } from '../config/index.js';
 import { AgentOrchestrator } from '../agent/orchestrator.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import { buildDefaultManager } from './registry.js';
-import { finishTrace, snapshotFiles, traceLaunchArgs, traceOutputDir } from './playwright-trace.js';
+import { discardTrace, finishTrace, isTraceFile, snapshotFiles, traceLaunchArgs, traceOutputDir } from './playwright-trace.js';
 
 const exists = (p: string) => stat(p).then(() => true, () => false);
 
@@ -101,5 +101,79 @@ describe('orchestrator tracing', () => {
     const { result, called } = await run('failed', true);
     assert.deepEqual(called, ['browser_start_tracing']);
     assert.equal(result.outcome, 'failed');
+  });
+});
+
+describe('tracing and sign-in', () => {
+  const call = (name: string, args: Record<string, unknown>): LlmCompleteResponse => ({ text: '', stopReason: 'tool_use', toolCalls: [{ id: name, name, arguments: args }] });
+  const PASSWORD = 'S3cr3t-Pa55!';
+  const runCode = { server: 'playwright', name: 'browser_run_code_unsafe', description: '', inputSchema: { properties: { code: {} } } };
+  const snapshot = { server: 'playwright', name: 'browser_snapshot', description: '', inputSchema: { properties: {} } };
+
+  /** A fake browser whose trace file holds every call made while tracing, as a real trace does. */
+  async function signIn(opts: { failStop?: boolean; pageAfter?: string } = {}) {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const out = join(traceOutputDir({ REPORT_DIR: dir }), 'traces');
+    await mkdir(out, { recursive: true });
+    const called: string[] = [];
+    let tracing: string | undefined;
+    let n = 0;
+    const cfg = {
+      LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 6, REPORT_DIR: dir, D365_COMPANY: 'USMF',
+      D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_USERNAME: 'tester@contoso.example', D365_PASSWORD: PASSWORD,
+      PW_TRACE: 'on-failure', AGENT_TOOL_TIMEOUT_MS: 5000, AGENT_LEARN_PAGES: false, AGENT_FNO_AUTO_WAIT: false, AGENT_RECORD_TESTS: false, AGENT_PREFLIGHT: 'off', AGENT_AUTO_BUDGET: false,
+    } as unknown as AppConfig;
+    const turns = [
+      call('d365_enter_credential', { field: 'password', submit: true }),
+      call('playwright__browser_snapshot', {}),
+      call('finish_test', { outcome: 'failed' }),
+    ];
+    const mcp = {
+      async listTools() { return [runCode, snapshot]; },
+      async callTool(_s: string, tool: string, args: Record<string, unknown>) {
+        called.push(tool);
+        if (tool === 'browser_start_tracing') { tracing = join(out, `trace-${++n}.trace`); await writeFile(tracing, ''); await writeFile(tracing.replace(/\.trace$/, '.network'), ''); return { content: 'ok', isError: false }; }
+        if (tool === 'browser_stop_tracing') { if (opts.failStop && n === 1 && called.filter((t) => t === tool).length === 1) throw new Error('stop failed'); tracing = undefined; return { content: 'ok', isError: false }; }
+        if (tracing) await writeFile(tracing, JSON.stringify(args) + '\n', { flag: 'a' });
+        if (tool === 'browser_snapshot') return { content: `### Page\n- Page URL: ${opts.pageAfter ?? 'https://x.sandbox.operations.dynamics.com/?mi=DefaultDashboard'}\n- Page Title: Dashboard`, isError: false };
+        return { content: 'ok', isError: false };
+      },
+    };
+    const orch = new AgentOrchestrator({ cfg, llm: { name: 'f', async complete() { return turns.shift()!; } }, mcp, mcpServers: ['playwright'] } as never);
+    const result = await orch.runTestCase({ id: 'T', source: 'local', title: 't', steps: [{ index: 1, action: 'Sign in' }] });
+    const kept = [...(await snapshotFiles(traceOutputDir({ REPORT_DIR: dir })))];
+    const text = (await Promise.all(kept.map((f) => readFile(f, 'utf8')))).join('\n');
+    return { result, called, kept, text };
+  }
+
+  it('stops and deletes the trace before the password is typed, and traces again once signed in', async () => {
+    const { result, called, kept, text } = await signIn();
+    assert.deepEqual(called, ['browser_start_tracing', 'browser_stop_tracing', 'browser_run_code_unsafe', 'browser_snapshot', 'browser_start_tracing', 'browser_stop_tracing']);
+    assert.ok(!text.includes(PASSWORD));
+    assert.deepEqual(kept.map((f) => f.split(/[\\/]/).pop()).sort(), ['trace-2.network', 'trace-2.trace']);
+    assert.equal(result.artifacts.filter(isTraceFile).length, 2);
+  });
+
+  it('does not trace again while the browser is still on the sign-in page', async () => {
+    const { called, kept } = await signIn({ pageAfter: 'https://login.microsoftonline.com/common/login' });
+    assert.equal(called.filter((t) => t === 'browser_start_tracing').length, 1);
+    assert.deepEqual(kept, []);
+  });
+
+  it('deletes the whole trace when it could not be stopped before the password was typed', async () => {
+    const { result, kept, text } = await signIn({ failStop: true });
+    assert.ok(!text.includes(PASSWORD));
+    assert.deepEqual(kept, []);
+    assert.deepEqual(result.artifacts.filter(isTraceFile), []);
+  });
+
+  it('discards only what tracing wrote since the attempt started', async () => {
+    const { dir, out } = await outDir();
+    await writeFile(join(out, 'traces', 'old.trace'), 'x');
+    const before = await snapshotFiles(out);
+    await writeFile(join(out, 'traces', 'new.trace'), 'x');
+    await writeFile(join(out, 'traces', 'screencast', 'f.jpeg'), 'x');
+    await discardTrace({ REPORT_DIR: dir }, before);
+    assert.deepEqual([...(await snapshotFiles(out))], [join(out, 'traces', 'old.trace')]);
   });
 });

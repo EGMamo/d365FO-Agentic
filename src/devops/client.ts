@@ -8,6 +8,7 @@ import type { AzurePoint, TestCase, TestResult } from '../testing/types.js';
 import { fetchWithResilience } from '../utils/http.js';
 import { AzureCliTokenSource, azdoAuthMode, type AzRunner } from './auth.js';
 import { decodeEntities } from './entities.js';
+import { isTraceFile } from '../mcp/playwright-trace.js';
 import { applyToSteps, mapSharedParameterData, mergeParameterValues, parseParameterData, renderDataSource, renderParameters, sharedParameterMapping, DATASOURCE_FIELD, PARAMETERS_FIELD, type ParameterData } from './parameters.js';
 import { flattenSteps, parseStepsXml, type StepToken } from './steps.js';
 
@@ -479,6 +480,8 @@ export class AzureDevOpsClient {
       const resultId = ids[i];
       if (!resultId) continue;
       for (const artifact of [...new Set(groups[i].flatMap((r) => r.artifacts))]) {
+        // A trace can hold session cookies: it stays in the run's folder unless uploading it was asked for.
+        if (isTraceFile(artifact) && this.cfg.AZDO_ATTACH_TRACES !== true) continue;
         const key = resultId + '/' + artifact;
         if (state.attached.includes(key)) continue;
         await save('attach ' + basename(artifact));
