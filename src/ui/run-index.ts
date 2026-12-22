@@ -258,11 +258,24 @@ export function isLiveRun(m: RunMeta): boolean {
   return m.mode !== 'dry-run' && !m.args?.includes('--dry-run');
 }
 
+/** An environment: its permanent profile id, and its name for older runs that saved only the name. Both null: runs without a profile. */
+export interface RunOwner {
+  id: string | null;
+  name: string | null;
+}
+
+/** Whether a run belongs to the environment. A run with a profile id is matched by id; an older one by its saved name. */
+export function ownedBy(m: RunMeta, owner: RunOwner): boolean {
+  if (m.profileId) return m.profileId === owner.id;
+  if (m.profile) return m.profile === owner.name;
+  return owner.id === null && owner.name === null;
+}
+
 /** Results of a case in the live runs of one environment, newest first, up to `limit`. */
-export function caseOutcomes(runs: IndexedRun[], caseId: string, row: number, owner: string | null, limit: number): CaseOutcome[] {
+export function caseOutcomes(runs: IndexedRun[], caseId: string, row: number, owner: RunOwner, limit: number): CaseOutcome[] {
   const out: CaseOutcome[] = [];
   for (const r of runs) {
-    if (!isLiveRun(r.meta) || (r.meta.profileId ?? r.meta.profile ?? null) !== owner) continue;
+    if (!isLiveRun(r.meta) || !ownedBy(r.meta, owner)) continue;
     const c = r.cases.find((x) => x.caseId === caseId && x.row === row);
     if (c) out.push({ runId: r.meta.id, startedAt: r.meta.startedAt, outcome: c.outcome });
     if (out.length >= limit) break;

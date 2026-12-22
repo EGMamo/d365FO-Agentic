@@ -4,7 +4,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { RunSource } from '../core/runner.js';
 import type { TestResult } from '../testing/types.js';
-import { MemoryStore, caseOutcomes, isFlaky, syncRuns, type CaseOutcome, type IndexedRun, type RunIndexStore } from './run-index.js';
+import { MemoryStore, caseOutcomes, isFlaky, syncRuns, type CaseOutcome, type IndexedRun, type RunIndexStore, type RunOwner } from './run-index.js';
 
 /**
  * Keeps a copy of every finished run's reports under `<report dir>/history/<run id>/` so the UI can list earlier
@@ -220,7 +220,11 @@ export class HistoryIndex {
     return [...new Set(await this.reportDirs())].map((d) => new RunHistory(async () => d));
   }
 
-  private async runsOf(h: RunHistory): Promise<IndexedRun[]> {
+  /**
+   * One folder's runs. `fresh` re-checks every run's files (cheap: two stats a run, and only changed runs are read), so
+   * the lists and outcomes the pages ask for are never stale; lookups by id inside one request may use the cached list.
+   */
+  private async runsOf(h: RunHistory, fresh = false): Promise<IndexedRun[]> {
     const dir = await h.historyDir();
     let mtimeMs: number;
     try {
@@ -230,18 +234,18 @@ export class HistoryIndex {
       return [];
     }
     const hit = this.cache.get(dir);
-    if (hit && hit.mtimeMs === mtimeMs && Date.now() - hit.at < HistoryIndex.TTL_MS) return hit.runs;
+    if (!fresh && hit && hit.mtimeMs === mtimeMs && Date.now() - hit.at < HistoryIndex.TTL_MS) return hit.runs;
     const runs = await syncRuns(this.store, dir);
     this.cache.set(dir, { mtimeMs, at: Date.now(), runs });
     return runs;
   }
 
   /** Every run with its case results, of every folder, newest first. */
-  private async indexed(): Promise<IndexedRun[]> {
+  private async indexed(fresh = false): Promise<IndexedRun[]> {
     const seen = new Set<string>();
     const out: IndexedRun[] = [];
     for (const h of await this.each()) {
-      for (const r of await this.runsOf(h)) {
+      for (const r of await this.runsOf(h, fresh)) {
         if (seen.has(r.meta.id)) continue;
         seen.add(r.meta.id);
         out.push(r);
@@ -256,7 +260,7 @@ export class HistoryIndex {
   }
 
   async list(): Promise<RunMeta[]> {
-    return (await this.indexed()).map((r) => r.meta);
+    return (await this.indexed(true)).map((r) => r.meta);
   }
 
   /** Which index this history uses: a SQLite file, or memory where node:sqlite cannot be used. */
@@ -274,11 +278,11 @@ export class HistoryIndex {
    * environment, with whether each case is flaky. Keyed `<case id>#<row>`.
    */
   async caseHistory(id: string, limit = 10): Promise<Record<string, { outcomes: CaseOutcome[]; flaky: boolean }>> {
-    const all = await this.indexed();
+    const all = await this.indexed(true);
     const at = all.findIndex((r) => r.meta.id === id);
     if (at < 0) return {};
     const me = all[at];
-    const owner = me.meta.profileId ?? me.meta.profile ?? null;
+    const owner = { id: me.meta.profileId ?? null, name: me.meta.profile ?? null };
     const upTo = all.slice(at);
     const out: Record<string, { outcomes: CaseOutcome[]; flaky: boolean }> = {};
     for (const c of me.cases) {
@@ -288,9 +292,9 @@ export class HistoryIndex {
     return out;
   }
 
-  /** The latest live results of one case in one environment (profile id, or name for older runs), newest first. */
-  async outcomesOf(caseId: string, row: number, owner: string | null, limit = 20): Promise<CaseOutcome[]> {
-    return caseOutcomes(await this.indexed(), caseId, row, owner, limit);
+  /** The latest live results of one case in one environment, newest first. */
+  async outcomesOf(caseId: string, row: number, owner: RunOwner, limit = 20): Promise<CaseOutcome[]> {
+    return caseOutcomes(await this.indexed(true), caseId, row, owner, limit);
   }
 
   private async holder(id: string): Promise<RunHistory | undefined> {

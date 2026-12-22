@@ -1205,9 +1205,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       if (method === 'GET' && url.pathname === '/api/history') return send(res, 200, await history.list());
       const ch = /^\/api\/cases\/([^/]+)\/history$/.exec(url.pathname);
       if (ch && method === 'GET') {
-        // The environment defaults to the active one; `profileId` picks another. Older runs carry only a profile name.
-        const active = await store.getActive();
-        const owner = url.searchParams.get('profileId') ?? (active ? await store.idOf(active) : null);
+        // The environment defaults to the active one; `profileId` picks another. Older runs saved only the profile's name.
+        const asked = url.searchParams.get('profileId');
+        let named: string | null | undefined = asked ? undefined : await store.getActive();
+        if (asked) for (const p of await store.list()) if ((await store.idOf(p.name)) === asked) named = p.name;
+        const owner = { id: asked ?? (named ? await store.idOf(named) : null), name: named ?? null };
         const row = Number(url.searchParams.get('row') ?? 1);
         if (!Number.isInteger(row) || row < 1) return send(res, 400, { error: 'row must be a whole number from 1.' });
         return send(res, 200, { outcomes: await history.outcomesOf(decodeURIComponent(ch[1]), row, owner, 20) });
