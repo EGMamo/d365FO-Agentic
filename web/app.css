@@ -342,6 +342,11 @@ button.chip[aria-pressed='true'] {
 .dot.warn {
   background: var(--warn);
 }
+.trend {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+}
 .icon-status {
   width: 18px;
   height: 18px;

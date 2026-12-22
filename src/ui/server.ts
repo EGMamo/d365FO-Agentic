@@ -18,6 +18,7 @@ import { parameterSuggestions } from '../core/suggestions.js';
 import { CaseSync } from './case-sync.js';
 import { resolveCaseDir, TestCaseFileError, TestCaseFiles } from '../testing/store.js';
 import { HistoryIndex, isRunId, REPORT_FILES, RunHistory, type ReportFile } from './history.js';
+import { openRunIndexStore } from './run-index.js';
 import { compareResults, MAX_WAIT_SECONDS, nextStep, openApiSpec, rerunSelection, RunProgressTracker, savedRunSource, summarizeResults, TOOLS_PREFIX } from './tools.js';
 import { AzureDevOpsClient } from '../devops/client.js';
 import { environmentForChild } from '../config/load-env.js';
@@ -689,7 +690,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     }
     return dirs;
   }
-  const history = new HistoryIndex(allReportDirs);
+  // Kept in the app's own data folder, never the workspace, which may be synced by OneDrive (see run-index.ts).
+  const history = new HistoryIndex(allReportDirs, await openRunIndexStore(join(opts.home, 'history-index.sqlite')));
 
   /** The last setup check of each profile, by profile id, so the environment cards can show it. */
   const checksFile = join(opts.home, 'setup-checks.json');
@@ -1201,6 +1203,15 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         return void res.end(body);
       }
       if (method === 'GET' && url.pathname === '/api/history') return send(res, 200, await history.list());
+      const ch = /^\/api\/cases\/([^/]+)\/history$/.exec(url.pathname);
+      if (ch && method === 'GET') {
+        // The environment defaults to the active one; `profileId` picks another. Older runs carry only a profile name.
+        const active = await store.getActive();
+        const owner = url.searchParams.get('profileId') ?? (active ? await store.idOf(active) : null);
+        const row = Number(url.searchParams.get('row') ?? 1);
+        if (!Number.isInteger(row) || row < 1) return send(res, 400, { error: 'row must be a whole number from 1.' });
+        return send(res, 200, { outcomes: await history.outcomesOf(decodeURIComponent(ch[1]), row, owner, 20) });
+      }
       const hx = /^\/api\/history\/([\w-]+)\/(rerun|compare)$/.exec(url.pathname);
       if (hx && hx[2] === 'rerun' && method === 'POST') {
         const result = await rerunFailed(hx[1], await readJson(req));
@@ -1229,6 +1240,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
             rows, source, publishBlock: publicationBlock(rows, meta.args?.includes('--dry-run') ? 'dry-run' : meta.mode, meta.status),
             rerun: source ? rerunSelection(rows) : undefined,
             suggestions: devops && meta.mode !== 'dry-run' ? parameterSuggestions(rows) : [],
+            caseHistory: await history.caseHistory(meta.id),
           });
         }
         if (!hm[2] && method === 'DELETE' && jobBusy()) return send(res, 409, { error: 'Wait for the current job before deleting history.' });
@@ -1303,6 +1315,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       for (const l of listeners) l.end();
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      history.close();
     },
   };
 }

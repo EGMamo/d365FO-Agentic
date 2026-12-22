@@ -25,7 +25,7 @@ Use the desktop installer, or build it as described in [desktop/README.md](deskt
 
 **Diagnostic only** skips clicks and typing. Navigation and inspection still run. A successful diagnostic is marked skipped and stays local. Use a live sandbox run for a business verdict.
 
-Each execution that reaches the runner writes its reports and evidence under `<report folder>/history/<run ID>/`. The top-level reports are compatibility copies of the latest run. Use the saved run in **Results** to inspect timings or publish its original evidence. History normally keeps 200 runs per folder. Protect this folder like other UAT data because screenshots and traces may contain business records.
+Each execution that reaches the runner writes its reports and evidence under `<report folder>/history/<run ID>/`. The top-level reports are compatibility copies of the latest run. Use the saved run in **Results** to inspect timings or publish its original evidence. Each case in Results also shows its recent live results in the same environment, oldest first, and a *flaky* flag when it both passed and failed within its last five live runs (diagnostic runs are left out). History normally keeps 200 runs per folder. Protect this folder like other UAT data because screenshots and traces may contain business records.
 
 For verification without starting a server, run `npm run test:offline`. To check the shared interface at desktop and phone widths, run `node scripts/offline-ui.mjs` with Chromium installed. The browser test intercepts every request using local fixtures.
 
