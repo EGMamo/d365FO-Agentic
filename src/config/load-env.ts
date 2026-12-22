@@ -117,7 +117,8 @@ if (existsSync(sharedFile)) {
 }
 
 // A secret the desktop app saved encrypted: use what the app unlocked for this command, or leave it unset and say
-// how to provide it. The handed-over values are not passed on to anything this process starts.
+// how to provide it. The hand-over variable is removed here, and the tool servers this process starts get an
+// environment without keys, tokens and passwords (see toolEnvironment in mcp/manager.ts).
 /** Secrets saved encrypted by the desktop app that this process could not read (set them in the environment). */
 export const lockedKeys: readonly string[] = loaded ? unlockSealed(loaded, process.env, presetKeys) : [];
 delete process.env[UNLOCKED_ENV];
