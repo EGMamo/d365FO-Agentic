@@ -155,7 +155,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
     function filterRows(key) {
       for (const b of filters.children) b.setAttribute('aria-pressed', String(b.dataset.outcome === key));
       const shown = rows.filter((r) => key === 'all' || r.outcome === key);
-      list.replaceChildren(...shown.map((r) => caseResult(r, shown.length <= 12, caseHistory[`${r.testCaseId}#${r.iteration?.row ?? 1}`])));
+      list.replaceChildren(...shown.map((r) => caseResult(r, shown.length <= 12, caseHistory[`${r.testCaseId}#${r.iteration?.row ?? 1}#${r.testPointId ?? ''}#${r.company ?? ''}`])));
     }
     const filters = el(
       'div',

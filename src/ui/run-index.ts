@@ -21,6 +21,22 @@ export interface IndexedCase {
   row: number;
   outcome: string;
   title: string;
+  /** The Azure test point (one per test configuration) and legal entity it ran in, when known. */
+  testPointId?: number;
+  company?: string;
+}
+
+/** Which results of a case count as the same: the case and row, and when given, the test point and legal entity. */
+export interface CaseContext {
+  caseId: string;
+  row: number;
+  testPointId?: number;
+  company?: string;
+}
+
+/** The key of a case result in `HistoryIndex.caseHistory`, the same one the Results page builds. */
+export function caseKey(c: CaseContext): string {
+  return `${c.caseId}#${c.row}#${c.testPointId ?? ''}#${c.company ?? ''}`;
 }
 
 export interface IndexedRun {
@@ -193,7 +209,11 @@ async function fileStamp(path: string): Promise<string> {
 function indexedCases(results: TestResult[]): IndexedCase[] {
   return results
     .filter((r) => typeof r?.testCaseId === 'string' && !(r as TestResult & { interrupted?: boolean }).interrupted)
-    .map((r) => ({ caseId: r.testCaseId, row: r.iteration?.row ?? 1, outcome: String(r.outcome), title: String(r.title ?? '') }));
+    .map((r) => ({
+      caseId: r.testCaseId, row: r.iteration?.row ?? 1, outcome: String(r.outcome), title: String(r.title ?? ''),
+      ...(typeof r.testPointId === 'number' ? { testPointId: r.testPointId } : {}),
+      ...(typeof r.company === 'string' && r.company ? { company: r.company } : {}),
+    }));
 }
 
 /**
@@ -271,12 +291,17 @@ export function ownedBy(m: RunMeta, owner: RunOwner): boolean {
   return owner.id === null && owner.name === null;
 }
 
-/** Results of a case in the live runs of one environment, newest first, up to `limit`. */
-export function caseOutcomes(runs: IndexedRun[], caseId: string, row: number, owner: RunOwner, limit: number): CaseOutcome[] {
+/**
+ * Results of a case in the live runs of one environment, newest first, up to `limit`. With `exact`, a result counts only
+ * in the same test point and legal entity (a case run in two configurations is two histories); without it, a test point
+ * or legal entity the context leaves out matches any.
+ */
+export function caseOutcomes(runs: IndexedRun[], ctx: CaseContext, owner: RunOwner, limit: number, exact = true): CaseOutcome[] {
+  const same = (a: unknown, b: unknown) => (exact || b !== undefined ? a === b : true);
   const out: CaseOutcome[] = [];
   for (const r of runs) {
     if (!isLiveRun(r.meta) || !ownedBy(r.meta, owner)) continue;
-    const c = r.cases.find((x) => x.caseId === caseId && x.row === row);
+    const c = r.cases.find((x) => x.caseId === ctx.caseId && x.row === ctx.row && same(x.testPointId, ctx.testPointId) && same(x.company, ctx.company));
     if (c) out.push({ runId: r.meta.id, startedAt: r.meta.startedAt, outcome: c.outcome });
     if (out.length >= limit) break;
   }
