@@ -398,6 +398,18 @@ export class AgentOrchestrator {
   }
 
   private async runAttempt(tc: TestCase, signal?: AbortSignal, preflight?: PreflightReport, budget?: CaseBudget, replay?: ReplayOutcome): Promise<AttemptResult> {
+    try {
+      return await this.attempt(tc, signal, preflight, budget, replay);
+    } finally {
+      // The attempt ended without finishing (the model became unavailable, or the run was stopped): nothing will
+      // collect its trace, and after a failed pause it may hold the password, so it is deleted here.
+      const left = this.trace;
+      this.trace = undefined;
+      if (left) await discardTrace(this.cfg, left.before).catch((e: Error) => console.warn(`[agent] could not delete the Playwright trace: ${e.message}`));
+    }
+  }
+
+  private async attempt(tc: TestCase, signal?: AbortSignal, preflight?: PreflightReport, budget?: CaseBudget, replay?: ReplayOutcome): Promise<AttemptResult> {
     signal?.throwIfAborted();
     const startedAt = new Date();
     const artifactsDir = join(this.cfg.REPORT_DIR, 'artifacts', tc.id, tc.parameters && tc.parameters.rows > 1 ? `row-${tc.parameters.row}` : '');

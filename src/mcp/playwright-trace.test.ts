@@ -111,7 +111,7 @@ describe('tracing and sign-in', () => {
   const snapshot = { server: 'playwright', name: 'browser_snapshot', description: '', inputSchema: { properties: {} } };
 
   /** A fake browser whose trace file holds every call made while tracing, as a real trace does. */
-  async function signIn(opts: { failStop?: boolean | 'result' | 'always'; pageAfter?: string } = {}) {
+  async function signIn(opts: { failStop?: boolean | 'result' | 'always'; pageAfter?: string; modelFails?: boolean } = {}) {
     const dir = await mkdtemp(join(tmpdir(), 'orch-'));
     const out = join(traceOutputDir({ REPORT_DIR: dir }), 'traces');
     await mkdir(out, { recursive: true });
@@ -128,6 +128,7 @@ describe('tracing and sign-in', () => {
       call('playwright__browser_snapshot', {}),
       call('finish_test', { outcome: 'failed' }),
     ];
+    if (opts.modelFails) turns.length = 1;
     const mcp = {
       async listTools() { return [runCode, snapshot]; },
       async callTool(_s: string, tool: string, args: Record<string, unknown>) {
@@ -141,8 +142,8 @@ describe('tracing and sign-in', () => {
         return { content: 'ok', isError: false };
       },
     };
-    const orch = new AgentOrchestrator({ cfg, llm: { name: 'f', async complete() { return turns.shift()!; } }, mcp, mcpServers: ['playwright'] } as never);
-    const result = await orch.runTestCase({ id: 'T', source: 'local', title: 't', steps: [{ index: 1, action: 'Sign in' }] });
+    const orch = new AgentOrchestrator({ cfg, llm: { name: 'f', async complete() { const next = turns.shift(); if (!next) throw Object.assign(new Error('rate limited'), { status: 429 }); return next; } }, mcp, mcpServers: ['playwright'] } as never);
+    const result = await orch.runTestCase({ id: 'T', source: 'local', title: 't', steps: [{ index: 1, action: 'Sign in' }] }).catch((e: Error) => ({ artifacts: [] as string[], thrown: e }));
     const kept = [...(await snapshotFiles(traceOutputDir({ REPORT_DIR: dir })))];
     const text = (await Promise.all(kept.map((f) => readFile(f, 'utf8')))).join('\n');
     return { result, called, kept, text };
@@ -184,6 +185,13 @@ describe('tracing and sign-in', () => {
     assert.ok(!text.includes(PASSWORD));
     assert.deepEqual(kept, []);
     assert.deepEqual(result.artifacts.filter(isTraceFile), []);
+  });
+
+  it('deletes the trace when the model fails after a password was typed with tracing still on', async () => {
+    const { result, kept, text } = await signIn({ failStop: 'always', modelFails: true });
+    assert.ok('thrown' in result, 'the attempt ends with the model error');
+    assert.ok(!text.includes(PASSWORD));
+    assert.deepEqual(kept, []);
   });
 
   it('discards only what tracing wrote since the attempt started', async () => {
