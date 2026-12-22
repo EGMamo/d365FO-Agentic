@@ -594,7 +594,9 @@ export class AgentOrchestrator {
     const trace = this.trace;
     if (!trace || trace.state !== 'on') return;
     try {
-      await this.tools.call('playwright', 'browser_stop_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
+      // The tool reports a failure in its result instead of throwing, and tracing may then still be on.
+      const stopped = await this.tools.call('playwright', 'browser_stop_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
+      if (stopped.isError) throw new Error(mcpErrorText(stopped.content).slice(0, 200) || 'the browser reported an error');
       await withCancellation(signal, () => discardTrace(this.cfg, trace.before));
       trace.state = 'paused';
     } catch (e) {
@@ -770,12 +772,18 @@ export class AgentOrchestrator {
 
     const trace = this.trace;
     this.trace = undefined;
-    if (traceBefore && !signal?.aborted) {
+    if (traceBefore && trace?.state === 'unsafe') {
+      // Tracing could not be stopped before the password was typed, so the files may hold it. They are deleted
+      // whether or not the trace stops now, and also when the run was stopped.
+      if (!signal?.aborted) {
+        await this.tools.call('playwright', 'browser_stop_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal).catch(() => undefined);
+      }
+      await discardTrace(this.cfg, traceBefore).catch((e: Error) => console.warn(`[agent] could not delete the Playwright trace: ${e.message}`));
+    } else if (traceBefore && !signal?.aborted) {
       try {
         // Paused for a sign-in that never finished: nothing is being traced, and what was written is already gone.
         if (trace?.state !== 'paused') await this.tools.call('playwright', 'browser_stop_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
-        if (trace?.state === 'unsafe') await withCancellation(signal, () => discardTrace(this.cfg, traceBefore));
-        else artifacts.push(...(await withCancellation(signal, () => finishTrace(this.cfg, traceBefore, outcome))));
+        artifacts.push(...(await withCancellation(signal, () => finishTrace(this.cfg, traceBefore, outcome))));
       } catch (e) {
         console.warn(`[agent] could not finish the Playwright trace: ${(e as Error).message}`);
       }
