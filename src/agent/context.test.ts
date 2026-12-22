@@ -30,6 +30,19 @@ function snapshots(n: number): LlmMessage[] {
 const isStub = (m: LlmMessage) => m.content.startsWith('[Omitted older tool result');
 
 describe('compactHistory', () => {
+  it('collapses repeats the same with a run budget message after each turn', () => {
+    const repeats = (meter: boolean) => {
+      const out: LlmMessage[] = [{ role: 'user', content: 'Run the test' }];
+      for (let i = 1; i <= 8; i++) {
+        out.push({ role: 'assistant', content: '', toolCalls: [{ id: `c${i}`, name: 'd365__data_find_entities_sql', arguments: {} }] });
+        out.push(tool('d365__data_find_entities_sql', big(`row ${Math.ceil(i / 2)}`), `c${i}`));
+        if (meter) out.push({ role: 'user', content: `[Run budget] Turn ${i} of 20, ${i}K tokens, ${i}s.` });
+      }
+      return out;
+    };
+    assert.equal(compactHistory(repeats(true), 3), compactHistory(repeats(false), 3));
+  });
+
   it('does nothing until results pile up past twice the keep window', () => {
     const msgs = history(6);
     assert.equal(compactHistory(msgs, 3), 0);
