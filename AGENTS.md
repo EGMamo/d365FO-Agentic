@@ -3,7 +3,7 @@
 Desktop assistant for testing Microsoft Dynamics 365 Finance & Operations sandboxes. One Node service + Electron window (Chat / Tests / Results / Settings) and a CLI. Builds to `dist/`.
 
 ## Prerequisites
-- Node.js >= 20 (CI tests 20, 22, 24).
+- Node.js >= 22 (CI tests 22, 24).
 - No Python, Docker, uv, or Open WebUI needed.
 
 ## Install
@@ -32,7 +32,7 @@ node scripts/run-tests.mjs <substring>     # filter compiled test files by path 
 # or directly:
 node --test dist/<path>/<name>.test.js
 ```
-There is no vitest/jest; `scripts/run-tests.mjs` lists `dist/` itself so it works on every Node >= 20.
+There is no vitest/jest; `scripts/run-tests.mjs` lists `dist/` itself so it works on every Node >= 22.
 
 ### CLI examples
 ```bash
@@ -71,7 +71,7 @@ Staging refuses a stale `desktop/runtime/package.json`. When application depende
 - `PW_HEADLESS=true`, `PW_TRACE=on-failure` by default; `AGENT_DRY_RUN=false`. See `.env.example` and `docs/providers.md` for company gateways/proxies/certs.
 
 ## CI
-`.github/workflows/ci.yml`: `npm ci`, `npm run lint`, `npm test` on Node 20/22/24, plus a separate `audit` job (high level) for prod deps, `desktop/runtime`, and `desktop`. Other workflows: `desktop.yml`, `agent-run.yml`.
+`.github/workflows/ci.yml`: `npm ci`, `npm run lint`, `npm test` on Node 22/24, plus a separate `audit` job (high level) for prod deps, `desktop/runtime`, and `desktop`. Other workflows: `desktop.yml`, `agent-run.yml`.
 
 ## Entry points & structure
 - `src/index.ts` — library exports (`loadConfig`, `createLlmProvider`, `AgentOrchestrator`, `AzureDevOpsClient`, `writeReports`, `loadLocalTestCases`, `discoverTestCases`, `executeTestRun`).
