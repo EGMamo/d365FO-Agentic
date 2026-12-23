@@ -102,8 +102,26 @@ export function allowedHosts(cfg: Pick<AppConfig, 'D365_BASE_URL'> & Partial<Pic
 }
 
 /**
+ * The host of a live page this run may not work on, or undefined when the page is fine: an allowed host, or a page of
+ * the browser itself (blank, or its own error page).
+ */
+export function offSiteHost(cfg: Pick<AppConfig, 'D365_BASE_URL'> & Partial<Pick<AppConfig, 'AGENT_ALLOWED_HOSTS'>>, pageUrl: string): string | undefined {
+  const raw = pageUrl.trim().replace(/^blob:/i, '');
+  if (/^(?:about|chrome-error):/i.test(raw)) return undefined;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return clip(raw);
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return clip(url.protocol);
+  const host = normalizeHost(url.hostname);
+  return allowedHosts(cfg).some((p) => hostMatches(host, p)) ? undefined : host;
+}
+
+/**
  * Returns why a model-requested navigation must be refused, or undefined when it is fine.
- * Covers only navigations the model asks for; redirects the browser follows itself are not seen here.
+ * Covers only navigations the model asks for; where the browser ended up is checked with `offSiteHost` after each call.
  */
 export function checkNavigation(cfg: EnvCfg, rawUrl: string, legalEntity: string | undefined = cfg.D365_COMPANY): string | undefined {
   if (rawUrl.trim().toLowerCase() === 'about:blank') return undefined;

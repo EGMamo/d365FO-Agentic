@@ -201,9 +201,7 @@ describe('default executor (real child process)', () => {
     const oldPath = process.env.PATH;
     process.env.PATH = '/nonexistent-dir';
     try {
-      // On Windows npx runs through cmd, which starts and then exits with its own "not recognized" message.
-      const expected = process.platform === 'win32' ? /exited with code 1[\s\S]*PW_AUTO_INSTALL=false/ : /Could not start the Playwright browser installer/;
-      await assert.rejects(ensurePlaywrightBrowser(cfg()), expected);
+      await assert.rejects(ensurePlaywrightBrowser(cfg()), /Could not start the Playwright browser installer/);
     } finally {
       process.env.PATH = oldPath;
     }

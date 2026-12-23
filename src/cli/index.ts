@@ -29,6 +29,8 @@ import { DEFAULT_PORT, findRunningUi, loadOrCreateToken, startUiServer } from '.
 import { openBrowser } from '../ui/open.js';
 import { configureNetwork, redactProxy } from '../net/network.js';
 import { readReplayResults, replayTestResults, startReplay } from '../replay/replay.js';
+import { unknownStatements } from '../replay/replay-first.js';
+import { replayDir } from '../replay/spec.js';
 import { createLlmProvider } from '../llm/index.js';
 import { describeScrub, fixtureDir, modelSettings, scrubFile } from '../eval/commands.js';
 import { evalFailed, formatEval, runEval } from '../eval/replay.js';
@@ -404,6 +406,8 @@ program
     process.on('SIGINT', onStop);
     process.on('SIGTERM', onStop);
     console.log('Replaying standalone Playwright tests (no model or MCP).');
+    const unknown = unknownStatements(replayDir(cfg));
+    if (unknown.length) console.warn(`Check before you rely on them: ${unknown.length} test file(s) hold statements the recorder does not write, added by hand or by an older version: ${unknown.join(', ')}`);
     const replay = startReplay(cfg, { files: filters, grep: opts.grep, headed: opts.headed, signal: interrupt.signal }, (text) => process.stdout.write(text));
     const code = await replay.done;
     process.off('SIGINT', onStop);

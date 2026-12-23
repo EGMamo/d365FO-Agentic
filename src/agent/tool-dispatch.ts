@@ -1,13 +1,64 @@
 import type { AppConfig } from '../config/index.js';
+import { offSiteHost } from '../d365fo/environment.js';
 import type { McpTools } from '../mcp/manager.js';
+import { pageUrls, responseText } from '../mcp/playwright-response.js';
+
+type ToolResult = { content: unknown; isError: boolean };
+
+/** Browser tools that still run while the browser is on another host: the ways back, and looking where it is. */
+const OFF_SITE_TOOLS = new Set(['browser_navigate', 'browser_navigate_back', 'browser_tabs', 'browser_snapshot', 'browser_wait_for', 'browser_close', 'browser_start_tracing', 'browser_stop_tracing']);
 
 export class ToolDispatcher {
-  constructor(private cfg: AppConfig, private mcp: McpTools) {}
+  /** `runCodeTool` names the browser's trusted run-code tool, used to ask the browser itself for its address. */
+  constructor(private cfg: AppConfig, private mcp: McpTools, private runCodeTool: () => string | undefined = () => undefined) {}
+  /** The host the browser was last seen on, when this run may not work there. */
+  offSite?: string;
   metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
-  call(server: string, tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<{ content: unknown; isError: boolean }> {
+
+  /**
+   * Runs a tool call. For the browser it also checks where the page is: a click or a redirect can leave F&O without a
+   * navigation the guardrails saw. A result from a host this run may not work on is withheld, and nothing more is done
+   * there until the browser is back.
+   */
+  async call(server: string, tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<ToolResult> {
     if (this.cfg.AGENT_DRY_RUN && server === 'playwright' && isMutatingBrowserTool(tool)) {
-      return Promise.resolve({ isError: true, content: 'Action skipped during diagnostics.' });
+      return { isError: true, content: 'Action skipped during diagnostics.' };
     }
+    if (server !== 'playwright') return this.send(server, tool, args, timeoutMs, signal);
+    if (this.offSite && !OFF_SITE_TOOLS.has(tool)) {
+      // A sign-in redirect may have come back by itself since the last result.
+      this.offSite = await this.liveOffSiteHost(signal) ?? undefined;
+      if (this.offSite) return offSiteResult(this.offSite);
+    }
+    const res = await this.send(server, tool, args, timeoutMs, signal);
+    const urls = pageUrls(responseText(res.content));
+    if (tool === 'browser_tabs' && !res.isError) {
+      // The tab list does not state the current page's address, also when another tab was just selected.
+      this.offSite = await this.liveOffSiteHost(signal) ?? undefined;
+      return this.offSite ? offSiteResult(this.offSite) : res;
+    }
+    if (!urls.length) return res;
+    const claimed = urls.map((url) => offSiteHost(this.cfg, url)).find(Boolean);
+    this.offSite = claimed && (await this.liveOffSiteHost(signal, claimed) ?? undefined);
+    return this.offSite ? offSiteResult(this.offSite) : res;
+  }
+
+  /** The disallowed host the browser is on, null when its page is fine. Without an answer it stays `otherwise`. */
+  private async liveOffSiteHost(signal?: AbortSignal, otherwise = this.offSite): Promise<string | null | undefined> {
+    const tool = this.runCodeTool();
+    if (!tool || this.cfg.AGENT_DRY_RUN) return otherwise;
+    try {
+      const res = await this.send('playwright', tool, { code: 'async (page) => page.url()' }, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
+      // Only the first section: this call's own result, one line of JSON.
+      const url = res.isError ? undefined : /^### Result\n(".*")\s*(?:\n|$)/.exec(responseText(res.content))?.[1];
+      return url ? offSiteHost(this.cfg, String(JSON.parse(url))) ?? null : otherwise;
+    } catch {
+      signal?.throwIfAborted();
+      return otherwise;
+    }
+  }
+
+  private send(server: string, tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<ToolResult> {
     const start = Date.now();
     const metrics = this.metrics;
     return withCancellation(signal, () => this.mcp.callTool(server, tool, args, timeoutMs, signal)).finally(() => {
@@ -26,6 +77,13 @@ export class ToolDispatcher {
     return tool === 'browser_wait_for' && typeof args.time === 'number' ? Math.max(budget, args.time * 1000 + 5000) : budget;
   }
 
+}
+
+function offSiteResult(host: string): ToolResult {
+  return {
+    isError: true,
+    content: `The browser is on '${host}', which is not the configured F&O host, a Microsoft sign-in page or a host in AGENT_ALLOWED_HOSTS. Nothing is read or done there. Go back to F&O with browser_navigate, browser_navigate_back or browser_tabs. If a sign-in is still redirecting, take a browser_snapshot in a moment.`,
+  };
 }
 
 export function withCancellation<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {

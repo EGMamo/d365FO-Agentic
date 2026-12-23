@@ -32,7 +32,7 @@ interface Harness {
 function harness(
   turns: LlmCompleteResponse[],
   over: Partial<AppConfig> = {},
-  discovered: Array<{ server: string; name: string }> = [],
+  discovered: Array<{ server: string; name: string; inputSchema?: Record<string, unknown> }> = [],
   page = 'page',
 ): Harness {
   const h: Harness = { reached: [], requests: [], run: async () => { throw new Error('unset'); } };
@@ -49,7 +49,7 @@ function harness(
     },
   };
   const mcp = {
-    async listTools() { return discovered.map((d) => ({ ...d, description: '', inputSchema: { type: 'object' } })); },
+    async listTools() { return discovered.map((d) => ({ description: '', inputSchema: { type: 'object' }, ...d })); },
     async callTool(server: string, tool: string, args: Record<string, unknown>) { h.reached.push([server, tool, args]); return { content: page, isError: false }; },
   };
   const dir = mkdtemp(join(tmpdir(), 'orch-'));
@@ -75,6 +75,12 @@ describe('tool allowlist enforcement', () => {
     assert.ok(names.includes('playwright__browser_snapshot') && names.includes('learn__microsoft_docs_search'));
     assert.ok(!names.includes('playwright__browser_storage_state') && !names.includes('playwright__browser_evaluate'));
     assert.ok(names.includes('report_step') && names.includes('finish_test'));
+  });
+
+  it('offers browser tools without the arguments the guardrails refuse', async () => {
+    const h = harness([finish()], {}, [{ server: 'playwright', name: 'browser_snapshot', inputSchema: { type: 'object', properties: { target: {}, filename: {} } } }]);
+    await h.run();
+    assert.deepEqual(h.requests[0].tools!.find((t) => t.name === 'playwright__browser_snapshot')!.inputSchema, { type: 'object', properties: { target: {} } });
   });
 
   it('does not offer browser tools no live run used, unless they are opted into', async () => {
