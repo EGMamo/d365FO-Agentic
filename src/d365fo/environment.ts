@@ -9,10 +9,10 @@ export type EnvironmentKind = 'production' | 'sandbox' | 'dev' | 'unknown';
 export type DeclaredEnvironment = Exclude<EnvironmentKind, 'unknown'>;
 
 // F&O hosts: <name>.operations[.<region>].dynamics.com (production),
-// <name>.sandbox.operations[.<region>].dynamics.com (Tier-2+ sandbox), *.axcloud|cloudax.dynamics.com (dev VMs).
+// <name>.sandbox.operations[.<region>].dynamics.com (Tier-2+ sandbox), *.axcloud|cloudax|cloud.onebox.dynamics.com (dev VMs).
 const PRODUCTION_HOST = /^[^.]+\.operations(\.[a-z]{2,5})?\.dynamics\.[a-z]{2,3}$/;
 const SANDBOX_HOST = /^[^.]+\.sandbox\.operations(\.[a-z]{2,5})?\.dynamics\.[a-z]{2,3}$/;
-const DEV_HOST = /\.(axcloud|cloudax)\.dynamics\.[a-z]{2,3}$/;
+const DEV_HOST = /\.(axcloud|cloudax|cloud\.onebox)\.dynamics\.[a-z]{2,3}$/;
 
 /** Microsoft sign-in hosts the browser is expected to visit during login. */
 const SIGN_IN_HOSTS = ['login.microsoftonline.com', 'login.microsoft.com', 'login.live.com', '*.microsoftonline.com', '*.microsoftonline-p.com'];
@@ -61,11 +61,20 @@ export function describeEnvironment(cfg: ProductionCfg): string {
   return cfg.D365_ENVIRONMENT_TYPE ? `${kind}, declared` : kind === 'unknown' ? kind : `${kind}, guessed from the URL`;
 }
 
-/** A message when the configured environment is, or looks like, production and that was not explicitly allowed. */
+/** A message when the configured environment is, looks like, or cannot be told from production and that was not explicitly allowed. */
 export function productionIssue(cfg: ProductionCfg): string | undefined {
-  if (classifyEnvironment(cfg.D365_BASE_URL, cfg.D365_ENVIRONMENT_TYPE) !== 'production' || cfg.AGENT_ALLOW_PRODUCTION) return undefined;
+  const kind = classifyEnvironment(cfg.D365_BASE_URL, cfg.D365_ENVIRONMENT_TYPE);
+  if (cfg.AGENT_ALLOW_PRODUCTION) return undefined;
   const host = hostOf(cfg.D365_BASE_URL);
   const risk = 'The agent performs real UI actions (posting, deleting) and must not run against production.';
+  // A custom or internal address says nothing about what is behind it, so it is not assumed to be a sandbox.
+  if (kind === 'unknown' && host) {
+    return (
+      `D365_BASE_URL (${host}) is not a host the agent recognises, so it cannot tell a sandbox from production. ${risk} ` +
+      'Declare what it is with D365_ENVIRONMENT_TYPE=sandbox (or dev). Set AGENT_ALLOW_PRODUCTION=true only for a real production run.'
+    );
+  }
+  if (kind !== 'production') return undefined;
   if (cfg.D365_ENVIRONMENT_TYPE) {
     return `D365_ENVIRONMENT_TYPE is production (${host}). ${risk} Use a sandbox, or set AGENT_ALLOW_PRODUCTION=true only if you are certain.`;
   }

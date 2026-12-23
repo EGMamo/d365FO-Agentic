@@ -38,7 +38,7 @@ export const FIELD_CATALOG: FieldSpec[] = [
     label: 'Environment type',
     options: ['', 'sandbox', 'dev', 'production'],
     advanced: true,
-    help: 'Production protection remains enabled.',
+    help: 'Needed when the address is not a standard Microsoft sandbox address (a custom or internal host, or a Power Platform sandbox). Production protection remains enabled.',
   },
   {
     group: 'Dynamics 365 F&O',

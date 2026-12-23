@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -209,5 +209,36 @@ describe('Azure DevOps iteration publishing', () => {
     assert.equal(resumed.runId, 88);
     assert.equal(createRunCalls, 1);
     assert.equal(addResultsCalls, 1);
+  });
+  it('keeps Playwright traces on this computer unless uploading them was asked for', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'pub-trace-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const attached: string[] = [];
+    let runs = 0;
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
+      if (method === 'POST' && /\/_apis\/test\/runs\?/.test(url)) return json({ id: 90 + ++runs, url: 'run' });
+      if (method === 'POST' && /\/Runs\/9\d\/results\?/.test(url)) return json({ value: [{ id: 960 }] });
+      if (method === 'POST' && /\/attachments\?/.test(url)) { attached.push(JSON.parse(String(init?.body)).fileName); return json({ id: 1 }); }
+      if (method === 'PATCH' && /\/_apis\/test\/runs\/9\d\?/.test(url)) return json({ id: 90 });
+      throw new Error(`Unexpected request ${method} ${url}`);
+    }) as typeof fetch;
+    const publish = async (config: AppConfig, name: string) => {
+      const home = join(dir, name);
+      await mkdir(home, { recursive: true });
+      const run = await RunArchive.start(home, new Date().toISOString());
+      const files = ['shot.png', 'trace-1.trace', 'trace-1.network'].map((f) => join(home, f));
+      for (const f of files) await writeFile(f, 'x');
+      const item: TestResult = { ...row(1, 'failed'), iteration: undefined, steps: [{ index: 1, status: 'failed', durationMs: 1 }], artifacts: files };
+      await run.capture(item);
+      await writeFile(join(run.dir, 'meta.json'), '{}');
+      attached.length = 0;
+      await new AzureDevOpsClient(config).publishResults('7', [item], run.dir);
+      return [...attached].sort();
+    };
+    assert.deepEqual(await publish(cfg, 'default'), ['shot.png']);
+    assert.deepEqual(await publish({ ...cfg, AZDO_ATTACH_TRACES: true } as AppConfig, 'asked'), ['shot.png', 'trace-1.network', 'trace-1.trace']);
   });
 });

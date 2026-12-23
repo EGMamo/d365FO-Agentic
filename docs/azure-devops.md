@@ -72,7 +72,7 @@ Both CLI commands resolve the owner from the saved run, including when `--input`
 
 1. Create a new automated Test Run under the configured Test Plan, state InProgress.
 2. Publish one Test Result per test case, mapped to Passed / Failed / Blocked / NotExecuted (skipped), with duration and error message. Multiple parameter rows become `iterationDetails` on that one result (with `actionResults` and a worst-outcome rollup), not duplicate independent case results. Servers that reject iteration details receive the case-level fallback. A result is linked to its test case when the case id is numeric (an Azure DevOps work item id); local cases with other ids are published by title only. The selected point is included for each planned case.
-3. Attach the artifacts the agent captured for each case (screenshots, Playwright traces).
+3. Attach the artifacts the agent captured for each case (screenshots). Playwright traces stay in the run's folder on your computer: a trace records what the browser sent and received, session cookies included. Set `AZDO_ATTACH_TRACES=true` only if everyone who can read the project may have that.
 4. Mark the Test Run as Completed.
 
 Diagnostics, interrupted runs and provider outages cannot be uploaded. The saved-run publisher verifies report and attachment hashes, then checkpoints progress in `publication.json`. Retrying a completed upload returns the existing receipt. A confirmed rejection can be corrected and resumed. An attachment failure leaves the run incomplete. If Azure accepted only case outcomes, Results shows a warning.

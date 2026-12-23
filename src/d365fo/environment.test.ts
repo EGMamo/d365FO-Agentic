@@ -6,6 +6,18 @@ const BASE = 'https://contoso-uat.sandbox.operations.dynamics.com';
 const cfg = { D365_BASE_URL: BASE, D365_COMPANY: 'USMF' };
 
 describe('classifyEnvironment', () => {
+  it('refuses a host it does not recognise until the environment type is declared', () => {
+    const custom = { D365_BASE_URL: 'https://erp.contoso.com' };
+    assert.match(productionIssue(custom) ?? '', /erp\.contoso\.com\) is not a host the agent recognises.*D365_ENVIRONMENT_TYPE=sandbox/);
+    assert.throws(() => assertSafeEnvironment(custom), /cannot tell a sandbox from production/);
+    assert.equal(productionIssue({ ...custom, D365_ENVIRONMENT_TYPE: 'sandbox' }), undefined);
+    assert.equal(productionIssue({ ...custom, D365_ENVIRONMENT_TYPE: 'dev' }), undefined);
+    assert.equal(productionIssue({ ...custom, AGENT_ALLOW_PRODUCTION: true }), undefined);
+    assert.match(productionIssue({ ...custom, D365_ENVIRONMENT_TYPE: 'production' }) ?? '', /D365_ENVIRONMENT_TYPE is production/);
+    // No address at all is reported as missing elsewhere, not as production.
+    assert.equal(productionIssue({ D365_BASE_URL: undefined }), undefined);
+    assert.equal(classifyEnvironment('https://usnconeboxax1aos.cloud.onebox.dynamics.com'), 'dev');
+  });
   it('recognises sandbox, production, dev and unknown hosts', () => {
     assert.equal(classifyEnvironment('https://contoso-uat.sandbox.operations.dynamics.com/'), 'sandbox');
     assert.equal(classifyEnvironment('https://contoso.sandbox.operations.eu.dynamics.com'), 'sandbox');
