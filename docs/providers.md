@@ -17,7 +17,10 @@ The desktop stores the connection in `ai.env` in the agent's private settings fo
 - Only the same Windows user on the same computer can unlock them. After moving the settings folder to another computer or user, enter the secrets again in Settings; the app says which ones it could not unlock.
 - The command line cannot read an encrypted value. To run the CLI against a profile the app saved, set the secret in the environment (for example `D365_PASSWORD`, `AZDO_PAT`, `ANTHROPIC_API_KEY`); `doctor` lists the ones it could not read. The CLI's `ui` command and `.env` keep plain text, as before.
 - Linux keeps plain text, because without a secret store `safeStorage` uses a fixed key that protects nothing.
-- Settings backups made by earlier upgrades (`backups/` in the settings folder) are left as they were. Chat uses the same provider interface as the runner; it supports text and native function tools, not file/image/audio input. Responses are buffered until the model finishes, while status and tool progress stream to the page over SSE.
+- The same protection covers the data-access sign-in the app keeps for OData checks (`odata/<profile>.json`), the settings backup an earlier upgrade made (`backups/before-simplification-v1/`) and the old per-model files in `models/`. A data-access sign-in saved from the command line is plain text until the app next starts or finishes a run; once encrypted, the CLI on its own asks you to run `d365fo-agent d365-data-login` again.
+- The saved browser session (`sessions/<profile>.json`) is not encrypted: the browser tools read that file directly. It holds the F&O sign-in cookies, so treat the settings folder as private and sign out (Settings, or delete the file) on a shared computer.
+
+Chat uses the same provider interface as the runner; it supports text and native function tools, not file/image/audio input. Responses are buffered until the model finishes, while status and tool progress stream to the page over SSE.
 
 ### Model settings that depend on the model
 

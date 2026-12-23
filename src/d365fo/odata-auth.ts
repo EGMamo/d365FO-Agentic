@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import type { AppConfig } from '../config/index.js';
 import { agentHome } from '../profiles/paths.js';
+import { handedOverValue, isSealed } from '../profiles/secrets.js';
 import { openBrowser } from '../ui/open.js';
 import { AzureCliTokenSource, type AzResult, type AzRunner, AZ_INSTALL_HINT } from '../devops/auth.js';
 
@@ -176,7 +177,7 @@ export function signInFile(cfg: Pick<AppConfig, 'PROFILE_ID'>, home: string = ag
 /** The sign-in made in a browser (`d365-data-login`), renewed with its refresh token. */
 export class BrowserTokenSource extends Cached implements ODataTokenSource {
   readonly mode = 'browser' as const;
-  constructor(private origin: string, private file: string, private f: Fetch = fetch, now: () => number = Date.now, private clientId: string = PUBLIC_CLIENT_ID) {
+  constructor(private origin: string, private file: string, private f: Fetch = fetch, now: () => number = Date.now, private clientId: string = PUBLIC_CLIENT_ID, private unseal: (sealed: string) => string | undefined = handedOverValue) {
     super(now);
     this.clientId = clientId.toLowerCase();
   }
@@ -192,6 +193,14 @@ export class BrowserTokenSource extends Cached implements ODataTokenSource {
     }
   }
 
+  /** The refresh token as Microsoft issued it. The desktop app keeps it encrypted and hands it to the commands it starts. */
+  private refreshTokenOf(stored: StoredSignIn): string {
+    if (!isSealed(stored.refreshToken)) return stored.refreshToken;
+    const plain = this.unseal(stored.refreshToken);
+    if (plain === undefined) throw new ODataSignInError('The data-access sign-in is saved encrypted by the desktop app, so only the app can use it. To use it from the command line, sign in again with `d365fo-agent d365-data-login`.');
+    return plain;
+  }
+
   /** Whether a sign-in for this F&O address exists, and as whom. */
   async status(): Promise<{ signedIn: boolean; account?: string }> {
     const s = await this.load();
@@ -203,14 +212,16 @@ export class BrowserTokenSource extends Cached implements ODataTokenSource {
     if (cached) return cached;
     const stored = await this.load();
     if (!stored) throw new ODataSignInError('Not signed in for data access yet. Use "Sign in for data access" in the settings app, or run `d365fo-agent d365-data-login`.');
-    const body = await tokenRequest(stored.tenant, { grant_type: 'refresh_token', refresh_token: stored.refreshToken, scope: `${this.origin}/.default offline_access` }, this.f, true, this.clientId);
-    // Microsoft rotates refresh tokens: keep the new one, or the next run would present an old one.
-    if (body.refresh_token && body.refresh_token !== stored.refreshToken) await this.save({ ...stored, refreshToken: body.refresh_token });
+    const current = this.refreshTokenOf(stored);
+    const body = await tokenRequest(stored.tenant, { grant_type: 'refresh_token', refresh_token: current, scope: `${this.origin}/.default offline_access` }, this.f, true, this.clientId);
+    // Microsoft rotates refresh tokens: keep the new one, or the next run would present an old one. The desktop app
+    // encrypts it again when this command ends.
+    if (body.refresh_token && body.refresh_token !== current) await this.save({ ...stored, refreshToken: body.refresh_token });
     return this.set(body.access_token, expiresAt(body, this.now()));
   }
 
   private async save(s: StoredSignIn): Promise<void> {
-    await mkdir(dirname(this.file), { recursive: true });
+    await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
     await writeFile(this.file, JSON.stringify(s), { mode: 0o600 });
   }
 

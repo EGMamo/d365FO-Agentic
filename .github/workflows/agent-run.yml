@@ -33,7 +33,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - run: npm ci
@@ -86,9 +86,13 @@ jobs:
         if: always()
         with:
           name: agent-reports
+          # Traces can hold session cookies and stay on the runner; see docs/d365fo.md.
           path: |
             reports/
             knowledge/
+            !reports/**/playwright-output/**
+            !reports/**/*.trace
+            !reports/**/*.network
           retention-days: 14
         # The run's result is the test outcome above; a full Actions storage quota must not override it.
         continue-on-error: true

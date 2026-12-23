@@ -51,7 +51,7 @@ Choose **Diagnostic only** in Tests to skip clicks and typing. A diagnostic run 
 
 ## Development
 
-Node.js 20 or later:
+Node.js 22 or later:
 
 ```bash
 npm ci
