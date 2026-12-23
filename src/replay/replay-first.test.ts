@@ -99,6 +99,39 @@ describe('replayStepCode', () => {
   });
 });
 
+describe('the page a replay works on', () => {
+  const click = "await page.getByTestId('Save').click();";
+  const run = (page: ReturnType<typeof fakePage>, lines: string[], hosts?: string[]) => vmRunner(page)(replayStepCode(lines, {}, {}, BASE, hosts));
+
+  it('does not start a step on another host', async () => {
+    const page = fakePage();
+    page.moveTo('https://other.example/a');
+    const res = await run(page, [click]);
+    assert.match((res as { error: string }).error, /other\.example/);
+    assert.deepEqual(page.calls, []);
+  });
+
+  it('stops after a navigation or a wait that ended on another host', async () => {
+    const opened = fakePage();
+    assert.equal((await run(opened, ["await page.goto('https://other.example/');", click])).ok, false);
+    assert.deepEqual(opened.calls, ['goto https://other.example/']);
+
+    const redirected = fakePage();
+    redirected.moveTo(`${BASE}/`);
+    redirected.waitForLoadState = async () => { redirected.moveTo('https://x.sandbox.operations.dynamics.com.other.example/'); return undefined; };
+    assert.equal((await run(redirected, ['await waitForD365(page);', click])).ok, false);
+    assert.deepEqual(redirected.calls, []);
+  });
+
+  it('works on the F&O host, the Microsoft sign-in and a host the user allowed', async () => {
+    for (const [url, hosts] of [[`${BASE}/?mi=A`], [`${BASE}:443/`], ['https://login.microsoftonline.com/x'], ['https://a.help.example/', ['*.help.example']]] as Array<[string, string[]?]>) {
+      const page = fakePage();
+      page.moveTo(url);
+      assert.deepEqual(await run(page, [click], hosts), { ok: true, vars: {} }, url);
+    }
+  });
+});
+
 describe('replayRecordedSteps', () => {
   it('does not use a saved value from another row when shared parameter sets have different lengths', async () => {
     const input = specInput(await mkdtemp(path.join(tmpdir(), 'replay-first-')));
