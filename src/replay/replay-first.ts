@@ -1,4 +1,5 @@
-import { hasCode, replayableStep } from './checks.js';
+import { hasCode, incompleteLines, replayableStep } from './checks.js';
+import { checkRecordedLines } from './statement.js';
 export { replayableStep } from './checks.js';
 import { caseFingerprint } from '../core/verdict.js';
 import fs from 'node:fs';
@@ -6,6 +7,7 @@ import path from 'node:path';
 import { FORMS_IN_PAGE, readForms, type PageForm } from '../d365fo/opened-pages.js';
 import type { StepResult, TestCase } from '../testing/types.js';
 import { iterationCount } from '../core/iterations.js';
+import { allowedHosts } from '../d365fo/environment.js';
 import { dataFileFor, needsLookup, readSpecFingerprint, replayDataKeys, specFileName, type ReplayProjectConfig } from './spec.js';
 
 /**
@@ -58,6 +60,22 @@ export function parseRecordedSpec(source: string): { setup: string[]; steps: Map
   return { setup, steps };
 }
 
+/** The block to run, or undefined when it holds a statement the app does not record. A block marked incomplete stays as it is. */
+function runnable(lines: string[]): string[] | undefined {
+  const checked = checkRecordedLines(lines);
+  return !checked.ok ? undefined : incompleteLines(lines) ? lines : checked.lines;
+}
+
+/** The generated specs of a replay project that hold statements the app does not record, such as ones edited by hand. */
+export function unknownStatements(testsDir: string): string[] {
+  const dir = path.join(testsDir, 'tests');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((name) => /^TC-.*\.spec\.ts$/.test(name)).filter((name) => {
+    const parsed = parseRecordedSpec(fs.readFileSync(path.join(dir, name), 'utf8'));
+    return !parsed || [parsed.setup, ...parsed.steps.values()].some((lines) => !runnable(lines));
+  });
+}
+
 /** Why a case cannot start from its recording, if it cannot. */
 export function replayFirstSkipReason(tc: TestCase): string | undefined {
   // A value made by an earlier case of this run would replay as the literal the recording saw, which is a different record.
@@ -82,6 +100,10 @@ export function loadReplayPlan(cfg: ReplayProjectConfig & { testsDir: string }, 
   }
   const parsed = parseRecordedSpec(source);
   if (!parsed) return { skip: 'the recording is not in the generated format' };
+  const setup = runnable(parsed.setup);
+  const steps = new Map([...parsed.steps].map(([index, lines]) => [index, runnable(lines)] as const));
+  if (!setup || [...steps.values()].some((lines) => !lines)) return { skip: 'the recording has a statement the app does not record' };
+  if (incompleteLines(setup)) return { skip: 'the recording does not hold everything that opened the application' };
   const index = (tc.parameters?.row ?? 1) - 1;
   let saved: Record<string, string>;
   try {
@@ -98,11 +120,11 @@ export function loadReplayPlan(cfg: ReplayProjectConfig & { testsDir: string }, 
   if (replayDataKeys(source).some((key) => needsLookup(data[key]))) {
     return { skip: 'the selected row is missing a recorded parameter' };
   }
-  return { plan: { specFile, ...parsed, data } };
+  return { plan: { specFile, setup, steps: steps as Map<number, string[]>, data } };
 }
 
 /** The generated helper waitForD365, inlined: the run-code sandbox has only `page`. */
-const WAIT_FOR_D365 = `const settleD365 = async (page, timeout = 120000) => {
+const WAIT_FOR_D365 = `const __wait = async (page, timeout = 120000) => {
   const busy = ['#ShellBlockingDiv', '#ShellProcessingDiv', '.processingDialog', '.busyIndicator', '.progress-indicator'];
   const deadline = Date.now() + timeout;
   await page.waitForLoadState('domcontentloaded').catch(() => undefined);
@@ -117,10 +139,28 @@ const WAIT_FOR_D365 = `const settleD365 = async (page, timeout = 120000) => {
     if (isBusy) idle = 0;
     await page.waitForTimeout(250);
   }
+};`;
+
+/**
+ * Stops a step on a page outside the allowed hosts, asked from the browser before the step, after each navigation and
+ * around each wait. Written without the URL global, which the sandbox may not expose.
+ */
+const ON_SITE = `const __onSite = () => {
+  const href = String(page.url()).replace(/^blob:/i, '');
+  if (/^(?:about|chrome-error):/i.test(href)) return;
+  const authority = /^https?:\\/\\/([^\\/\\\\?#]*)/i.exec(href);
+  const host = authority ? authority[1].slice(authority[1].lastIndexOf('@') + 1).replace(/:\\d*$/, '').replace(/\\.$/, '').toLowerCase() : '';
+  if (!host || !hosts.some((h) => h.startsWith('*.') ? host === h.slice(2) || host.endsWith(h.slice(1)) : host === h)) {
+    throw new Error("The browser is on '" + host + "', which this run may not use.");
+  }
 };
 const pages = [];
-const seePage = async (navigated) => { pages.push({ url: page.url(), title: await page.title().catch(() => ''), forms: await page.evaluate(${FORMS_IN_PAGE}).catch(() => null), ...(navigated ? { navigated } : {}) }); };
-const waitForD365 = async (page, timeout) => { await settleD365(page, timeout); await seePage(); };`;
+/** Notes the page for the list of opened menu items and forms. A page this run may not use is not looked at. */
+const seePage = async (navigated) => {
+  try { __onSite(); } catch { return; }
+  pages.push({ url: page.url(), title: await page.title().catch(() => ''), forms: await page.evaluate(${FORMS_IN_PAGE}).catch(() => null), ...(navigated ? { navigated } : {}) });
+};
+const waitForD365 = async (p, timeout) => { __onSite(); await __wait(p, timeout); __onSite(); await seePage(); };`;
 
 /**
  * The subset of Playwright's expect() that recorded checks use. Any other matcher throws, so the step goes to the
@@ -167,24 +207,28 @@ const EXPECT = `const expect = (target) => {
  * address. It returns the captured variables, which later steps read, and the page after each action (every recorded
  * action is followed by waitForD365), also when the step fails. See `readStepResult`.
  */
-export function replayStepCode(lines: string[], data: Record<string, string>, vars: Record<string, string>, baseUrl: string): string {
+export function replayStepCode(lines: string[], data: Record<string, string>, vars: Record<string, string>, baseUrl: string, hosts = allowedHosts({ D365_BASE_URL: baseUrl })): string {
   const base = baseUrl.replace(/\/?$/, '/');
   const body = lines.join('\n').replace(/\bpage\.goto\(/g, '__goto(');
   return `async (page) => {
 const data = ${JSON.stringify(data)};
 const vars = ${JSON.stringify(vars)};
-const __goto = async (url, options) => { const response = await page.goto(/^[a-z][a-z0-9+.-]*:/i.test(String(url)) ? String(url) : ${JSON.stringify(base)} + String(url).replace(/^\\.?\\//, ''), options); await seePage(true); return response; };
+const hosts = ${JSON.stringify(hosts)};
+const __goto = async (url, options) => { await page.goto(/^[a-z][a-z0-9+.-]*:/i.test(String(url)) ? String(url) : ${JSON.stringify(base)} + String(url).replace(/^\\.?\\//, ''), options); __onSite(); await seePage(true); };
 const setTimeout = (fn, ms) => { page.waitForTimeout(ms || 0).then(fn); };
 ${WAIT_FOR_D365}
+${ON_SITE}
 ${EXPECT}
 try {
+__onSite();
 ${body}
+__onSite();
+await seePage();
+return { vars, pages };
 } catch (e) {
 await seePage();
 return { vars, pages, error: String(e && e.message || e) };
 }
-await seePage();
-return { vars, pages };
 }`;
 }
 
@@ -212,14 +256,14 @@ export interface ReplayOutcome {
 }
 
 /** Runs the recorded setup and steps in order until a step cannot be replayed. Never calls a model. */
-export async function replayRecordedSteps(tc: TestCase, plan: ReplayPlan, baseUrl: string, runCode: RunCode, signal?: AbortSignal): Promise<ReplayOutcome> {
+export async function replayRecordedSteps(tc: TestCase, plan: ReplayPlan, baseUrl: string, runCode: RunCode, signal?: AbortSignal, hosts?: string[]): Promise<ReplayOutcome> {
   const replayed: StepResult[] = [];
   let vars: Record<string, string> = {};
   let changed = false;
   const run = async (lines: string[]): Promise<string | undefined> => {
     signal?.throwIfAborted();
     changed = true;
-    const res = await runCode(replayStepCode(lines, plan.data, vars, baseUrl));
+    const res = await runCode(replayStepCode(lines, plan.data, vars, baseUrl, hosts));
     if (!res.ok) return res.error;
     vars = { ...vars, ...res.vars };
     return undefined;

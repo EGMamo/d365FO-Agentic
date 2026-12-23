@@ -80,9 +80,10 @@ describe('D365 login credentials', () => {
     const turns = [call(CREDENTIAL_TOOL_NAME, { field: 'password' }), call('finish_test', { outcome: 'blocked' })];
     const sent: string[] = [];
     const llm = { name: 'fake', async complete(req: LlmCompleteRequest) { sent.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift()!; } };
-    const mcp = { async listTools() { return [trustedTool]; }, async callTool() { return { content: `Credential entry refused: ${SECRET_PASS}`, isError: true }; } };
+    const mcp = { async listTools() { return [trustedTool]; }, async callTool() { return { content: `Credential entry refused: ${SECRET_PASS} text-from-the-browser`, isError: true }; } };
     await new AgentOrchestrator({ cfg: config(dir), llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.match(sent.join('\n'), /typing it failed/);
+    assert.ok(!sent.join('\n').includes('text-from-the-browser'), 'the raw error is not passed on');
     assert.ok(!sent.join('\n').includes(SECRET_PASS));
   });
 

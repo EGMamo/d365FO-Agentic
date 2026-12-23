@@ -4,6 +4,7 @@ import { chmod, mkdir, readFile, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import type { AppConfig } from '../config/index.js';
 import { packageCommand } from '../runtime/bundled.js';
+import { commandLaunch } from '../runtime/find-command.js';
 import { toolEnvironment } from '../mcp/manager.js';
 
 /** Must match the Playwright version used by the pinned desktop MCP. */
@@ -207,7 +208,9 @@ export function sessionCommand(args: string[], find?: Parameters<typeof packageC
 
 function runInteractive(command: string, args: string[]): Promise<number | null> {
   return new Promise((res, rej) => {
-    const child = spawn(command, args, { stdio: 'inherit', env: toolEnvironment(), shell: process.platform === 'win32' && command === 'npx' });
+    const launch = commandLaunch(command, args);
+    if (!launch) throw new Error(`${command} was not found on PATH. Install Node.js, or use the desktop app.`);
+    const child = spawn(launch.command, launch.args, { stdio: 'inherit', env: toolEnvironment(process.env, launch.env), shell: launch.shell });
     child.on('error', rej);
     child.on('close', (code) => res(code));
   });
