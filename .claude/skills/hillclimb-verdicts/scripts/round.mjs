@@ -141,7 +141,7 @@ async function round() {
     const row = {
       prompt_id: f.id, rep, prompt: `${f.testCase.title}\n${f.testCase.steps.map((s) => `${s.index}. ${s.action}${s.expected ? ` (expected: ${s.expected})` : ''}`).join('\n')}`,
       tags: [f.expected.outcome, f.testCase.module ?? 'no module'], model: [...log.served].join(', ') || 'not reported',
-      latency_s: (Date.now() - started) / 1000, tool_calls: log.calls, usage: log.usage, ...(price ? { cost_usd: log.cost } : {}),
+      latency_s: (Date.now() - started) / 1000, tool_calls: log.calls, usage: log.usage, ...(log.unmetered ? {} : { cost_usd: log.cost }),
     };
     const failure = log.failure ?? result.error;
     const got = result.verdict?.outcome;
@@ -150,6 +150,7 @@ async function round() {
       // An outage ends a case as "blocked", which could match the expected verdict. It is never a result.
       appendFileSync(join(dir, 'errors.jsonl'), JSON.stringify({ ...row, class: 'provider', error: failure }) + '\n');
       console.log(`${line}: NOT SCORED, ${failure}`);
+      if (log.unmetered) stop('Stopped: without token counts the dollar limit cannot be kept.');
       continue;
     }
     const off = log.trace.filter((t) => t.role === 'tool_result' && /Replay: .* is not in the recording/.test(t.content)).length;
@@ -185,11 +186,16 @@ function watched(provider, log, price, callCost) {
         if (!req.signal?.aborted) log.failure = `${e.name}: ${e.message}`;
         throw e;
       }
+      if (!res.usage?.inputTokens && !res.usage?.cacheReadTokens && !res.usage?.cacheWriteTokens) {
+        log.unmetered = true;
+        log.failure = 'the AI service reported no token use';
+        throw new Error(log.failure);
+      }
       log.usage.input_tokens += res.usage?.inputTokens ?? 0;
       log.usage.output_tokens += res.usage?.outputTokens ?? 0;
       log.usage.cache_read_input_tokens += res.usage?.cacheReadTokens ?? 0;
       log.usage.cache_creation_input_tokens += res.usage?.cacheWriteTokens ?? 0;
-      if (price) log.cost += callCost(res.usage, price);
+      log.cost += callCost(res.usage, price);
       if (res.stopReason === 'refusal') log.refusals++;
       if (res.text) log.trace.push({ role: 'assistant', content: res.text });
       for (const c of res.toolCalls) log.trace.push({ role: 'tool_call', name: c.name, content: JSON.stringify(c.arguments) });
@@ -214,6 +220,7 @@ function newState(fixtures) {
   return {
     current_round: 0, reps, goal: { target: 'correct', direction: 'higher', hold: ['false_pass'] },
     train_ids: sides.train.sort(), test_ids: sides.test.sort(),
+    test_case_of: Object.fromEntries(fixtures.map((f) => [f.id, f.testCase.id])),
     metrics: [
       { id: 'correct', kind: 'binary', label: 'Right verdict' }, { id: 'false_pass', kind: 'binary', label: 'False pass', better: 'lower' },
       { id: 'false_fail', kind: 'binary', label: 'False fail', better: 'lower' }, { id: 'off_recording', kind: 'float', label: 'Off recording', better: 'lower' },
@@ -249,7 +256,10 @@ function spentText() {
   return `$${spent().toFixed(2)}${unpriced ? ` plus ${unpriced} run(s) with no known price` : ''}`;
 }
 
-/** Paired by case: the same cases under both variants, so differences between cases do not count as noise. */
+/**
+ * Paired by test case: the same cases under both variants, so differences between cases do not count as noise. Several
+ * recordings of one test case are averaged into one, since they are not independent evidence.
+ */
 function compare() {
   if (!existsSync(statePath)) stop(`No flow ${relative(ROOT, flowDir)}.`);
   const state = readJson(statePath);
@@ -257,17 +267,25 @@ function compare() {
   const [a, b] = [load(opt.against), load(opt.variant)];
   for (const x of [a, b]) if (!x.rows.length) stop(`${x.v} has no results.`);
   if (['judge', 'lock', 'fixtures'].some((k) => a.print[k] !== b.print[k])) stop('The eval code, dependencies or fixtures differ between these variants, so their scores do not compare. Run the baseline again in a new flow.');
-  const want = (state.train_ids.length + state.test_ids.length) * state.reps;
-  for (const x of [a, b]) if (x.rows.length < want) stop(`${x.v} is incomplete: ${x.rows.length} of ${want} runs.`);
+  // Every case and repeat must be there. Extra repeats from checking a change are left out.
+  const wanted = [...state.train_ids, ...state.test_ids].flatMap((id) => Array.from({ length: state.reps }, (_, rep) => `${id}#${rep}`));
+  for (const x of [a, b]) {
+    const rows = new Map(x.rows.map((r) => [`${r.prompt_id}#${r.rep}`, r]));
+    const missing = wanted.filter((k) => !rows.has(k));
+    if (missing.length) stop(`${x.v} is incomplete: ${missing.length} of ${wanted.length} runs are missing, such as ${missing[0]}.`);
+    x.rows = wanted.map((k) => rows.get(k));
+  }
   const byCase = (rows, id, metric) => mean(rows.filter((r) => r.prompt_id === id).map((r) => r.grade[metric]));
   let clears = false;
   for (const [side, ids] of [['train', state.train_ids], ['test', state.test_ids]]) {
     if (!ids.length) continue;
-    const diffs = ids.map((id) => byCase(b.rows, id, 'correct') - byCase(a.rows, id, 'correct'));
+    const groups = Object.values(Object.groupBy(ids, (id) => state.test_case_of[id]));
+    const perGroup = (x) => groups.map((g) => mean(g.map((id) => byCase(x.rows, id, 'correct'))));
+    const [was, now] = [perGroup(a), perGroup(b)];
+    const diffs = now.map((v, i) => v - was[i]);
     const d = mean(diffs);
     const half = diffs.length > 1 ? 1.96 * Math.sqrt(diffs.reduce((s, x) => s + (x - d) ** 2, 0) / (diffs.length - 1) / diffs.length) : Infinity;
-    const score = (x) => pct(mean(ids.map((id) => byCase(x.rows, id, 'correct'))));
-    console.log(`${side.padEnd(5)} right verdict ${score(a)} -> ${score(b)}, change ${d >= 0 ? '+' : ''}${pct(d)} (95% +/- ${pct(half)}, ${ids.length} cases)`);
+    console.log(`${side.padEnd(5)} right verdict ${pct(mean(was))} -> ${pct(mean(now))}, change ${d >= 0 ? '+' : ''}${pct(d)} (95% +/- ${Number.isFinite(half) ? pct(half) : 'unknown'}, ${groups.length} test case(s))`);
     if (side === 'test') clears = d - half > 0;
   }
   const newFalse = [...state.train_ids, ...state.test_ids].filter((id) => byCase(b.rows, id, 'false_pass') > byCase(a.rows, id, 'false_pass'));
