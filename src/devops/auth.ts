@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
+import { homedir } from 'node:os';
 import type { AppConfig } from '../config/index.js';
+import { commandLaunch } from '../runtime/find-command.js';
 
 /**
  * How the agent signs in to Azure DevOps: a personal access token, or the Microsoft work account the
@@ -32,11 +34,21 @@ export interface AzResult {
 
 export type AzRunner = (args: string[], opts?: { interactive?: boolean; timeoutMs?: number }) => Promise<AzResult>;
 
-/** Runs `az`. On Windows it is `az.cmd`, which only starts through a shell; every argument is fixed or validated. */
+/**
+ * Runs `az`. On Windows it is `az.cmd`, which only starts through a shell; every argument is fixed or validated. It needs
+ * nothing from the working folder, so it starts in the user's own.
+ */
 export const runAz: AzRunner = (args, opts = {}) =>
   new Promise((resolve) => {
-    const child = spawn('az', args, {
-      shell: process.platform === 'win32',
+    const launch = commandLaunch('az', args);
+    if (!launch) {
+      resolve({ code: null, stdout: '', stderr: 'az was not found on PATH', missing: true });
+      return;
+    }
+    const child = spawn(launch.command, launch.args, {
+      shell: launch.shell,
+      cwd: homedir(),
+      env: { ...process.env, ...launch.env },
       stdio: opts.interactive ? 'inherit' : ['ignore', 'pipe', 'pipe'],
       windowsHide: !opts.interactive,
     });

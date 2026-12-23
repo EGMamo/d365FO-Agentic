@@ -43,8 +43,16 @@ describe('stdioLaunch', () => {
     assert.equal(wrapped.command, process.execPath);
     assert.deepEqual(wrapped.args.slice(1), ['npx', '-y', 'x']);
     assert.match(wrapped.args[0]!, /shield\.js$/);
-    assert.deepEqual(stdioLaunch('npx', ['-y', 'x'], 'win32', {}), { command: 'npx', args: ['-y', 'x'] });
+    assert.deepEqual(stdioLaunch('C:\\app\\app.exe', ['-y', 'x'], 'win32', {}), { command: 'C:\\app\\app.exe', args: ['-y', 'x'] });
     assert.deepEqual(stdioLaunch('npx', [], 'linux', { MCP_SHIELD: 'false' }), { command: 'npx', args: [] });
+  });
+});
+
+describe('stdioLaunch on Windows', () => {
+  it('names the program by its full path on PATH, or says it is missing', () => {
+    const exists = (p: string) => p === 'C:\\node\\npx.cmd' || p === 'npx.cmd';
+    assert.deepEqual(stdioLaunch('npx', ['x'], 'win32', { Path: '.;C:\\node' }, exists), { command: 'C:\\node\\npx.cmd', args: ['x'] });
+    assert.throws(() => stdioLaunch('npx', ['x'], 'win32', { Path: '.' }, exists), /npx was not found on PATH/);
   });
 });
 
