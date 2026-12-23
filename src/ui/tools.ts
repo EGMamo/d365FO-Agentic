@@ -281,6 +281,7 @@ export function summarizeResults(results: TestResult[]): Record<string, unknown>
         ...(r.failureCategory && r.outcome !== 'passed' ? { category: r.failureCategory, hint: FAILURE_CATEGORY_HINTS[r.failureCategory] } : {}),
         ...(r.data && Object.keys(r.data).length ? { data: r.data } : {}),
         ...(r.menuItems?.length ? { menuItems: r.menuItems } : {}),
+        ...(r.forms?.length ? { forms: r.forms } : {}),
       };
     }),
   };

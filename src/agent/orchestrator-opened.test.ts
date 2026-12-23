@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -8,7 +8,7 @@ import { AgentOrchestrator } from './orchestrator.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import { fakePage } from '../replay/replay-first.fakes.js';
-import { replayProjectConfig, writeSpec } from '../replay/spec.js';
+import { replayProjectConfig, specFileName, writeSpec } from '../replay/spec.js';
 import type { TestCase, TestResult } from '../testing/types.js';
 
 const BASE = 'https://x.sandbox.operations.dynamics.com';
@@ -18,7 +18,7 @@ const passed = [call('report_step', { index: 1, status: 'passed' }), call('finis
 const url = (mi: string) => `${BASE}/?cmp=USMF&mi=${mi}`;
 
 /** A browser whose clicks open forms: `opens` maps a click target to the menu item the page URL then shows. */
-async function browser(opens: Record<string, string>, over: Partial<AppConfig> = {}) {
+async function browser(opens: Record<string, string>, over: Partial<AppConfig> = {}, dialogs: Record<string, string> = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'orch-mi-'));
   const cfg = {
     REPORT_DIR: dir, AGENT_REPLAY_DIR: path.join(dir, 'replay'), AGENT_RECORD_TESTS: true, AGENT_PREFLIGHT: 'off',
@@ -28,13 +28,20 @@ async function browser(opens: Record<string, string>, over: Partial<AppConfig> =
   let at = 'DefaultDashboard';
   /** The page URL changes only when the click has been processed, as F&O does. */
   let pending: string | undefined;
+  /** A dialog opens on the same page: the URL stays as it was. */
+  let dialog: string | undefined;
   const settle = () => { if (pending) { at = pending; pending = undefined; } };
   const mcp = {
-    async listTools() { return ['browser_navigate', 'browser_click', 'browser_snapshot'].map((name) => ({ server: 'playwright', name, description: '', inputSchema: {} })); },
+    async listTools() { return ['browser_navigate', 'browser_click', 'browser_snapshot', 'browser_run_code_unsafe'].map((name) => ({ server: 'playwright', name, description: '', inputSchema: {} })); },
     async callTool(_s: string, tool: string, args: Record<string, unknown>) {
+      if (tool === 'browser_run_code_unsafe') {
+        const page = { url: () => url(at), evaluate: async () => [{ name: at.replace(/ListPage$/, ''), shown: true }, ...(dialog ? [{ name: dialog, shown: true }] : [])] };
+        const fn = vm.runInContext(`(${String(args.code)})`, vm.createContext({ page })) as (p: unknown) => Promise<unknown>;
+        return { content: `### Result\n${JSON.stringify(await fn(page))}`, isError: false };
+      }
       let code = '';
       if (tool === 'browser_navigate') { at = new URL(String(args.url)).searchParams.get('mi') ?? 'DefaultDashboard'; code = `await page.goto('${args.url}');`; }
-      else if (tool === 'browser_click') { settle(); pending = opens[String(args.target)]; code = `await page.getByText('${args.target}').click();`; if (cfg.AGENT_FNO_AUTO_WAIT === false) settle(); }
+      else if (tool === 'browser_click') { settle(); pending = opens[String(args.target)]; dialog = dialogs[String(args.target)]; code = `await page.getByText('${args.target}').click();`; if (cfg.AGENT_FNO_AUTO_WAIT === false) settle(); }
       else settle();
       return { content: `${code ? `### Ran Playwright code\n\`\`\`js\n${code}\n\`\`\`\n` : ''}### Page\n- Page URL: ${url(at)}\n- Page Title: ${at === 'DefaultDashboard' ? 'Dashboard' : at} -- Finance and Operations\n`, isError: false };
     },
@@ -58,6 +65,34 @@ describe('menu items a case opens', () => {
     const spec = await readFile(result.specFile!, 'utf8');
     assert.match(spec, /^ \* Menu items: PurchTableListPage, PurchTable$/m);
     assert.ok(spec.includes('{"type":"menu-item","description":"PurchTable"}'));
+  });
+
+  it('lists dialogs and forms that do not change the page URL, by form name', async () => {
+    const b = await browser({}, {}, { New: 'PurchCreateOrder' });
+    const result = await b.run([
+      call('playwright__browser_navigate', { url: url('PurchTableListPage') }), call('playwright__browser_click', { target: 'New' }),
+      call('playwright__browser_click', { target: 'OK' }), ...passed,
+    ]);
+    assert.deepEqual(result.menuItems, ['PurchTableListPage']);
+    assert.deepEqual(result.forms, ['PurchTable', 'PurchCreateOrder']);
+    const spec = await readFile(result.specFile!, 'utf8');
+    assert.match(spec, /^ \* Forms:      PurchTable, PurchCreateOrder$/m);
+    assert.ok(spec.includes('{"type":"form","description":"PurchCreateOrder"}'));
+    assert.equal(result.metrics?.actions, 2, 'reading the page is not an action');
+  });
+
+  it('adds the lists to a saved test that has none after a later passing run, and changes nothing else', async () => {
+    const b = await browser({ 'PO-1': 'PurchTable' });
+    const turns = () => [call('playwright__browser_navigate', { url: url('PurchTableListPage') }), call('playwright__browser_click', { target: 'PO-1' }), ...passed];
+    const file = (await b.run(turns())).specFile!;
+    const full = await readFile(file, 'utf8');
+    const old = full.replace(/^ \* (?:Menu items|Forms):.*\n/gm, '').replace(/,\{"type":"(?:menu-item|form)","description":"\w+"\}/g, '');
+    assert.notEqual(old, full);
+    await writeFile(file, old);
+    await b.run([call('playwright__browser_navigate', { url: url('PurchTableListPage') }), call('finish_test', { outcome: 'blocked' })]);
+    assert.equal(await readFile(file, 'utf8'), old, 'not after a run that did not pass');
+    await b.run(turns());
+    assert.equal(await readFile(file, 'utf8'), full);
   });
 
   it('sees a form whose URL only changes while F&O settles after the last click', async () => {
@@ -95,7 +130,9 @@ describe('menu items a case opens', () => {
         "await expect(page.getByTestId('Status')).toHaveValue('Open');",
       ] }],
     });
+    let reads = 0;
     const page = fakePage({ Status: status }, [], { OrderLink: url('PurchTable'), VendorLink: url('VendTable') });
+    page.evaluate = (async (_fn: unknown, busy?: unknown) => (busy ? false : [{ name: `Form${Math.min(4, ++reads)}`, shown: true }])) as never;
     const mcp = {
       async listTools() { return [{ server: 'playwright', name: 'browser_run_code_unsafe', description: '', inputSchema: {} }]; },
       async callTool(_s: string, _tool: string, args: Record<string, unknown>) {
@@ -104,13 +141,16 @@ describe('menu items a case opens', () => {
       },
     };
     const llm = { name: 'fake', async complete() { return call('finish_test', { outcome: 'blocked' }); } };
-    return new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    return { ...await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc), replayDir: cfg.AGENT_REPLAY_DIR! };
   }
 
   it('lists every form a replayed step went through, not only the one it ended on', async () => {
     const result = await replayed('Open');
     assert.equal(result.replay?.outcome, 'passed');
     assert.deepEqual(result.menuItems, ['PurchTableListPage', 'PurchTable', 'VendTable']);
+    assert.deepEqual(result.forms, ['Form1', 'Form2', 'Form3', 'Form4']);
+    const spec = await readFile(path.join(result.replayDir, 'tests', specFileName(tc)), 'utf8');
+    assert.match(spec, /^ \* Menu items: PurchTableListPage, PurchTable, VendTable$/m, 'the saved test had no list yet');
   });
 
   it('keeps the forms a replayed step opened before it failed', async () => {

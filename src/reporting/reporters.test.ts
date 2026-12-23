@@ -66,5 +66,7 @@ test('the HTML report lists the menu items a case opened', async () => {
   const html = await readFile(paths.html, 'utf8');
   assert.match(html, /Menu items opened:<br>PurchTableListPage<br>&lt;b&gt;x&lt;\/b&gt;/);
   assert.equal(html.match(/Menu items opened/g)?.length, 1, 'nothing is shown for a case that opened none');
+  assert.match((await readFile((await writeReports(dir, [{ ...base, forms: ['PurchTable', 'PurchCreateOrder'] }])).html, 'utf8')), /Forms and dialogs opened:<br>PurchTable<br>PurchCreateOrder/);
+  await writeReports(dir, [{ ...base, menuItems: ['PurchTableListPage', '<b>x</b>'] }]);
   assert.deepEqual(JSON.parse(await readFile(paths.json, 'utf8'))[0].menuItems, ['PurchTableListPage', '<b>x</b>']);
 });

@@ -1,5 +1,6 @@
 import type { AppConfig } from '../config/index.js';
 import type { TestCase, TestResult } from '../testing/types.js';
+import type { Opened } from '../d365fo/opened-pages.js';
 import { redactSecrets } from '../d365fo/login.js';
 import { valuesForRow } from '../devops/parameters.js';
 import { iterationCount } from '../core/iterations.js';
@@ -10,7 +11,7 @@ export class RecordingWriter {
   private lastRecording?: { id: string; recordedRow: number; rows: DataRow[] };
   constructor(private cfg: AppConfig) {}
 
-  save(tc: TestCase, recording: RecordingState, data: Record<string, string>, outcome: TestResult['outcome'], summary: string, menuItems: string[] = []) {
+  save(tc: TestCase, recording: RecordingState, data: Record<string, string>, outcome: TestResult['outcome'], summary: string, opened?: Opened) {
     const recordedRow = Math.max(0, (tc.parameters?.row ?? 1) - 1);
     const count = iterationCount(tc);
     const last = this.lastRecording;
@@ -33,7 +34,7 @@ export class RecordingWriter {
       const generated = writeSpec({
         cfg: replayProjectConfig(this.cfg), testCase: tc, rows, recordedRow,
         setup: recording.setup, steps: recording.steps, vars: recording.vars,
-        result: { outcome, summary }, menuItems,
+        result: { outcome, summary }, ...(opened ? { opened } : {}),
       });
       this.lastRecording = { id: tc.id, recordedRow, rows };
       return generated;

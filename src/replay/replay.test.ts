@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import type { AppConfig } from '../config/index.js';
-import { readReplayResults, replayEnvironment, replayFilters, replayTestResults, startReplay } from './replay.js';
+import { replayProjectConfig, writeSpec } from './spec.js';
+import { addOpenedToSpecs, readReplayResults, replayEnvironment, replayFilters, replayTestResults, startReplay } from './replay.js';
 
 const cfgAt = (dir: string): AppConfig => ({
   REPORT_DIR: dir,
@@ -93,6 +94,25 @@ test('TC 99: local smoke', { annotation: [{ type: 'test-case-id', description: '
     const rows = readReplayResults(cfg, run.startedAt);
     assert.equal(rows.length, 1);
     assert.deepEqual([rows[0].caseId, rows[0].outcome], ['99', 'passed']);
+  });
+
+  it('reads what each replayed row opened, and adds it to a passing saved test that has no list', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'd365-replay-opened-'));
+    const cfg = cfgAt(dir);
+    const tc = { id: '7', source: 'devops' as const, title: 'Seven', steps: [{ index: 1, action: 'Open' }] };
+    const { specFile } = writeSpec({ cfg: replayProjectConfig(cfg), testCase: tc, rows: [{}], recordedRow: 0, setup: [], vars: [], steps: [{ index: 1, code: ["await page.goto('/');"] }], result: { outcome: 'passed', summary: 'ok' } });
+    const annotations = [{ type: 'ado-test-case', description: '7' }, { type: 'menu-item', description: 'FromTheRecording' }, { type: 'opened-menu-item', description: 'VendTable' }, { type: 'opened-form', description: 'VendTable' }, { type: 'opened-form', description: 'VendCreate' }];
+    await fakeCli(dir, `const fs=require('node:fs');fs.mkdirSync('results',{recursive:true});
+      fs.writeFileSync('results/results.json',${JSON.stringify(JSON.stringify({ config: { rootDir: path.dirname(specFile) }, suites: [{ specs: [{ title: 'TC 7: Seven', file: path.basename(specFile), tests: [{ annotations, status: 'expected', results: [{ startTime: '2026-01-01T00:00:00.000Z', duration: 5 }] }] }] }] }))});`);
+    const run = startReplay(cfg);
+    assert.equal(await run.done, 0);
+    const rows = readReplayResults(cfg, run.startedAt);
+    const [result] = replayTestResults(rows);
+    assert.deepEqual([result.menuItems, result.forms], [['VendTable'], ['VendTable', 'VendCreate']]);
+    addOpenedToSpecs(cfg, rows.map((r) => ({ ...r, outcome: 'failed' as const })));
+    assert.doesNotMatch(await readFile(specFile, 'utf8'), /Menu items:/);
+    addOpenedToSpecs(cfg, rows);
+    assert.match(await readFile(specFile, 'utf8'), /^ \* Menu items: VendTable\n \* Forms:      VendTable, VendCreate$/m);
   });
 
   it('deletes stale results before a failed launch and supports cancellation', async () => {
