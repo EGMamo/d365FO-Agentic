@@ -40,6 +40,24 @@ const DEFAULT_ALLOWED_TOOLS: Record<string, readonly string[]> = {
   // Read-only queries of Microsoft's public release plans (FastTrack Release Planner MCP sample).
 };
 
+/**
+ * Arguments of browser tools the agent never needs: a file name the browser server would write the result to (or read
+ * from), and the protocol's own fields. Results always come back in the answer instead.
+ */
+const REFUSED_BROWSER_ARGS = ['filename', '_meta'] as const;
+
+/** A tool's input schema as the model is shown it, without the arguments `checkCall` refuses. */
+export function modelInputSchema(server: string, schema: Record<string, unknown>): Record<string, unknown> {
+  const refused: readonly string[] = REFUSED_BROWSER_ARGS;
+  const props = schema.properties as Record<string, unknown> | undefined;
+  if (server !== 'playwright' || !props || !refused.some((name) => name in props)) return schema;
+  return {
+    ...schema,
+    properties: Object.fromEntries(Object.entries(props).filter(([name]) => !refused.includes(name))),
+    ...(Array.isArray(schema.required) ? { required: schema.required.filter((name) => !refused.includes(name as string)) } : {}),
+  };
+}
+
 type GuardrailConfig = Pick<AppConfig, 'D365_BASE_URL' | 'D365_COMPANY'> &
   Partial<Pick<AppConfig, 'AGENT_ALLOWED_TOOLS_EXTRA' | 'AGENT_ALLOWED_HOSTS'>>;
 
@@ -71,6 +89,10 @@ export class Guardrails {
   checkCall(server: string, tool: string, args: Record<string, unknown>, legalEntity?: string): string | undefined {
     if (!this.servers.includes(server)) return `MCP server '${server}' is not enabled for this run`;
     if (!this.isToolAllowed(server, tool)) return `tool '${server}__${tool}' is not on the agent's tool allowlist`;
+    if (server === 'playwright') {
+      const refused = REFUSED_BROWSER_ARGS.find((name) => name in args);
+      if (refused) return `the argument '${refused}' is not accepted; call the tool without it and the result comes back in the answer`;
+    }
     if (server === 'playwright' && typeof args.url === 'string') {
       return checkNavigation(this.cfg, args.url, legalEntity ?? this.cfg.D365_COMPANY);
     }

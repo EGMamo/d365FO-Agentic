@@ -22,9 +22,13 @@ export function fakePage(values: Record<string, string> = {}, hidden: string[] =
     first: () => locator(`${desc}.first()`, key),
     waitFor: async () => undefined,
   });
+  let href = 'about:blank';
   const page = {
     calls,
-    goto: async (url: string) => { calls.push(`goto ${url}`); },
+    url: () => href,
+    /** Moves the page without a navigation of its own, as a redirect does. */
+    moveTo: (url: string) => { href = url; },
+    goto: async (url: string) => { calls.push(`goto ${url}`); href = url; },
     waitForLoadState: async () => undefined,
     waitForTimeout: async () => undefined,
     evaluate: async () => false,
