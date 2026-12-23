@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { testCaseForIteration } from '../core/iterations.js';
 import { valuesForRow } from '../devops/parameters.js';
 import type { TestCase } from '../testing/types.js';
-import { loadReplayPlan, parseRecordedSpec, replayableStep, replayFirstSkipReason, replayRecordedSteps, replayStepCode } from './replay-first.js';
+import { loadReplayPlan, parseRecordedSpec, replayableStep, replayFirstSkipReason, replayRecordedSteps, replayStepCode, unknownStatements } from './replay-first.js';
 import { renderSpec, writeSpec, type SpecInput } from './spec.js';
 import { fakePage, vmRunner } from './replay-first.fakes.js';
 
@@ -195,6 +195,21 @@ describe('replayRecordedSteps', () => {
     assert.deepEqual(out.replayed.map((s) => s.index), [1]);
     assert.equal(out.handoff?.index, 2);
     assert.match(out.handoff!.reason, /The recorded actions failed: Replay check failed/);
+  });
+
+  it('does not start from a spec with a statement the app does not record', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'replay-first-'));
+    const input = specInput(dir);
+    const { specFile } = writeSpec(input);
+    const source = fs.readFileSync(specFile, 'utf8');
+    fs.writeFileSync(specFile, source.replace("      await page.getByTestId('SystemDefinedNewButton').click();", "$&\n      console.log('added by hand');"));
+    const loaded = loadReplayPlan(input.cfg, input.testCase);
+    assert.match((loaded as { skip: string }).skip, /statement the app does not record/);
+    assert.deepEqual(unknownStatements(input.cfg.testsDir), [path.basename(specFile)]);
+    fs.writeFileSync(specFile, source.replace("      await page.getByTestId('SystemDefinedNewButton').click();", "$&\n      await page.screenshot({\n        path: 'a.png'\n      });"));
+    const plan = loadReplayPlan(input.cfg, input.testCase);
+    assert.ok('plan' in plan && ![...plan.plan.steps.values()].flat().join().includes('screenshot'), 'a screenshot of an older recording is left out');
+    assert.deepEqual(unknownStatements(input.cfg.testsDir), []);
   });
 
   it('does not start from a draft (fixme) recording or a missing one', async () => {

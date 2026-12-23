@@ -1,4 +1,5 @@
-import { hasCode, replayableStep } from './checks.js';
+import { hasCode, incompleteLines, replayableStep } from './checks.js';
+import { checkRecordedLines } from './statement.js';
 export { replayableStep } from './checks.js';
 import { caseFingerprint } from '../core/verdict.js';
 import fs from 'node:fs';
@@ -58,6 +59,22 @@ export function parseRecordedSpec(source: string): { setup: string[]; steps: Map
   return { setup, steps };
 }
 
+/** The block to run, or undefined when it holds a statement the app does not record. A block marked incomplete stays as it is. */
+function runnable(lines: string[]): string[] | undefined {
+  const checked = checkRecordedLines(lines);
+  return !checked.ok ? undefined : incompleteLines(lines) ? lines : checked.lines;
+}
+
+/** The generated specs of a replay project that hold statements the app does not record, such as ones edited by hand. */
+export function unknownStatements(testsDir: string): string[] {
+  const dir = path.join(testsDir, 'tests');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((name) => /^TC-.*\.spec\.ts$/.test(name)).filter((name) => {
+    const parsed = parseRecordedSpec(fs.readFileSync(path.join(dir, name), 'utf8'));
+    return !parsed || [parsed.setup, ...parsed.steps.values()].some((lines) => !runnable(lines));
+  });
+}
+
 /** Why a case cannot start from its recording, if it cannot. */
 export function replayFirstSkipReason(tc: TestCase): string | undefined {
   // A value made by an earlier case of this run would replay as the literal the recording saw, which is a different record.
@@ -82,6 +99,10 @@ export function loadReplayPlan(cfg: ReplayProjectConfig & { testsDir: string }, 
   }
   const parsed = parseRecordedSpec(source);
   if (!parsed) return { skip: 'the recording is not in the generated format' };
+  const setup = runnable(parsed.setup);
+  const steps = new Map([...parsed.steps].map(([index, lines]) => [index, runnable(lines)] as const));
+  if (!setup || [...steps.values()].some((lines) => !lines)) return { skip: 'the recording has a statement the app does not record' };
+  if (incompleteLines(setup)) return { skip: 'the recording does not hold everything that opened the application' };
   const index = (tc.parameters?.row ?? 1) - 1;
   let saved: Record<string, string>;
   try {
@@ -98,7 +119,7 @@ export function loadReplayPlan(cfg: ReplayProjectConfig & { testsDir: string }, 
   if (replayDataKeys(source).some((key) => needsLookup(data[key]))) {
     return { skip: 'the selected row is missing a recorded parameter' };
   }
-  return { plan: { specFile, ...parsed, data } };
+  return { plan: { specFile, setup, steps: steps as Map<number, string[]>, data } };
 }
 
 /** The generated helper waitForD365, inlined: the run-code sandbox has only `page`. */

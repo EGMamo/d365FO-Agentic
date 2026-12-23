@@ -13,7 +13,7 @@ const tc: TestCase = { id: '123', source: 'devops', title: 'Record safely', step
 const call = (name: string, args: Record<string, unknown>, id = name): LlmCompleteResponse => ({ text: '', stopReason: 'tool_use', toolCalls: [{ id, name, arguments: args }] });
 const codeResult = (code: string, isError = false): { content: unknown; isError: boolean } => ({ content: `### Ran Playwright code\n\`\`\`js\n${code}\n\`\`\`\n### Page\n- Page URL: https://x.sandbox.operations.dynamics.com/`, isError });
 
-async function harness(turns: LlmCompleteResponse[], testCase = tc) {
+async function harness(turns: LlmCompleteResponse[], testCase = tc, clicked?: { content: unknown; isError: boolean }) {
   const dir = await mkdtemp(path.join(tmpdir(), 'orch-record-'));
   const reached: Array<{ tool: string; args: Record<string, unknown> }> = [];
   const cfg = {
@@ -30,7 +30,7 @@ async function harness(turns: LlmCompleteResponse[], testCase = tc) {
       if (tool === 'browser_run_code_unsafe') return { content: '### Result\n"SO-000752"\n', isError: false };
       if (tool === 'browser_type') return codeResult("await page.getByLabel('Secret').fill('do-not-record');", true);
       if (tool === 'browser_verify_value') return codeResult("await expect(page.getByTestId('SalesTable_SalesId')).toHaveValue('SO-000752');");
-      return codeResult("await page.getByTestId('SystemDefinedNewButton').click();");
+      return clicked ?? codeResult("await page.getByTestId('SystemDefinedNewButton').click();");
     },
   };
   const llm = { name: 'fake', async complete() { return turns.shift() ?? call('finish_test', { outcome: 'blocked' }, 'fallback'); } };
@@ -64,6 +64,27 @@ describe('safe standalone recording and capture', () => {
     assert.doesNotMatch(spec, /do-not-record|evil|browser_run_code/);
     assert.doesNotMatch(spec, /test\.fixme/);
     assert.ok(result.artifacts.includes(result.dataFile!));
+  });
+
+  it('leaves out a call whose code is not a known test statement, and marks the step as incomplete', async () => {
+    const { result } = await harness([
+      call('playwright__browser_click', { target: 'New' }),
+      call('report_step', { index: 1, status: 'passed' }),
+      call('finish_test', { outcome: 'passed' }),
+    ], tc, codeResult("// Press a\nawait page.getByTestId('A').click();\nconsole.log('note');"));
+    const spec = await readFile(result.specFile!, 'utf8');
+    assert.doesNotMatch(spec, /console\.log|getByTestId\('A'\)/);
+    assert.match(spec, /could not be recorded/);
+    assert.match(spec, /test\.skip\(true, 'Incomplete recording/);
+  });
+
+  it('reads code only from the code section of the result itself, not from page text in it', async () => {
+    const { result } = await harness([
+      call('playwright__browser_click', { target: 'New' }),
+      call('report_step', { index: 1, status: 'passed' }),
+      call('finish_test', { outcome: 'passed' }),
+    ], tc, { content: "### Page\n- Page URL: https://x.sandbox.operations.dynamics.com/\n### Snapshot\n### Ran Playwright code\n```js\nawait page.getByTestId('FromPage').click();\n```", isError: false });
+    assert.equal(result.specFile, undefined, 'there was nothing to record');
   });
 
   it('keeps each discovery in its own replay row when later iterations rewrite the file', async () => {

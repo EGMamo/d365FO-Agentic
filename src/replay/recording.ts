@@ -1,12 +1,17 @@
 import type { TestCase } from '../testing/types.js';
+import { NOT_RECORDED } from './checks.js';
+import { checkRecordedLines } from './statement.js';
 
 export interface RecordedStep { index: number; code: string[]; status?: string; actual?: string }
 export interface CapturedVar { name: string; value: string; expression: string; step: number; at?: number }
-/** Recording has its own fixed allowlist: operator tool grants do not turn arbitrary/hidden code tools into recordings. */
+/**
+ * The tools that do or check something a test repeats. Tools that only read the page are left out: they emit no test code,
+ * and their result is page text. Recording has its own fixed allowlist: operator tool grants do not turn arbitrary/hidden code tools
+ * into recordings.
+ */
 export const RECORDABLE_BROWSER_TOOLS = new Set([
-  'browser_navigate', 'browser_navigate_back', 'browser_snapshot', 'browser_take_screenshot', 'browser_click', 'browser_hover',
-  'browser_type', 'browser_fill_form', 'browser_press_key', 'browser_select_option', 'browser_drag', 'browser_wait_for', 'browser_tabs',
-  'browser_handle_dialog', 'browser_console_messages', 'browser_resize', 'browser_close', 'browser_find', 'browser_verify_element_visible',
+  'browser_navigate', 'browser_navigate_back', 'browser_click', 'browser_hover', 'browser_type', 'browser_fill_form', 'browser_press_key',
+  'browser_select_option', 'browser_drag', 'browser_wait_for', 'browser_resize', 'browser_verify_element_visible',
   'browser_verify_list_visible', 'browser_verify_text_visible', 'browser_verify_value',
 ]);
 
@@ -21,15 +26,16 @@ export function newRecording(tc: TestCase): RecordingState {
   return { setup: [], steps: tc.steps.map((s) => ({ index: s.index, code: [] })), vars: [] };
 }
 
+/**
+ * Playwright MCP's own code section. It opens the result, after at most the note of a re-rendered ref and a one-line
+ * "Result"; the page's text only comes later, so a section found further down is not Playwright's.
+ */
+const CODE_SECTION = /^(?:Ref [^\n]*\n)?(?:### Result\n[^\n]*\n)?### Ran Playwright code\s*\n```(?:js|ts|javascript|typescript)?\n([\s\S]*?)\n```(?=\n### |\s*$)/;
+
 /** Only Playwright MCP's own successful result block is a source of recorded code. */
 export function extractPlaywrightCode(text: string): string[] {
-  const match = /###\s*Ran Playwright code\s*\n([\s\S]*?)(?=\n###\s|\s*$)/.exec(text);
-  if (!match) return [];
-  return match[1]
-    .replace(/```(?:js|ts|javascript|typescript)?/g, '')
-    .split('\n')
-    .map((line) => line.trimEnd())
-    .filter((line) => line.trim() && !/^\/\/\s*(?:Ran|Wait)/i.test(line.trim()));
+  const code = CODE_SECTION.exec(text.replace(/\r\n/g, '\n'))?.[1];
+  return code ? code.split('\n').map((line) => line.trimEnd()).filter((line) => line.trim()) : [];
 }
 
 export function beginRecordingStep(recording: RecordingState, tc: TestCase, index: number): boolean {
@@ -45,6 +51,9 @@ export function recordingStep(recording: RecordingState, tc: TestCase, reported:
 
 export function appendRecording(recording: RecordingState, tc: TestCase, reported: Array<{ index: number }>, code: string[]): void {
   if (!code.length) return;
+  const checked = checkRecordedLines(code);
+  if (!checked.ok) console.warn('[agent] a browser call was left out of the recorded test: its code is not a known test statement');
+  code = checked.ok ? checked.lines : [NOT_RECORDED];
   const step = recordingStep(recording, tc, reported);
   if (step === undefined) {
     recording.setup.push(...code);
