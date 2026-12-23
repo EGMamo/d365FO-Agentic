@@ -357,9 +357,9 @@ describe('replay', () => {
   it('reports a run that calls the browser differently from the recording', async () => {
     const f = await fixture();
     const changed = structuredClone(f);
-    for (const e of changed.events) if (e.type === 'model' && e.response?.toolCalls[0]?.name === 'playwright__browser_snapshot') e.response.toolCalls[0].arguments = { filename: 'x' };
+    for (const e of changed.events) if (e.type === 'model' && e.response?.toolCalls[0]?.name === 'playwright__browser_snapshot') e.response.toolCalls[0].arguments = { target: 'x' };
     const r = await replayFixture(changed);
-    assert.match(r.divergences.join('\n'), /browser_snapshot was called with \{"filename":"x"\}/);
+    assert.match(r.divergences.join('\n'), /browser_snapshot was called with \{"target":"x"\}/);
     assert.match(r.divergences.join('\n'), /recorded browser call\(s\) were not made/);
   });
 

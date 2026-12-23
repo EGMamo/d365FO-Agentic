@@ -114,6 +114,8 @@ describe('the live page of a run', () => {
     } as never).runTestCase({ id: 'H1', source: 'local', title: 'host', steps: [{ index: 1, action: 'Open' }] });
     assert.match(res.policyBlocks!.join(), /other\.example/);
     assert.doesNotMatch(sent.join('\n'), /Some page/);
-    if (res.specFile) assert.doesNotMatch(await readFile(res.specFile, 'utf8'), /Elsewhere/);
+    const spec = await readFile(res.specFile!, 'utf8');
+    assert.doesNotMatch(spec, /Elsewhere/);
+    assert.match(spec, /could not be recorded/, 'the step is marked incomplete');
   });
 });
