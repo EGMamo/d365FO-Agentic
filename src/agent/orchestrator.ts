@@ -8,8 +8,9 @@ import type { AppConfig } from '../config/index.js';
 import type { LlmProvider } from '../llm/index.js';
 import { withoutProviderContent, type LlmCompleteResponse, type LlmMessage, type LlmTool, type LlmToolCall } from '../llm/types.js';
 import type { McpTools, McpToolDescriptor } from '../mcp/manager.js';
+import { allowedHosts } from '../d365fo/environment.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, pageInfo, ranLocators, refFor, refLabels, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, pageInfo, pageUrls, ranLocators, refFor, refLabels, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, onSignInPage, redactSecrets, staySignedInCode, trustedRunCodeTool } from '../d365fo/login.js';
@@ -206,7 +207,7 @@ export class AgentOrchestrator {
     this.mcp = opts.mcp;
     this.recordings = opts.recordings ?? new RecordingWriter(opts.cfg);
     this.clock = opts.clock;
-    this.tools = new ToolDispatcher(opts.cfg, opts.mcp);
+    this.tools = new ToolDispatcher(opts.cfg, opts.mcp, () => trustedRunCodeTool(this.toolCache.get('playwright')));
     this.mcpServers = opts.mcpServers;
     this.guardrails = new Guardrails(opts.cfg, opts.mcpServers);
     this.odata = opts.odata;
@@ -311,7 +312,7 @@ export class AgentOrchestrator {
         signal?.throwIfAborted();
         return { ok: false, error: this.clean(redactSecrets(this.cfg, (e as Error).message), LIMITS.error) };
       }
-    }, signal);
+    }, signal, allowedHosts(this.cfg));
     if (this.cfg.AGENT_VERBOSE) {
       this.log(outcome.handoff
         ? `replay-first: replayed ${outcome.replayed.length} step(s) of case ${tc.id}; agent takes over at step ${outcome.handoff.index} (${outcome.handoff.reason.slice(0, 200)})`
@@ -619,9 +620,9 @@ export class AgentOrchestrator {
   }
 
   /** Starts the trace again once the browser has left the Microsoft sign-in page. */
-  private async resumeTraceAfterSignIn(url: string | undefined, signal?: AbortSignal): Promise<void> {
+  private async resumeTraceAfterSignIn(urls: string[], signal?: AbortSignal): Promise<void> {
     const trace = this.trace;
-    if (!trace || trace.state !== 'paused' || !url || onSignInPage(url)) return;
+    if (!trace || trace.state !== 'paused' || !urls.length || urls.some(onSignInPage)) return;
     try {
       await this.tools.call('playwright', 'browser_start_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
       trace.state = 'on';
@@ -930,6 +931,12 @@ export class AgentOrchestrator {
       // Before the call: one that errors or times out may still have filled part of a form.
       if (fno && isMutatingBrowserTool(toolName)) ctx.browser.changed = true;
       const { res, text: first } = await this.callWithRetries(server, toolName, args, ctx, fno, autoWait);
+      if (fno && this.tools.offSite) {
+        const note = this.clean(`${call.name}: the browser is on '${this.tools.offSite}', which this run may not use`, LIMITS.blockNote);
+        ctx.policyBlocks.push(note);
+        console.warn(`[guardrail] blocked ${note}`);
+        return { content: JSON.stringify({ error: `Blocked by policy: ${first}` }), policyBlocked: true };
+      }
       let text = first;
       // Read before a sign-in replaces the text: a navigation that landed on the Microsoft sign-in is still the step's
       // navigation, and replay (with a saved session) needs it.
@@ -937,7 +944,7 @@ export class AgentOrchestrator {
       if (fno && !res.isError) {
         const signedIn = await this.signInIfAsked(text, ctx);
         if (signedIn !== undefined) text = signedIn;
-        await this.resumeTraceAfterSignIn(pageInfo(text)?.url, ctx.signal);
+        await this.resumeTraceAfterSignIn(pageUrls(text), ctx.signal);
       }
       if (autoWait && !res.isError && FNO_SETTLE_TOOLS.has(toolName)) await this.waitForFno(ctx.signal);
       // A page load leaves F&O on its splash for a while: wait it out here rather than leave the model to

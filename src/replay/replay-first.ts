@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { StepResult, TestCase } from '../testing/types.js';
 import { iterationCount } from '../core/iterations.js';
+import { allowedHosts } from '../d365fo/environment.js';
 import { dataFileFor, needsLookup, readSpecFingerprint, replayDataKeys, specFileName, type ReplayProjectConfig } from './spec.js';
 
 /**
@@ -101,7 +102,7 @@ export function loadReplayPlan(cfg: ReplayProjectConfig & { testsDir: string }, 
 }
 
 /** The generated helper waitForD365, inlined: the run-code sandbox has only `page`. */
-const WAIT_FOR_D365 = `const waitForD365 = async (page, timeout = 120000) => {
+const WAIT_FOR_D365 = `const __wait = async (page, timeout = 120000) => {
   const busy = ['#ShellBlockingDiv', '#ShellProcessingDiv', '.processingDialog', '.busyIndicator', '.progress-indicator'];
   const deadline = Date.now() + timeout;
   await page.waitForLoadState('domcontentloaded').catch(() => undefined);
@@ -117,6 +118,21 @@ const WAIT_FOR_D365 = `const waitForD365 = async (page, timeout = 120000) => {
     await page.waitForTimeout(250);
   }
 };`;
+
+/**
+ * Stops a step on a page outside the allowed hosts, asked from the browser before the step, after each navigation and
+ * around each wait. Written without the URL global, which the sandbox may not expose.
+ */
+const ON_SITE = `const __onSite = () => {
+  const href = String(page.url()).replace(/^blob:/i, '');
+  if (/^(?:about|chrome-error):/i.test(href)) return;
+  const authority = /^https?:\\/\\/([^\\/\\\\?#]*)/i.exec(href);
+  const host = authority ? authority[1].slice(authority[1].lastIndexOf('@') + 1).replace(/:\\d*$/, '').replace(/\\.$/, '').toLowerCase() : '';
+  if (!host || !hosts.some((h) => h.startsWith('*.') ? host === h.slice(2) || host.endsWith(h.slice(1)) : host === h)) {
+    throw new Error("The browser is on '" + host + "', which this run may not use.");
+  }
+};
+const waitForD365 = async (p, timeout) => { __onSite(); await __wait(p, timeout); __onSite(); };`;
 
 /**
  * The subset of Playwright's expect() that recorded checks use. Any other matcher throws, so the step goes to the
@@ -162,17 +178,21 @@ const EXPECT = `const expect = (target) => {
  * has `page`, so the spec's helpers are defined here. Recorded relative URLs are resolved against the configured F&O
  * address. It returns the captured variables, which later steps read.
  */
-export function replayStepCode(lines: string[], data: Record<string, string>, vars: Record<string, string>, baseUrl: string): string {
+export function replayStepCode(lines: string[], data: Record<string, string>, vars: Record<string, string>, baseUrl: string, hosts = allowedHosts({ D365_BASE_URL: baseUrl })): string {
   const base = baseUrl.replace(/\/?$/, '/');
   const body = lines.join('\n').replace(/\bpage\.goto\(/g, '__goto(');
   return `async (page) => {
 const data = ${JSON.stringify(data)};
 const vars = ${JSON.stringify(vars)};
-const __goto = (url, options) => page.goto(/^[a-z][a-z0-9+.-]*:/i.test(String(url)) ? String(url) : ${JSON.stringify(base)} + String(url).replace(/^\\.?\\//, ''), options);
+const hosts = ${JSON.stringify(hosts)};
+const __goto = async (url, options) => { await page.goto(/^[a-z][a-z0-9+.-]*:/i.test(String(url)) ? String(url) : ${JSON.stringify(base)} + String(url).replace(/^\\.?\\//, ''), options); __onSite(); };
 const setTimeout = (fn, ms) => { page.waitForTimeout(ms || 0).then(fn); };
 ${WAIT_FOR_D365}
+${ON_SITE}
 ${EXPECT}
+__onSite();
 ${body}
+__onSite();
 return vars;
 }`;
 }
@@ -192,14 +212,14 @@ export interface ReplayOutcome {
 }
 
 /** Runs the recorded setup and steps in order until a step cannot be replayed. Never calls a model. */
-export async function replayRecordedSteps(tc: TestCase, plan: ReplayPlan, baseUrl: string, runCode: RunCode, signal?: AbortSignal): Promise<ReplayOutcome> {
+export async function replayRecordedSteps(tc: TestCase, plan: ReplayPlan, baseUrl: string, runCode: RunCode, signal?: AbortSignal, hosts?: string[]): Promise<ReplayOutcome> {
   const replayed: StepResult[] = [];
   let vars: Record<string, string> = {};
   let changed = false;
   const run = async (lines: string[]): Promise<string | undefined> => {
     signal?.throwIfAborted();
     changed = true;
-    const res = await runCode(replayStepCode(lines, plan.data, vars, baseUrl));
+    const res = await runCode(replayStepCode(lines, plan.data, vars, baseUrl, hosts));
     if (!res.ok) return res.error;
     vars = { ...vars, ...res.vars };
     return undefined;
