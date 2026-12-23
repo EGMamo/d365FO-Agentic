@@ -2,6 +2,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { fileURLToPath } from 'node:url';
+import { SECRET_NAME } from '../config/dotenv-check.js';
+import { SECRET_KEYS } from '../d365fo/login.js';
+import { UNLOCKED_ENV } from '../profiles/secrets.js';
 
 /**
  * Declarative description of an MCP server. Servers are launched lazily by the
@@ -39,6 +42,20 @@ export interface McpToolDescriptor {
 /** The part of the manager a test run uses: what an eval recording wraps and a replay stands in for. */
 export type McpTools = Pick<McpManager, 'listTools' | 'callTool'>;
 
+/**
+ * The environment a tool server (and the browser it starts) gets: this process's own, without the keys, tokens and
+ * passwords it holds. By now those are in the environment (from the profile, `.env` or what the app unlocked), and a
+ * browser tool needs none of them. Proxy and certificate settings stay.
+ */
+export function toolEnvironment(env: NodeJS.ProcessEnv = process.env, extra: Record<string, string> = {}): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined || key === UNLOCKED_ENV || SECRET_NAME.test(key) || (SECRET_KEYS as readonly string[]).includes(key)) continue;
+    out[key] = value;
+  }
+  return { ...out, ...extra };
+}
+
 export function stdioLaunch(command: string, args: string[], platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): { command: string; args: string[] } {
   if (platform === 'win32' || env.MCP_SHIELD === 'false') return { command, args };
   return { command: process.execPath, args: [fileURLToPath(new URL('./shield.js', import.meta.url)), command, ...args] };
@@ -71,7 +88,7 @@ export class McpManager {
     if (spec.transport === 'stdio') {
       const transport = new StdioClientTransport({
         ...stdioLaunch(spec.command, spec.args ?? []),
-        env: { ...process.env, ...(spec.env ?? {}) } as Record<string, string>,
+        env: toolEnvironment(process.env, spec.env),
       });
       try {
         await client.connect(transport, { signal });

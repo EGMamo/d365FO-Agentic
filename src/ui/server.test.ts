@@ -444,6 +444,14 @@ describe('test-case editor, run history and upload', () => {
     const junit = await hcall(`/download/results.json?run=${id}`);
     assert.match(String(junit.headers.get('content-disposition')), /attachment/);
     assert.equal((await hcall('/report?run=nope')).status, 404);
+    // A saved report is shown without an origin and may not run scripts; the app page may only run its own files.
+    const reportPolicy = (await hcall(`/report?run=${id}`)).headers.get('content-security-policy') ?? '';
+    assert.match(reportPolicy, /^sandbox;/);
+    assert.match(reportPolicy, /default-src 'none'/);
+    assert.doesNotMatch(reportPolicy, /script-src/);
+    const appPolicy = (await hcall('/')).headers.get('content-security-policy') ?? '';
+    assert.match(appPolicy, /script-src 'self';/);
+    assert.doesNotMatch(appPolicy.replace(/style-src[^;]*;/, ''), /unsafe-inline/);
 
     assert.equal((await hcall(`/api/history/${id}/upload`, { method: 'POST', body: JSON.stringify({ plan: '1;x' }) })).status, 400);
     assert.equal((await hcall(`/api/history/${id}/upload`, { method: 'POST', body: JSON.stringify({ plan: '77' }) })).status, 200);

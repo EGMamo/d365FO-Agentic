@@ -4,6 +4,7 @@ import { chmod, mkdir, readFile, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import type { AppConfig } from '../config/index.js';
 import { packageCommand } from '../runtime/bundled.js';
+import { toolEnvironment } from '../mcp/manager.js';
 
 /** Must match the Playwright version used by the pinned desktop MCP. */
 export const PLAYWRIGHT_SESSION_PACKAGE = 'playwright@1.64.0-alpha-1789764292000';
@@ -206,7 +207,7 @@ export function sessionCommand(args: string[], find?: Parameters<typeof packageC
 
 function runInteractive(command: string, args: string[]): Promise<number | null> {
   return new Promise((res, rej) => {
-    const child = spawn(command, args, { stdio: 'inherit', shell: process.platform === 'win32' && command === 'npx' });
+    const child = spawn(command, args, { stdio: 'inherit', env: toolEnvironment(), shell: process.platform === 'win32' && command === 'npx' });
     child.on('error', rej);
     child.on('close', (code) => res(code));
   });
