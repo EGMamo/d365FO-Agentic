@@ -9,12 +9,12 @@ import type { LlmProvider } from '../llm/index.js';
 import { withoutProviderContent, type LlmCompleteResponse, type LlmMessage, type LlmTool, type LlmToolCall } from '../llm/types.js';
 import type { McpTools, McpToolDescriptor } from '../mcp/manager.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, pageInfo, ranLocators, refFor, refLabels, responseText, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, pageInfo, ranLocators, refFor, refLabels, responseText, resultJson, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, onSignInPage, redactSecrets, staySignedInCode, trustedRunCodeTool } from '../d365fo/login.js';
 import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, navigationOptions, navigationSearchPhrases, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, pickNavigationOption, resolveMenuItem, ukWording, type MenuItem } from '../d365fo/navigation.js';
-import type { OpenedMenuItems } from '../d365fo/opened-menu-items.js';
+import type { OpenedPages } from '../d365fo/opened-pages.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, type RecordedRow } from './query-match.js';
@@ -26,7 +26,7 @@ import { planBudget, type CaseBudget } from './budget.js';
 import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
-import { replayProjectConfig } from '../replay/spec.js';
+import { addOpenedToSpec, replayProjectConfig } from '../replay/spec.js';
 import { loadReplayPlan, readStepResult, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
 import { valuesForRow } from '../devops/parameters.js';
 import { RecordingWriter } from '../replay/writer.js';
@@ -99,7 +99,7 @@ interface RunOptions {
   /** Writes the standalone recordings. Shared when one run uses several orchestrators, so data rows add up. */
   recordings?: RecordingWriter;
   /** Which menu items are opened in the browser. Shared when several orchestrators drive the same browser. */
-  opened?: OpenedMenuItems;
+  opened?: OpenedPages;
   /** The clock the case's time budget is measured with. A replay passes the recorded run's time. */
   clock?: () => number;
 }
@@ -226,8 +226,7 @@ export class AgentOrchestrator {
   /** Cancellation stops in-flight requests and prevents dispatching any subsequent action. */
   async runTestCase(tc: TestCase, signal?: AbortSignal): Promise<TestResult> {
     const startedAt = new Date().toISOString();
-    this.tools.metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
-    this.tools.opened.startCase();
+    this.tools.startCase();
     this.seenRefs.clear();
     this.spent = undefined;
     let result: AttemptResult;
@@ -257,7 +256,7 @@ export class AgentOrchestrator {
     const category = classifyFailure(result);
     return {
       ...result, testCaseId: tc.id, title: tc.title,
-      metrics: this.tools.metrics, menuItems: this.tools.opened.list(), caseFingerprint: caseFingerprint(tc, this.cfg.D365_COMPANY),
+      metrics: this.tools.metrics, ...this.tools.opened.list(), caseFingerprint: caseFingerprint(tc, this.cfg.D365_COMPANY),
       executionMode: this.cfg.AGENT_DRY_RUN ? 'diagnostic' : result.replay?.outcome === 'passed' ? 'replay' : 'live',
       executionState: result.interrupted ? 'interrupted' : 'completed',
       ...(this.cfg.AGENT_DRY_RUN && result.outcome === 'passed' ? { outcome: 'skipped' as const } : {}),
@@ -304,11 +303,11 @@ export class AgentOrchestrator {
       try {
         const res = await this.tools.call('playwright', runCode, { code }, REPLAY_STEP_TIMEOUT_MS, signal);
         if (res.isError) return { ok: false, error: this.clean(redactSecrets(this.cfg, mcpErrorText(res.content).replace(/^\s*#+\s*Error\s*/i, '')), LIMITS.error) };
-        const block = /###\s*Result\s*\n([\s\S]*?)(?=\n###|\s*$)/.exec(responseText(res.content))?.[1].trim();
-        let parsed: unknown;
-        try { parsed = block ? JSON.parse(block) : undefined; } catch { /* no variables came back */ }
-        const ran = readStepResult(parsed);
-        for (const { navigated, ...page } of ran.pages) this.tools.opened.see(page, navigated);
+        const ran = readStepResult(resultJson(responseText(res.content)));
+        for (const { navigated, forms, ...page } of ran.pages) {
+          this.tools.opened.see(page, navigated);
+          this.tools.opened.seeForms(forms);
+        }
         if (ran.error !== undefined) return { ok: false, error: this.clean(redactSecrets(this.cfg, ran.error), LIMITS.error) };
         return { ok: true, vars: Object.fromEntries(Object.entries(ran.vars).map(([k, v]) => [k, this.clean(v, LIMITS.dataValue)])) };
       } catch (e) {
@@ -316,6 +315,13 @@ export class AgentOrchestrator {
         return { ok: false, error: this.clean(redactSecrets(this.cfg, (e as Error).message), LIMITS.error) };
       }
     }, signal);
+    if (!outcome.handoff && this.cfg.AGENT_RECORD_TESTS !== false) {
+      try {
+        addOpenedToSpec(loaded.plan.specFile, this.tools.opened.list());
+      } catch (e) {
+        console.warn(`[agent] could not add the opened menu items to the saved test: ${(e as Error).message}`);
+      }
+    }
     if (this.cfg.AGENT_VERBOSE) {
       this.log(outcome.handoff
         ? `replay-first: replayed ${outcome.replayed.length} step(s) of case ${tc.id}; agent takes over at step ${outcome.handoff.index} (${outcome.handoff.reason.slice(0, 200)})`
@@ -705,6 +711,7 @@ export class AgentOrchestrator {
       if (this.cfg.AGENT_VERBOSE) this.log(`→ ${call.name} ${JSON.stringify(call.arguments)}`);
       const passedBefore = new Set(ctx.steps.filter((s) => s.status === 'passed').map((s) => s.index));
       const dispatched = await this.dispatch(call, ctx);
+      await this.noteForms(signal);
       signal?.throwIfAborted();
       if (dispatched.refused) {
         refuse(call, `missing_data:${stepIndex ?? ''}`, dispatched.content);
@@ -783,6 +790,8 @@ export class AgentOrchestrator {
     // A case that stopped partway through a form must not leave its half-made record to be saved later.
     if (ctx.browser.changed && outcome !== 'passed' && !signal?.aborted && this.cfg.AGENT_DISCARD_UNSAVED !== false && !this.cfg.AGENT_DRY_RUN) {
       await this.discardUnsaved(signal);
+      // The clean-up may bring back a form behind: the next case starts on it, but does not open it.
+      await this.noteForms(signal);
     }
 
     if (!signal?.aborted) await this.savePages();
@@ -1379,6 +1388,8 @@ export class AgentOrchestrator {
     if (this.cfg.AGENT_DRY_RUN) return undefined;
     const dialog = openDialog(snapshot);
     if (!dialog) return undefined;
+    // It may be closed below, before the call ends.
+    await this.noteForms(ctx.signal);
     const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
     const words = stepSearchWords(active?.action ?? '', '');
     if (dialogTitleHasStepWords(dialog.title, words)) return undefined;
@@ -1588,6 +1599,10 @@ export class AgentOrchestrator {
       signal?.throwIfAborted();
       console.warn(`[agent] the unsaved changes of the open form may not have been discarded: ${(e as Error).message}`);
     }
+  }
+
+  private noteForms(signal?: AbortSignal): Promise<void> {
+    return this.tools.noteForms(trustedRunCodeTool(this.toolCache.get('playwright')), signal);
   }
 
   /** Waits for F&O's blocking overlay to clear. Returns at once when it is not shown. */

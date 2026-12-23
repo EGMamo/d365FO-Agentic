@@ -4,7 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
 import type { AppConfig } from '../config/index.js';
 import type { TestResult } from '../testing/types.js';
-import { ensureTestProject, replayDir, replayProjectConfig } from './spec.js';
+import { addOpenedToSpec, ensureTestProject, recordsOpenedPages, replayDir, replayProjectConfig } from './spec.js';
 
 export interface ReplayOptions { files?: string[]; grep?: string; headed?: boolean; signal?: AbortSignal }
 export interface ReplayRun { child: ChildProcess; resultsFile: string; startedAt: number; done: Promise<number | null> }
@@ -93,7 +93,9 @@ export function replayEnvironment(cfg: AppConfig, nodePath?: string, source: Nod
 
 /** Starts AI-free Playwright. Old JSON/JUnit results are deleted first so a failed launch can never publish stale data. */
 export function startReplay(cfg: AppConfig, opts: ReplayOptions = {}, onOutput: (text: string) => void = () => {}): ReplayRun {
-  ensureTestProject(replayProjectConfig(cfg));
+  const project = replayProjectConfig(cfg);
+  ensureTestProject(project);
+  if (!recordsOpenedPages(project)) onOutput('support/helpers.ts was edited, so it is kept and this replay does not list the menu items and forms it opens. Delete the file to get the current version.\n');
   const dir = replayDir(cfg);
   const { cli, nodePath } = resolvePlaywrightCli(dir);
   const resultsFile = replayResultsFile(cfg);
@@ -116,13 +118,13 @@ export function startReplay(cfg: AppConfig, opts: ReplayOptions = {}, onOutput: 
   return { child, resultsFile, startedAt, done };
 }
 
-export interface ReplayCaseResult { caseId: string; row: number; count: number; outcome: TestResult['outcome']; durationMs: number; error?: string; title: string; startedAt: string; finishedAt: string }
+export interface ReplayCaseResult { caseId: string; row: number; count: number; outcome: TestResult['outcome']; durationMs: number; error?: string; title: string; startedAt: string; finishedAt: string; menuItems?: string[]; forms?: string[]; specFile?: string }
 
 /** Reads only a report produced by this launch (or one deliberately read after an external launch). */
 export function readReplayResults(cfg: AppConfig, notBefore = 0): ReplayCaseResult[] {
   const file = replayResultsFile(cfg);
   if (!fs.existsSync(file) || fs.statSync(file).mtimeMs + 1 < notBefore) return [];
-  const json = JSON.parse(fs.readFileSync(file, 'utf8')) as { suites?: unknown[] };
+  const json = JSON.parse(fs.readFileSync(file, 'utf8')) as { suites?: unknown[]; config?: { rootDir?: string } };
   const out: ReplayCaseResult[] = [];
   const walk = (suite: any): void => {
     for (const spec of suite.specs ?? []) {
@@ -133,6 +135,8 @@ export function readReplayResults(cfg: AppConfig, notBefore = 0): ReplayCaseResu
         const caseId = String(ann?.description ?? tag?.[1] ?? '');
         if (!caseId) continue;
         const last = t.results?.[t.results.length - 1];
+        const opened = (type: string): string[] => annotations.filter((a: any) => a.type === type && typeof a.description === 'string').map((a: any) => a.description);
+        const [menuItems, forms] = [opened('opened-menu-item'), opened('opened-form')];
         const started = last?.startTime ? new Date(last.startTime) : new Date(0);
         const durationMs = last?.duration ?? 0;
         out.push({
@@ -143,6 +147,8 @@ export function readReplayResults(cfg: AppConfig, notBefore = 0): ReplayCaseResu
           durationMs,
           error: last?.error?.message,
           title: spec.title,
+          ...(menuItems.length || forms.length ? { menuItems, forms } : {}),
+          ...(json.config?.rootDir && spec.file ? { specFile: path.resolve(json.config.rootDir, spec.file) } : {}),
           startedAt: started.toISOString(),
           finishedAt: new Date(started.getTime() + durationMs).toISOString(),
         });
@@ -152,6 +158,18 @@ export function readReplayResults(cfg: AppConfig, notBefore = 0): ReplayCaseResu
   };
   for (const suite of json.suites ?? []) walk(suite);
   return out;
+}
+
+/** Adds what the passing rows of a replay opened to their saved test, when it has no list yet. */
+export function addOpenedToSpecs(cfg: AppConfig, rows: ReplayCaseResult[]): void {
+  const tests = path.join(replayDir(cfg), 'tests') + path.sep;
+  const merge = (lists: Array<string[] | undefined>): string[] => [...new Set(lists.flatMap((l) => l ?? []))];
+  for (const file of new Set(rows.map((r) => r.specFile))) {
+    if (!file?.startsWith(tests) || !fs.existsSync(file)) continue;
+    const own = rows.filter((r) => r.specFile === file);
+    if (own.some((r) => r.outcome !== 'passed')) continue;
+    addOpenedToSpec(file, { menuItems: merge(own.map((r) => r.menuItems)), forms: merge(own.map((r) => r.forms)) });
+  }
 }
 
 /** Maps fresh replay output onto the existing DevOps publisher, which rolls rows into one case result. */
@@ -168,6 +186,8 @@ export function replayTestResults(rows: ReplayCaseResult[]): TestResult[] {
     durationMs: r.durationMs,
     steps: [],
     artifacts: [],
+    ...(r.menuItems ? { menuItems: r.menuItems } : {}),
+    ...(r.forms ? { forms: r.forms } : {}),
     ...(r.error ? { errorMessage: r.error.slice(0, 2000) } : {}),
   }));
 }

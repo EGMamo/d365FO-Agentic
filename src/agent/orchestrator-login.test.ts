@@ -44,7 +44,9 @@ describe('D365 login credentials', () => {
       return turns.shift()!;
     } };
     const mcp = { async listTools() { return [trustedTool]; }, async callTool(server: string, tool: string, args: Record<string, unknown>) {
-      assert.equal(server, 'playwright'); assert.equal(tool, 'browser_run_code_unsafe'); typed.push(args);
+      assert.equal(server, 'playwright'); assert.equal(tool, 'browser_run_code_unsafe');
+      if (readsForms(args)) return { content: '### Result\n[]', isError: false };
+      typed.push(args);
       return { content: 'untrusted tool echo ' + SECRET_PASS, isError: false };
     } };
     const res = await new AgentOrchestrator({ cfg: config(dir), llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
@@ -89,6 +91,11 @@ describe('D365 login credentials', () => {
   });
 });
 
+/** The app's own read of the open forms' names. It uses the same tool as the credential entry. */
+function readsForms(args: Record<string, unknown>): boolean {
+  return String(args.code).includes('data-dyn-form-name');
+}
+
 describe('automatic sign-in', () => {
   const loginPage = '### Page\n- Page URL: https://login.microsoftonline.com/t/oauth2/authorize?x=1\n- Page Title: Sign in to your account\n';
   const fnoPage = '### Page\n- Page URL: https://x.sandbox.operations.dynamics.com/?cmp=USMF&mi=DefaultDashboard\n- Page Title: Dashboard -- Finance and Operations\n';
@@ -104,6 +111,7 @@ describe('automatic sign-in', () => {
       async listTools() { return [trustedTool]; },
       async callTool(_s: string, tool: string, args: Record<string, unknown>) {
         if (tool === 'browser_run_code_unsafe') {
+          if (readsForms(args)) return { content: '### Result\n[]', isError: false };
           const code = String(args.code);
           codes.push(code);
           // The live page asks for the password only (the username is remembered).
@@ -134,7 +142,7 @@ describe('automatic sign-in', () => {
     const llm = { name: 'fake', async complete() { return turns.shift()!; } };
     const mcp = {
       async listTools() { return [trustedTool]; },
-      async callTool(_s: string, tool: string) { if (tool === 'browser_run_code_unsafe') trusted += 1; return { content: fnoPage, isError: false }; },
+      async callTool(_s: string, tool: string, args: Record<string, unknown>) { if (tool === 'browser_run_code_unsafe' && !readsForms(args)) trusted += 1; return { content: fnoPage, isError: false }; },
     };
     await new AgentOrchestrator({ cfg: config(dir), llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.equal(trusted, 0);

@@ -117,6 +117,8 @@ function toHtml(results: TestResult[]): string {
     r.data && Object.keys(r.data).length ? `<div class="data">Recorded values:<br>${Object.entries(r.data).map(([k, v]) => `${xmlEscape(k)} = ${xmlEscape(v)}`).join('<br>')}</div>` : ''
   }${
     r.menuItems?.length ? `<div class="data">Menu items opened:<br>${r.menuItems.map(xmlEscape).join('<br>')}</div>` : ''
+  }${
+    r.forms?.length ? `<div class="data">Forms and dialogs opened:<br>${r.forms.map(xmlEscape).join('<br>')}</div>` : ''
   }</td>
 </tr>`,
     )

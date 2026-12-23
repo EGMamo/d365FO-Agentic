@@ -132,6 +132,8 @@ describe('tracing and sign-in', () => {
     const mcp = {
       async listTools() { return [runCode, snapshot]; },
       async callTool(_s: string, tool: string, args: Record<string, unknown>) {
+        // The app also reads the open forms' names with this tool; only the other calls matter here.
+        if (String(args.code).includes('data-dyn-form-name')) return { content: '### Result\n[]', isError: false };
         called.push(tool);
         if (tool === 'browser_start_tracing') { tracing = join(out, `trace-${++n}.trace`); await writeFile(tracing, ''); await writeFile(tracing.replace(/\.trace$/, '.network'), ''); return { content: 'ok', isError: false }; }
         if (tool === 'browser_stop_tracing') { if (opts.failStop === 'always') throw new Error('stop failed');

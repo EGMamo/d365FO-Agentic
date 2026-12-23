@@ -3,6 +3,7 @@ export { replayableStep } from './checks.js';
 import { caseFingerprint } from '../core/verdict.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import { FORMS_IN_PAGE, readForms, type PageForm } from '../d365fo/opened-pages.js';
 import type { StepResult, TestCase } from '../testing/types.js';
 import { iterationCount } from '../core/iterations.js';
 import { dataFileFor, needsLookup, readSpecFingerprint, replayDataKeys, specFileName, type ReplayProjectConfig } from './spec.js';
@@ -118,7 +119,7 @@ const WAIT_FOR_D365 = `const settleD365 = async (page, timeout = 120000) => {
   }
 };
 const pages = [];
-const seePage = async (navigated) => { pages.push({ url: page.url(), title: await page.title().catch(() => ''), ...(navigated ? { navigated } : {}) }); };
+const seePage = async (navigated) => { pages.push({ url: page.url(), title: await page.title().catch(() => ''), forms: await page.evaluate(${FORMS_IN_PAGE}).catch(() => null), ...(navigated ? { navigated } : {}) }); };
 const waitForD365 = async (page, timeout) => { await settleD365(page, timeout); await seePage(); };`;
 
 /**
@@ -188,11 +189,11 @@ return { vars, pages };
 }
 
 /** What `replayStepCode` returned: captured variables, the pages it went through, and the error that stopped it. */
-export function readStepResult(value: unknown): { vars: Record<string, string>; pages: Array<{ url: string; title?: string; navigated: boolean }>; error?: string } {
+export function readStepResult(value: unknown): { vars: Record<string, string>; pages: Array<{ url: string; title?: string; forms?: PageForm[]; navigated: boolean }>; error?: string } {
   const r = (value && typeof value === 'object' ? value : {}) as { vars?: unknown; pages?: unknown; error?: unknown };
   const vars = r.vars && typeof r.vars === 'object' ? Object.fromEntries(Object.entries(r.vars).filter((e): e is [string, string] => typeof e[1] === 'string')) : {};
   const pages = (Array.isArray(r.pages) ? r.pages : []).filter((p) => p && typeof p.url === 'string')
-    .map((p) => ({ url: p.url as string, ...(typeof p.title === 'string' && p.title ? { title: p.title as string } : {}), navigated: p.navigated === true }));
+    .map((p) => ({ url: p.url as string, ...(typeof p.title === 'string' && p.title ? { title: p.title as string } : {}), forms: readForms(p.forms), navigated: p.navigated === true }));
   return { vars, pages, ...(typeof r.error === 'string' ? { error: r.error } : {}) };
 }
 

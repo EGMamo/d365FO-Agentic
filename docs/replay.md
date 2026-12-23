@@ -7,11 +7,11 @@ Agent runs can save a standalone Playwright project under `<REPORT_DIR>/replay` 
 - Only code in Playwright MCP's **Ran Playwright code** result from a successful, allowlisted browser call. This includes assertions emitted by the `browser_verify_*` tools.
 - `begin_step` associates calls with steps. If the model omits it, the first unreported step is used.
 - `capture_value` can read a new non-secret document number from an exact D365 `data-dyn-controlname`. The app constructs `page.getByTestId(...).inputValue()` or `.textContent()` itself and stores the bounded/redacted value. Model-provided JavaScript, arbitrary code tools, credential entry, secret-shaped captures, hidden tools, failed calls and dry-run pseudo-actions are never recorded.
-- The F&O menu items the run opened (see [Menu items a case opens](#menu-items-a-case-opens)) are listed in the test's header comment and as one `menu-item` annotation each, so Playwright's own reports show them.
+- The F&O menu items and forms the run opened (see [Menu items and forms a case opens](#menu-items-and-forms-a-case-opens)).
 - Non-secret parameter rows are written as data. A recording with secret-shaped parameter names or values is refused rather than written to spec/data artifacts. Recorded absolute F&O URLs become environment-relative, D365 busy waits are added, and ADO IDs/URLs become test annotations.
 - Saved rows keep their original positions. Values discovered during a run stay in the row that produced them. Newly generated standalone tests skip a row if a value the recording reads is missing.
 
-Failed or incomplete recordings are saved as `test.fixme`; interrupted runs and dry runs do not write a spec. A passing recording is not replaced by a later failed row. Generated config/helpers/package files are created only when missing, so user edits to them are preserved. Generated spec and data paths appear in case artifacts and `results.json`.
+Failed or incomplete recordings are saved as `test.fixme`; interrupted runs and dry runs do not write a spec. A passing recording is not replaced by a later failed row. Generated config/helpers/package files are created only when missing, and only an unedited older helpers file is updated, so user edits to them are preserved. Generated spec and data paths appear in case artifacts and `results.json`.
 
 ## Replay
 
@@ -55,15 +55,15 @@ The generated config writes HTML, JUnit and JSON reports and retains traces, scr
 
 Known gaps: a check of a number F&O generates (a new order number) cannot hold on a later run, so that step goes to the agent; a step the agent heals is not written back into the passing spec yet.
 
-## Menu items a case opens
+## Menu items and forms a case opens
 
-Each case result in `results.json` has `menuItems`: the F&O menu items the case opened, each once, in the order first opened. The HTML report, the Results page and Chat's run summary show them too.
+Each case result in `results.json` has two lists, each entry once, in the order first opened. The HTML report, the Results page and Chat's run summary show them too.
 
-- They are read from the page URL (`mi=`) after every browser action, so a form opened by clicking counts the same as one opened by direct navigation. During replay-first, the URL is read after each recorded action.
-- Only pages on the configured F&O address count. A form the previous case left open is not credited to the next case, a menu item F&O does not have (it shows the dashboard instead) is left out, and so is what the clean-up after a case opens or closes.
-- Dialogs and forms that F&O shows without changing `mi=` in the URL cannot be seen this way.
-- The generated test lists what its own recording opened. A passing recording is kept as it is, so one saved before this was added has no list until it is recorded again, and the forms only a later data row opens are in that row's result.
-- Results of the standalone `replay` command have no `menuItems`: that run does not go through the agent's browser.
+- `menuItems`: read from the page URL (`mi=`) after every browser action, so a form opened by clicking counts the same as one opened by direct navigation.
+- `forms`: the forms and dialogs the page shows, by form name (`data-dyn-form-name`). This covers those that open without changing the URL, such as the create-order dialog. Lookups, column filters and form parts inside another form are left out. The app reads the names with its own read-only code. The list is absent when the page could not be read.
+- Only pages on the configured F&O address count. What the previous case left open is not credited to the next case, a menu item F&O does not have (it shows the dashboard instead) is left out, and so is what the clean-up after a case opens or closes.
+- The generated test lists what its own recording opened, in the header comment and as `menu-item` and `form` annotations. A test saved without lists gets them from the next passing run of the case (agent, replay-first or `replay`); its code does not change, and a test edited in those places is left alone.
+- The standalone `replay` command prints what each row opened, and Playwright's own reports show it as `opened-menu-item` and `opened-form` annotations. `support/helpers.ts` records them. An unedited older copy is updated automatically; an edited one is kept, and the command says that it lists nothing.
 
 ## Shared steps and parameter iterations
 

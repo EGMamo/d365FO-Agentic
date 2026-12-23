@@ -12,7 +12,7 @@ import { assertSafeEnvironment } from '../d365fo/environment.js';
 import { buildDefaultManager } from '../mcp/registry.js';
 import { AgentOrchestrator } from '../agent/orchestrator.js';
 import { ODataClient, odataEnabled } from '../d365fo/odata.js';
-import { OpenedMenuItems } from '../d365fo/opened-menu-items.js';
+import { OpenedPages } from '../d365fo/opened-pages.js';
 import { EvalRecorder, writeCapture } from '../eval/record.js';
 import { RecordingWriter } from '../replay/writer.js';
 import type { LlmProvider } from '../llm/types.js';
@@ -222,7 +222,7 @@ export function capturingOrchestrator(cfg: AppConfig, llm: LlmProvider, mcp: Mcp
   // One writer for the whole run, as without --capture: the data rows of a case's iterations add up in its recording.
   const recordings = new RecordingWriter(cfg);
   // The cases share one browser: a form one case leaves open is not the next one's.
-  const opened = new OpenedMenuItems(cfg.D365_BASE_URL);
+  const opened = new OpenedPages(cfg.D365_BASE_URL);
   return {
     async runTestCase(tc, signal) {
       const recorder = new EvalRecorder();

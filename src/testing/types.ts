@@ -134,6 +134,11 @@ export interface TestResult {
    */
   menuItems?: string[];
   /**
+   * The F&O forms and dialogs the case opened, by form name, read from the page itself: also those that do not change
+   * the URL. Absent when the page could not be read.
+   */
+  forms?: string[];
+  /**
    * Values the agent chose for parameters the test case leaves unset, to suggest saving to the test case's parameter
    * values. `odata`: the value appeared in what F&O returned to a query; `agent`: it did not (chosen another way).
    */
