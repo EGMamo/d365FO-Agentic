@@ -35,11 +35,14 @@ export class SecretBox {
     return this.cipher !== undefined;
   }
 
-  /** The value to write to disk: encrypted when this computer can protect it. */
-  async seal(plain: string): Promise<string> {
+  /**
+   * The value to write to disk: encrypted when this computer can protect it. `remember` false is for a value no
+   * command needs (a settings backup), so it is not handed to the commands the app starts.
+   */
+  async seal(plain: string, remember = true): Promise<string> {
     if (!this.cipher || !plain || isSealed(plain)) return plain;
     const sealed = SEALED_PREFIX + (await this.cipher.encrypt(plain)).toString('base64');
-    this.known.set(sealed, plain);
+    if (remember) this.known.set(sealed, plain);
     return sealed;
   }
 
@@ -63,4 +66,16 @@ export class SecretBox {
   unlocked(): Record<string, string> {
     return Object.fromEntries(this.known);
   }
+}
+
+/** What the desktop app handed this command (see UNLOCKED_ENV), kept in memory once the variable itself is removed. */
+let handedOver: Record<string, string> = {};
+
+export function rememberHandedOver(unlocked: Record<string, string>): void {
+  handedOver = { ...unlocked };
+}
+
+/** The plain value of something the app saved encrypted, when the app handed it to this command. */
+export function handedOverValue(sealed: string): string | undefined {
+  return handedOver[sealed];
 }

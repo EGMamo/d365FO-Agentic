@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { AppConfig } from '../config/index.js';
 import { packageCommand } from '../runtime/bundled.js';
+import { toolEnvironment } from './manager.js';
 
 /**
  * Playwright MCP drives a Playwright-managed browser that is downloaded
@@ -130,6 +131,7 @@ function execCommand(command: string, args: string[], onLine: (line: string) => 
     // npx is a .cmd shim on Windows, which Node only spawns through a shell.
     const child = spawn(command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: toolEnvironment(),
       shell: process.platform === 'win32' && command === 'npx',
     });
     let output = '';

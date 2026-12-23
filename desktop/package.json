@@ -17,12 +17,13 @@
     "playwrightMcp": "0.0.82"
   },
   "devDependencies": {
-    "electron": "44.10.0",
+    "electron": "44.13.3",
     "electron-builder": "26.16.1"
   },
   "overrides": {
     "minimatch@^9.0.3": "^11.0.13",
     "minimatch@^10.2.5": "^11.0.13",
-    "tar": "^8.1.1"
+    "tar": "^8.1.1",
+    "plist": "^5.0.1"
   }
 }

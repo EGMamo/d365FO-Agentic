@@ -4,7 +4,7 @@ import dotenv from 'dotenv';
 import { AI_KEYS } from '../profiles/ai.js';
 import { agentHome, profilesDir, stateFile } from '../profiles/paths.js';
 import { ID, ID_KEY } from '../profiles/store.js';
-import { isSealed, lockedMessage, UNLOCKED_ENV } from '../profiles/secrets.js';
+import { isSealed, lockedMessage, rememberHandedOver, UNLOCKED_ENV } from '../profiles/secrets.js';
 import { argvValue } from '../utils/argv.js';
 
 /**
@@ -117,9 +117,12 @@ if (existsSync(sharedFile)) {
 }
 
 // A secret the desktop app saved encrypted: use what the app unlocked for this command, or leave it unset and say
-// how to provide it. The handed-over values are not passed on to anything this process starts.
+// how to provide it. The hand-over variable is removed here, and the tool servers this process starts get an
+// environment without keys, tokens and passwords (see toolEnvironment in mcp/manager.ts).
 /** Secrets saved encrypted by the desktop app that this process could not read (set them in the environment). */
 export const lockedKeys: readonly string[] = loaded ? unlockSealed(loaded, process.env, presetKeys) : [];
+// Kept in memory for files other than the settings that hold an encrypted value (the data-access sign-in).
+rememberHandedOver(parseUnlocked(process.env[UNLOCKED_ENV]));
 delete process.env[UNLOCKED_ENV];
 // The desktop app's own process reads its secrets through the settings store, so only a command warns.
 const desktopMain = Boolean(process.versions.electron) && !process.env.ELECTRON_RUN_AS_NODE;

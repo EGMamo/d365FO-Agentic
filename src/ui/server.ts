@@ -22,6 +22,7 @@ import { compareResults, MAX_WAIT_SECONDS, nextStep, openApiSpec, rerunSelection
 import { AzureDevOpsClient } from '../devops/client.js';
 import { environmentForChild } from '../config/load-env.js';
 import { SecretBox, UNLOCKED_ENV, type SecretCipher } from '../profiles/secrets.js';
+import { protectStoredSecrets } from '../profiles/protect-files.js';
 import { parseConfig, type AppConfig } from '../config/index.js';
 import { createLlmProvider } from '../llm/index.js';
 import { checkModel as checkModelEndpoint } from '../llm/check.js';
@@ -221,6 +222,15 @@ function cookieValue(req: IncomingMessage): string {
   return '';
 }
 
+/** The app page loads its scripts from files, so no inline script may run there. Inline styles stay: the page uses style attributes. */
+const APP_POLICY = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+/**
+ * A saved report holds text from the system under test and from the model. It is escaped when written, but the file
+ * can also be edited or replaced on disk, so it is shown as a document with no origin: no scripts, no requests, no
+ * access to the app's cookie-protected API.
+ */
+const REPORT_POLICY = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   const isText = typeof body === 'string';
   res.writeHead(status, {
@@ -228,7 +238,7 @@ function send(res: ServerResponse, status: number, body: unknown, headers: Recor
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+    'Content-Security-Policy': APP_POLICY,
     ...headers,
   });
   res.end(isText ? body : JSON.stringify(body));
@@ -316,7 +326,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   const store = new ProfileStore(opts.home, secrets);
   const ai = new AiSettings(opts.home, secrets);
   await ai.migrate(store);
-  for (const problem of [...await ai.protectAll(), ...await store.protectAll()]) console.warn(`[settings] ${problem}`);
+  for (const problem of [...await ai.protectAll(), ...await store.protectAll(), ...await protectStoredSecrets(opts.home, secrets)]) console.warn(`[settings] ${problem}`);
+  /** A command the app started may have written a renewed data-access sign-in as plain text: encrypt it again. */
+  const protectAgain = (): Promise<void> => protectStoredSecrets(opts.home, secrets).then((problems) => { for (const p of problems) console.warn(`[settings] ${p}`); }, (e: Error) => console.warn(`[settings] ${e.message}`));
   const token = await loadOrCreateToken(opts.home);
   const toolToken = await loadOrCreateToolToken(opts.home);
   const host = opts.host ?? '127.0.0.1';
@@ -627,6 +639,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       state.phase = 'finalizing';
       state.child = undefined;
       const finish = async (): Promise<void> => {
+        await protectAgain();
         try {
           // The run saves itself to the history; only a run that failed before it could is recorded here.
           if (kind === 'run' && !state.savedAs) {
@@ -702,6 +715,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   }
   async function checkProfile(name: string): Promise<{ exitCode: number | null; output: string }> {
     const result = await runDoctor(store, name, cliPath, childEnv());
+    await protectAgain();
     try {
       const checks = await readChecks();
       checks[await store.idOf(name)] = { ok: result.exitCode === 0, at: new Date().toISOString() };
@@ -1090,7 +1104,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         if (m[2] === '/session-login' && method === 'POST') return send(res, 200, await sessionLogin(name));
         // Opens the Microsoft sign-in in the browser and waits for it (up to 5 minutes), then checks the project.
         if (m[2] === '/devops-login' && method === 'POST') return send(res, 200, await runProfileCommand('devops-login', 300_000, store, name, cliPath, childEnv()));
-        if (m[2] === '/d365-data-login' && method === 'POST') return send(res, 200, await runProfileCommand('d365-data-login', 360_000, store, name, cliPath, childEnv()));
+        if (m[2] === '/d365-data-login' && method === 'POST') {
+          const result = await runProfileCommand('d365-data-login', 360_000, store, name, cliPath, childEnv());
+          await protectAgain();
+          return send(res, 200, result);
+        }
         if (!m[2] && method === 'GET') return send(res, 200, { name, id: await store.idOf(name), entries: await store.read(name) });
         if (!m[2] && method === 'PUT') {
           await store.write(name, (await readJson(req)).entries, 'replace');
@@ -1184,7 +1202,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       }
       if (method === 'GET' && url.pathname === '/report') {
         const html = await reportFile('report.html', url.searchParams.get('run'));
-        return html ? send(res, 200, html) : send(res, 404, { error: 'No report yet. Run some tests first.' });
+        return html ? send(res, 200, html, { 'Content-Security-Policy': REPORT_POLICY }) : send(res, 404, { error: 'No report yet. Run some tests first.' });
       }
       const dl = /^\/download\/([\w.-]+)$/.exec(url.pathname);
       if (method === 'GET' && dl && (REPORT_FILES as readonly string[]).includes(dl[1])) {
@@ -1197,6 +1215,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
           'Content-Disposition': `attachment; filename="${runId ?? 'latest'}-${dl[1]}"`,
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': REPORT_POLICY,
         });
         return void res.end(body);
       }

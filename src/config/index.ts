@@ -222,6 +222,12 @@ const envSchema = z.object({
     .transform((v) => v.toLowerCase() === 'true'),
   AGENT_ALLOWED_HOSTS: csvList.transform((v) => v.map((h) => h.toLowerCase())),
   AGENT_ALLOWED_TOOLS_EXTRA: csvList,
+  // Playwright traces can hold session cookies and what the browser sent, so they stay on this computer. true also
+  // attaches them to the Azure DevOps test result, where everyone who can read the project can download them.
+  AZDO_ATTACH_TRACES: z
+    .string()
+    .default('false')
+    .transform((v) => v.toLowerCase() === 'true'),
   AZDO_HTTP_TIMEOUT_MS: z.coerce.number().int().positive().default(60000),
   AZDO_HTTP_MAX_RETRIES: z.coerce.number().int().min(0).default(3),
   AZDO_HTTP_RETRY_BASE_MS: z.coerce.number().int().positive().default(800),

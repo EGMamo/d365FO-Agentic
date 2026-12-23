@@ -55,5 +55,19 @@ export async function finishTrace(
     await Promise.all(added.map((f) => rm(f, { force: true })));
     return [];
   }
-  return added.filter((f) => /\.(trace|network)$/i.test(f));
+  return added.filter(isTraceFile);
+}
+
+/** A Playwright trace file. It can hold what the browser sent and received, session cookies included. */
+export function isTraceFile(path: string): boolean {
+  return /\.(trace|network)$/i.test(path);
+}
+
+/**
+ * Deletes everything tracing wrote since `before`: used when the trace so far must not be kept, because the app is
+ * about to type the test account's password (a trace records script arguments and request bodies).
+ */
+export async function discardTrace(cfg: Pick<AppConfig, 'REPORT_DIR'>, before: Set<string>): Promise<void> {
+  const added = [...(await snapshotFiles(traceOutputDir(cfg)))].filter((f) => !before.has(f));
+  await Promise.all(added.map((f) => rm(f, { force: true })));
 }
