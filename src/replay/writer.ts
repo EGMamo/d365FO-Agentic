@@ -10,7 +10,7 @@ export class RecordingWriter {
   private lastRecording?: { id: string; recordedRow: number; rows: DataRow[] };
   constructor(private cfg: AppConfig) {}
 
-  save(tc: TestCase, recording: RecordingState, data: Record<string, string>, outcome: TestResult['outcome'], summary: string) {
+  save(tc: TestCase, recording: RecordingState, data: Record<string, string>, outcome: TestResult['outcome'], summary: string, menuItems: string[] = []) {
     const recordedRow = Math.max(0, (tc.parameters?.row ?? 1) - 1);
     const count = iterationCount(tc);
     const last = this.lastRecording;
@@ -33,7 +33,7 @@ export class RecordingWriter {
       const generated = writeSpec({
         cfg: replayProjectConfig(this.cfg), testCase: tc, rows, recordedRow,
         setup: recording.setup, steps: recording.steps, vars: recording.vars,
-        result: { outcome, summary },
+        result: { outcome, summary }, menuItems,
       });
       this.lastRecording = { id: tc.id, recordedRow, rows };
       return generated;

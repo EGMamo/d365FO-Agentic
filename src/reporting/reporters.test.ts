@@ -59,3 +59,12 @@ test('the HTML report shows the estimated cost of each case and of the run', asy
   const none = await readFile((await writeReports(dir, [base])).html, 'utf8');
   assert.doesNotMatch(none, /Model cost/);
 });
+
+test('the HTML report lists the menu items a case opened', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'rep-'));
+  const paths = await writeReports(dir, [{ ...base, menuItems: ['PurchTableListPage', '<b>x</b>'] }, { ...base, menuItems: [] }]);
+  const html = await readFile(paths.html, 'utf8');
+  assert.match(html, /Menu items opened:<br>PurchTableListPage<br>&lt;b&gt;x&lt;\/b&gt;/);
+  assert.equal(html.match(/Menu items opened/g)?.length, 1, 'nothing is shown for a case that opened none');
+  assert.deepEqual(JSON.parse(await readFile(paths.json, 'utf8'))[0].menuItems, ['PurchTableListPage', '<b>x</b>']);
+});

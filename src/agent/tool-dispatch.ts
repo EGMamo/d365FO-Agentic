@@ -1,8 +1,11 @@
 import type { AppConfig } from '../config/index.js';
+import { OpenedMenuItems } from '../d365fo/opened-menu-items.js';
 import type { McpTools } from '../mcp/manager.js';
+import { pageInfo, responseText } from '../mcp/playwright-response.js';
 
 export class ToolDispatcher {
-  constructor(private cfg: AppConfig, private mcp: McpTools) {}
+  /** `opened` is told the page every browser call ends on, so no caller has to report it. */
+  constructor(private cfg: AppConfig, private mcp: McpTools, readonly opened = new OpenedMenuItems(cfg.D365_BASE_URL)) {}
   metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
   call(server: string, tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<{ content: unknown; isError: boolean }> {
     if (this.cfg.AGENT_DRY_RUN && server === 'playwright' && isMutatingBrowserTool(tool)) {
@@ -10,7 +13,11 @@ export class ToolDispatcher {
     }
     const start = Date.now();
     const metrics = this.metrics;
-    return withCancellation(signal, () => this.mcp.callTool(server, tool, args, timeoutMs, signal)).finally(() => {
+    return withCancellation(signal, () => this.mcp.callTool(server, tool, args, timeoutMs, signal)).then((res) => {
+      // A failed action may still have moved the page. App-made code reports the pages it went through itself.
+      if (server === 'playwright' && !/run_code/.test(tool)) this.opened.see(pageInfo(responseText(res.content)), tool === 'browser_navigate' && !res.isError);
+      return res;
+    }).finally(() => {
       if (server === 'playwright') {
         metrics.browserMs += Date.now() - start;
         if (tool === 'browser_snapshot') metrics.snapshots++;

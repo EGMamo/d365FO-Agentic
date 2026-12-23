@@ -115,6 +115,8 @@ function toHtml(results: TestResult[]): string {
     r.steps.some((st) => st.verified === false) ? `<div class="guard">Unverified step(s): ${r.steps.filter((st) => st.verified === false).map((st) => st.index).join(', ')}</div>` : ''
   }${
     r.data && Object.keys(r.data).length ? `<div class="data">Recorded values:<br>${Object.entries(r.data).map(([k, v]) => `${xmlEscape(k)} = ${xmlEscape(v)}`).join('<br>')}</div>` : ''
+  }${
+    r.menuItems?.length ? `<div class="data">Menu items opened:<br>${r.menuItems.map(xmlEscape).join('<br>')}</div>` : ''
   }</td>
 </tr>`,
     )

@@ -27,12 +27,15 @@ export function responseText(content: unknown): string {
 export interface PageInfo {
   url?: string;
   title?: string;
+  /** The document's HTTP status, reported only when it is not a success. */
+  status?: number;
 }
 
 export function pageInfo(text: string): PageInfo | undefined {
   const url = /^- Page URL: (\S+)\s*$/m.exec(text)?.[1];
   const title = /^- Page Title: (.+?)\s*$/m.exec(text)?.[1];
-  return url || title ? { ...(url ? { url } : {}), ...(title ? { title } : {}) } : undefined;
+  const status = /^- HTTP status: (\d{3})\b/m.exec(text)?.[1];
+  return url || title ? { ...(url ? { url } : {}), ...(title ? { title } : {}), ...(url && status ? { status: Number(status) } : {}) } : undefined;
 }
 
 /**

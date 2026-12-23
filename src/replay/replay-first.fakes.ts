@@ -1,14 +1,15 @@
 import vm from 'node:vm';
-import type { RunCode } from './replay-first.js';
+import { readStepResult, type RunCode } from './replay-first.js';
 
 // Test doubles for replay-first tests (a fake F&O page and Playwright MCP's run-code sandbox). Not used by the app.
 
-/** A page that answers like an F&O form: control values by data-dyn-controlname, everything visible unless listed. */
-export function fakePage(values: Record<string, string> = {}, hidden: string[] = []) {
+/** A page that answers like an F&O form: control values by data-dyn-controlname, everything visible unless listed. Clicking a control in `links` changes the page URL. */
+export function fakePage(values: Record<string, string> = {}, hidden: string[] = [], links: Record<string, string> = {}) {
   const calls: string[] = [];
+  let current = 'about:blank';
   const locator = (desc: string, key: string): Record<string, unknown> => ({
     toString: () => desc,
-    click: async () => { calls.push(`click ${desc}`); },
+    click: async () => { calls.push(`click ${desc}`); current = links[key] ?? current; },
     fill: async (v: string) => { calls.push(`fill ${desc} ${v}`); },
     press: async (k: string) => { calls.push(`press ${desc} ${k}`); },
     inputValue: async () => values[key] ?? '',
@@ -24,7 +25,9 @@ export function fakePage(values: Record<string, string> = {}, hidden: string[] =
   });
   const page = {
     calls,
-    goto: async (url: string) => { calls.push(`goto ${url}`); },
+    goto: async (url: string) => { calls.push(`goto ${url}`); current = url; },
+    url: () => current,
+    title: async () => 'Form -- Finance and Operations',
     waitForLoadState: async () => undefined,
     waitForTimeout: async () => undefined,
     evaluate: async () => false,
@@ -44,8 +47,8 @@ export function vmRunner(page: ReturnType<typeof fakePage>): RunCode & { codes: 
     const context = vm.createContext({ page });
     try {
       const fn = vm.runInContext(`(${code})`, context) as (p: unknown) => Promise<unknown>;
-      const result = await fn(page);
-      return { ok: true, vars: JSON.parse(JSON.stringify(result ?? {})) as Record<string, string> };
+      const { vars, error } = readStepResult(JSON.parse(JSON.stringify(await fn(page) ?? null)));
+      return error === undefined ? { ok: true, vars } : { ok: false, error };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }

@@ -31,6 +31,8 @@ export interface SpecInput {
   steps: RecordedStep[];
   vars: CapturedVar[];
   result: { outcome: TestResult['outcome']; summary: string };
+  /** The F&O menu items the recorded run opened. */
+  menuItems?: string[];
 }
 
 export function replayDir(cfg: Pick<AppConfig, 'REPORT_DIR' | 'AGENT_REPLAY_DIR'>): string {
@@ -385,14 +387,15 @@ export function renderSpec(input: SpecInput): string {
 
   const testFn = failed ? 'test.fixme' : 'test';
   const source = tc.source === 'devops' ? 'Azure DevOps' : 'Local';
-  const annotations = [{ type: 'test-case-id', description: tc.id }, ...(tc.source === 'devops' ? [{ type: 'ado-test-case', description: tc.id }] : []), ...(tc.url ? [{ type: 'test-case-url', description: tc.url }] : [])];
+  const menuItems = input.menuItems ?? [];
+  const annotations = [{ type: 'test-case-id', description: tc.id }, ...(tc.source === 'devops' ? [{ type: 'ado-test-case', description: tc.id }] : []), ...(tc.url ? [{ type: 'test-case-url', description: tc.url }] : []), ...menuItems.map(description => ({ type: 'menu-item', description }))];
   return `// Case fingerprint: ${caseFingerprint(tc, input.cfg.D365_COMPANY)}
 /**
  * ${source} test case ${comment(tc.id)}: ${comment(tc.title)}
  * Source:    ${comment(tc.url ?? 'local test case')}${tc.rev ? ` (revision ${tc.rev})` : ''}
  * Recorded:  ${new Date().toISOString()} by d365fo-agentic (allowlisted Playwright MCP calls)
  * Result:    ${result.outcome} – ${comment(result.summary).slice(0, 300)}
-${failed ? ' * NOTE:      The recording did not pass or was incomplete, so this test is marked fixme. Review it before activation.\n' : ''} * Data:      ../data/${fileId}.json (one test per row)
+${menuItems.length ? ` * Menu items: ${comment(menuItems.join(', '))}\n` : ''}${failed ? ' * NOTE:      The recording did not pass or was incomplete, so this test is marked fixme. Review it before activation.\n' : ''} * Data:      ../data/${fileId}.json (one test per row)
  * Run:       npm install && npx playwright test ${path.posix.join('tests', specFileName(tc))}
  */
 import { test, expect } from '@playwright/test';

@@ -14,6 +14,7 @@ import type { CaseUsage, RunState, StepResult, StepStatus, TestCase, TestResult 
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, onSignInPage, redactSecrets, staySignedInCode, trustedRunCodeTool } from '../d365fo/login.js';
 import { captionsMatch, isMenuItemName, loadMenuItems, menuItemUrl, navigationOptions, navigationSearchPhrases, normalizeCaption, openMenuItemTool, OPEN_MENU_ITEM_TOOL_NAME, pickNavigationOption, resolveMenuItem, ukWording, type MenuItem } from '../d365fo/navigation.js';
+import type { OpenedMenuItems } from '../d365fo/opened-menu-items.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, type RecordedRow } from './query-match.js';
@@ -26,7 +27,7 @@ import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCR
 import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
 import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
 import { replayProjectConfig } from '../replay/spec.js';
-import { loadReplayPlan, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
+import { loadReplayPlan, readStepResult, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
 import { valuesForRow } from '../devops/parameters.js';
 import { RecordingWriter } from '../replay/writer.js';
 import { addCall, priceFor } from '../llm/pricing.js';
@@ -97,6 +98,8 @@ interface RunOptions {
   odata?: Pick<ODataClient, 'query'>;
   /** Writes the standalone recordings. Shared when one run uses several orchestrators, so data rows add up. */
   recordings?: RecordingWriter;
+  /** Which menu items are opened in the browser. Shared when several orchestrators drive the same browser. */
+  opened?: OpenedMenuItems;
   /** The clock the case's time budget is measured with. A replay passes the recorded run's time. */
   clock?: () => number;
 }
@@ -206,7 +209,7 @@ export class AgentOrchestrator {
     this.mcp = opts.mcp;
     this.recordings = opts.recordings ?? new RecordingWriter(opts.cfg);
     this.clock = opts.clock;
-    this.tools = new ToolDispatcher(opts.cfg, opts.mcp);
+    this.tools = new ToolDispatcher(opts.cfg, opts.mcp, opts.opened);
     this.mcpServers = opts.mcpServers;
     this.guardrails = new Guardrails(opts.cfg, opts.mcpServers);
     this.odata = opts.odata;
@@ -224,6 +227,7 @@ export class AgentOrchestrator {
   async runTestCase(tc: TestCase, signal?: AbortSignal): Promise<TestResult> {
     const startedAt = new Date().toISOString();
     this.tools.metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
+    this.tools.opened.startCase();
     this.seenRefs.clear();
     this.spent = undefined;
     let result: AttemptResult;
@@ -253,7 +257,7 @@ export class AgentOrchestrator {
     const category = classifyFailure(result);
     return {
       ...result, testCaseId: tc.id, title: tc.title,
-      metrics: this.tools.metrics, caseFingerprint: caseFingerprint(tc, this.cfg.D365_COMPANY),
+      metrics: this.tools.metrics, menuItems: this.tools.opened.list(), caseFingerprint: caseFingerprint(tc, this.cfg.D365_COMPANY),
       executionMode: this.cfg.AGENT_DRY_RUN ? 'diagnostic' : result.replay?.outcome === 'passed' ? 'replay' : 'live',
       executionState: result.interrupted ? 'interrupted' : 'completed',
       ...(this.cfg.AGENT_DRY_RUN && result.outcome === 'passed' ? { outcome: 'skipped' as const } : {}),
@@ -301,12 +305,12 @@ export class AgentOrchestrator {
         const res = await this.tools.call('playwright', runCode, { code }, REPLAY_STEP_TIMEOUT_MS, signal);
         if (res.isError) return { ok: false, error: this.clean(redactSecrets(this.cfg, mcpErrorText(res.content).replace(/^\s*#+\s*Error\s*/i, '')), LIMITS.error) };
         const block = /###\s*Result\s*\n([\s\S]*?)(?=\n###|\s*$)/.exec(responseText(res.content))?.[1].trim();
-        let vars: Record<string, string> = {};
-        try {
-          const parsed = block ? JSON.parse(block) : {};
-          if (parsed && typeof parsed === 'object') vars = Object.fromEntries(Object.entries(parsed).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k, this.clean(v as string, LIMITS.dataValue)]));
-        } catch { /* no variables came back */ }
-        return { ok: true, vars };
+        let parsed: unknown;
+        try { parsed = block ? JSON.parse(block) : undefined; } catch { /* no variables came back */ }
+        const ran = readStepResult(parsed);
+        for (const { navigated, ...page } of ran.pages) this.tools.opened.see(page, navigated);
+        if (ran.error !== undefined) return { ok: false, error: this.clean(redactSecrets(this.cfg, ran.error), LIMITS.error) };
+        return { ok: true, vars: Object.fromEntries(Object.entries(ran.vars).map(([k, v]) => [k, this.clean(v, LIMITS.dataValue)])) };
       } catch (e) {
         signal?.throwIfAborted();
         return { ok: false, error: this.clean(redactSecrets(this.cfg, (e as Error).message), LIMITS.error) };
@@ -744,6 +748,7 @@ export class AgentOrchestrator {
   private async finishAttempt(a: Attempt, startedAt: Date, usage: CaseUsage, traceBefore?: Set<string>): Promise<AttemptResult> {
     const { tc, signal, ctx } = a;
     const { steps, artifacts, learnings, data, recording } = ctx;
+    this.tools.opened.stop();
     let outcome = a.outcome;
     let overallError = a.error;
     // Ctrl+C also reaches the browser, so whatever this attempt reported cannot be trusted as a verdict.
@@ -810,7 +815,7 @@ export class AgentOrchestrator {
     let generated: { specFile: string; dataFile: string } | undefined;
     if (!interrupted && !this.cfg.AGENT_DRY_RUN && this.cfg.AGENT_RECORD_TESTS !== false && (recording.setup.length || recording.steps.some((s) => s.code.length))) {
       try {
-        generated = this.recordings.save(tc, recording, data, outcome, overallError ?? learnings.at(-1) ?? `Recording finished ${outcome}.`);
+        generated = this.recordings.save(tc, recording, data, outcome, overallError ?? learnings.at(-1) ?? `Recording finished ${outcome}.`, this.tools.opened.list());
         if (generated) artifacts.push(generated.specFile, generated.dataFile);
       } catch (e) {
         console.warn(`[agent] could not save the standalone Playwright recording: ${redactSecrets(this.cfg, (e as Error).message).slice(0, 300)}`);
