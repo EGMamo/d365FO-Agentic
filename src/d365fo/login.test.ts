@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { credentialEntryCode, trustedRunCodeTool } from './login.js';
+import { credentialEntryCode, staySignedInCode, trustedRunCodeTool } from './login.js';
 
 const secret = 'fake-password-for-isolated-tests';
-function fixture(over: { origin?: string; name?: string; type?: string; action?: string; hidden?: boolean; nested?: boolean; duplicate?: boolean; redirectOnInput?: boolean; nextButton?: boolean } = {}) {
+function fixture(over: { origin?: string; name?: string; type?: string; action?: string; hidden?: boolean; nested?: boolean; duplicate?: boolean; redirectOnInput?: boolean; nextButton?: boolean; pageUrl?: string } = {}) {
   const location = { href: `${over.origin ?? 'https://login.microsoftonline.com'}/tenant/login`, origin: over.origin ?? 'https://login.microsoftonline.com' };
   const events: string[] = [];
   let submitted = false;
@@ -27,6 +27,7 @@ function fixture(over: { origin?: string; name?: string; type?: string; action?:
     }
   }
   const control = new Input();
+  const worlds: unknown[] = [];
   const window: { top?: unknown } = {};
   window.top = over.nested ? {} : window;
   const context = {
@@ -36,8 +37,11 @@ function fixture(over: { origin?: string; name?: string; type?: string; action?:
     getComputedStyle: () => ({ visibility: 'visible', display: 'block', opacity: '1' }),
   };
   return {
-    control, events, submitted: () => submitted, clicked: () => clicked,
-    execute: (submit = true) => runInNewContext(`(${credentialEntryCode('password', secret, submit)})`, context)({ evaluate: (fn: (input: unknown) => unknown, input: unknown) => fn(input) }),
+    control, events, worlds, submitted: () => submitted, clicked: () => clicked,
+    execute: (submit = true) => runInNewContext(`(${credentialEntryCode('password', secret, submit)})`, context)({
+      url: () => over.pageUrl ?? location.href,
+      evaluate: (fn: (input: unknown) => unknown, input: unknown, options?: { world?: string }) => { worlds.push(options?.world); return fn(input); },
+    }),
   };
 }
 
@@ -70,6 +74,29 @@ describe('atomic credential entry', () => {
       assert.equal(page.submitted(), false);
     });
   }
+
+  it('runs apart from the page\'s own scripts', async () => {
+    const page = fixture();
+    await page.execute();
+    assert.deepEqual(page.worlds, ['utility']);
+  });
+
+  for (const pageUrl of ['https://other.example/login', 'https://login.microsoftonline.com.other.example/', 'https://login.microsoftonline.com@other.example/', 'about:blank']) {
+    it(`asks the browser for the address first and does not enter ${pageUrl}`, async () => {
+      const page = fixture({ pageUrl });
+      await assert.rejects(page.execute(), /Credential entry refused/);
+      assert.deepEqual(page.worlds, [], 'nothing ran in the page');
+      assert.equal(page.control.value, '');
+    });
+  }
+
+  it('answers "Stay signed in?" only on the sign-in page, apart from its scripts', async () => {
+    const calls: unknown[] = [];
+    const run = (url: string) => runInNewContext(`(${staySignedInCode()})`, {})({ url: () => url, evaluate: async (_fn: unknown, _input: unknown, options: unknown) => { calls.push(options); return { ok: true }; } });
+    await assert.rejects(run('https://other.example/'), /Not a stay-signed-in prompt/);
+    await run('https://login.microsoftonline.com/common/login');
+    assert.equal(JSON.stringify(calls), '[{"world":"utility"}]');
+  });
 
   it("presses the form's own Next button instead of submitting natively, so Microsoft's script runs", async () => {
     const page = fixture({ nextButton: true });

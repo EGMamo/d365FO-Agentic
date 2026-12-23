@@ -1083,12 +1083,12 @@ export class AgentOrchestrator {
         ctx.signal,
       );
       const body = res.isError
-        ? { error: `The credential was configured, but typing it failed: ${mcpErrorText(res.content)}` }
+        ? { error: 'The credential was configured, but typing it failed: the live page did not show a supported Microsoft sign-in field for it. Take a fresh browser_snapshot to see the page.' }
         : { ok: true, entered: args.field };
       return { content: redactSecrets(this.cfg, JSON.stringify(body)) };
     } catch (e) {
       ctx.signal?.throwIfAborted();
-      return { content: redactSecrets(this.cfg, JSON.stringify({ error: `Typing the credential failed: ${(e as Error).message}` })) };
+      return { content: redactSecrets(this.cfg, JSON.stringify({ error: `Typing the credential failed: ${isTimeoutError(e) ? 'the browser did not answer in time' : 'the browser call did not complete'}.` })) };
     }
   }
 
