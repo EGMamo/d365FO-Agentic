@@ -25,7 +25,7 @@ import { toUnavailable } from '../llm/errors.js';
 import { planBudget, type CaseBudget } from './budget.js';
 import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
-import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
+import { appendRecording, recordGap, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
 import { replayProjectConfig } from '../replay/spec.js';
 import { loadReplayPlan, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
 import { valuesForRow } from '../devops/parameters.js';
@@ -935,6 +935,7 @@ export class AgentOrchestrator {
         const note = this.clean(`${call.name}: the browser is on '${this.tools.offSite}', which this run may not use`, LIMITS.blockNote);
         ctx.policyBlocks.push(note);
         console.warn(`[guardrail] blocked ${note}`);
+        if (RECORDABLE_BROWSER_TOOLS.has(toolName) && this.cfg.AGENT_RECORD_TESTS !== false) recordGap(ctx.recording, ctx.tc, ctx.steps);
         return { content: JSON.stringify({ error: `Blocked by policy: ${first}` }), policyBlocked: true };
       }
       let text = first;

@@ -53,7 +53,15 @@ export function appendRecording(recording: RecordingState, tc: TestCase, reporte
   if (!code.length) return;
   const checked = checkRecordedLines(code);
   if (!checked.ok) console.warn('[agent] a browser call was left out of the recorded test: its code is not a known test statement');
-  code = checked.ok ? checked.lines : [NOT_RECORDED];
+  addLines(recording, tc, reported, checked.ok ? checked.lines : [NOT_RECORDED]);
+}
+
+/** Marks the current step as incomplete: something was done that the recording does not hold. */
+export function recordGap(recording: RecordingState, tc: TestCase, reported: Array<{ index: number }>): void {
+  addLines(recording, tc, reported, [NOT_RECORDED]);
+}
+
+function addLines(recording: RecordingState, tc: TestCase, reported: Array<{ index: number }>, code: string[]): void {
   const step = recordingStep(recording, tc, reported);
   if (step === undefined) {
     recording.setup.push(...code);
