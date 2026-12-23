@@ -1,9 +1,29 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Guardrails } from './guardrails.js';
+import { Guardrails, modelInputSchema } from './guardrails.js';
 
 const cfg = { D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_COMPANY: 'USMF' };
 const servers = ['playwright', 'learn'];
+
+describe('arguments of browser tools', () => {
+  const g = new Guardrails({ ...cfg, AGENT_ALLOWED_TOOLS_EXTRA: ['playwright__browser_pdf_save'] }, servers);
+
+  it('refuses a call that names a file to write or carries protocol fields', () => {
+    for (const [tool, args] of [['browser_snapshot', { filename: 'notes.md' }], ['browser_take_screenshot', { filename: 'a.png' }], ['browser_console_messages', { level: 'info', filename: 'a.log' }], ['browser_pdf_save', { filename: 'a.pdf' }], ['browser_click', { target: 'e1', _meta: {} }]] as const) {
+      assert.match(g.checkCall('playwright', tool, args) ?? '', /is not accepted/, tool);
+    }
+    assert.equal(g.checkCall('playwright', 'browser_snapshot', {}), undefined);
+    assert.equal(g.checkCall('playwright', 'browser_take_screenshot', { fullPage: true }), undefined);
+  });
+
+  it('does not offer those arguments to the model', () => {
+    const schema = { type: 'object', properties: { target: { type: 'string' }, filename: { type: 'string' } }, required: ['target', 'filename'] };
+    assert.deepEqual(modelInputSchema('playwright', schema), { type: 'object', properties: { target: { type: 'string' } }, required: ['target'] });
+    assert.deepEqual(schema.required, ['target', 'filename'], 'the server\'s own schema is not changed');
+    assert.equal(modelInputSchema('learn', schema), schema);
+    assert.deepEqual(modelInputSchema('playwright', { type: 'object' }), { type: 'object' });
+  });
+});
 
 describe('tool allowlist', () => {
   const g = new Guardrails(cfg, servers);

@@ -8,8 +8,9 @@ import type { AppConfig } from '../config/index.js';
 import type { LlmProvider } from '../llm/index.js';
 import { withoutProviderContent, type LlmCompleteResponse, type LlmMessage, type LlmTool, type LlmToolCall } from '../llm/types.js';
 import type { McpTools, McpToolDescriptor } from '../mcp/manager.js';
+import { allowedHosts } from '../d365fo/environment.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
-import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, pageInfo, ranLocators, refFor, refLabels, responseText, resultJson, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
+import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, pageInfo, pageUrls, ranLocators, refFor, refLabels, responseText, resultJson, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
 import { classifyFailure } from '../testing/triage.js';
 import { CREDENTIAL_TOOL, CREDENTIAL_TOOL_NAME, browserTypeArgs, credentialEntryCode, credentialFor, mcpErrorText, onSignInPage, redactSecrets, staySignedInCode, trustedRunCodeTool } from '../d365fo/login.js';
@@ -20,12 +21,12 @@ import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, type RecordedRow } from './query-match.js';
 import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
-import { Guardrails } from './guardrails.js';
+import { Guardrails, modelInputSchema } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
 import { planBudget, type CaseBudget } from './budget.js';
 import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
-import { appendRecording, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
+import { appendRecording, recordGap, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
 import { addOpenedToSpec, replayProjectConfig } from '../replay/spec.js';
 import { loadReplayPlan, readStepResult, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
 import { valuesForRow } from '../devops/parameters.js';
@@ -209,7 +210,7 @@ export class AgentOrchestrator {
     this.mcp = opts.mcp;
     this.recordings = opts.recordings ?? new RecordingWriter(opts.cfg);
     this.clock = opts.clock;
-    this.tools = new ToolDispatcher(opts.cfg, opts.mcp, opts.opened);
+    this.tools = new ToolDispatcher(opts.cfg, opts.mcp, () => trustedRunCodeTool(this.toolCache.get('playwright')), opts.opened);
     this.mcpServers = opts.mcpServers;
     this.guardrails = new Guardrails(opts.cfg, opts.mcpServers);
     this.odata = opts.odata;
@@ -314,7 +315,7 @@ export class AgentOrchestrator {
         signal?.throwIfAborted();
         return { ok: false, error: this.clean(redactSecrets(this.cfg, (e as Error).message), LIMITS.error) };
       }
-    }, signal);
+    }, signal, allowedHosts(this.cfg));
     if (!outcome.handoff && this.cfg.AGENT_RECORD_TESTS !== false) {
       try {
         addOpenedToSpec(loaded.plan.specFile, this.tools.opened.list());
@@ -582,7 +583,7 @@ export class AgentOrchestrator {
       ...allowedTools.map((t) => ({
         name: `${t.server}__${t.name}`,
         description: `[${t.server}] ${t.description}`,
-        inputSchema: t.inputSchema,
+        inputSchema: modelInputSchema(t.server, t.inputSchema),
       })),
       ...LOCAL_TOOLS,
       CREDENTIAL_TOOL,
@@ -629,9 +630,9 @@ export class AgentOrchestrator {
   }
 
   /** Starts the trace again once the browser has left the Microsoft sign-in page. */
-  private async resumeTraceAfterSignIn(url: string | undefined, signal?: AbortSignal): Promise<void> {
+  private async resumeTraceAfterSignIn(urls: string[], signal?: AbortSignal): Promise<void> {
     const trace = this.trace;
-    if (!trace || trace.state !== 'paused' || !url || onSignInPage(url)) return;
+    if (!trace || trace.state !== 'paused' || !urls.length || urls.some(onSignInPage)) return;
     try {
       await this.tools.call('playwright', 'browser_start_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
       trace.state = 'on';
@@ -944,6 +945,13 @@ export class AgentOrchestrator {
       // Before the call: one that errors or times out may still have filled part of a form.
       if (fno && isMutatingBrowserTool(toolName)) ctx.browser.changed = true;
       const { res, text: first } = await this.callWithRetries(server, toolName, args, ctx, fno, autoWait);
+      if (fno && this.tools.offSite) {
+        const note = this.clean(`${call.name}: the browser is on '${this.tools.offSite}', which this run may not use`, LIMITS.blockNote);
+        ctx.policyBlocks.push(note);
+        console.warn(`[guardrail] blocked ${note}`);
+        if (RECORDABLE_BROWSER_TOOLS.has(toolName) && this.cfg.AGENT_RECORD_TESTS !== false) recordGap(ctx.recording, ctx.tc, ctx.steps);
+        return { content: JSON.stringify({ error: `Blocked by policy: ${first}` }), policyBlocked: true };
+      }
       let text = first;
       // Read before a sign-in replaces the text: a navigation that landed on the Microsoft sign-in is still the step's
       // navigation, and replay (with a saved session) needs it.
@@ -951,7 +959,7 @@ export class AgentOrchestrator {
       if (fno && !res.isError) {
         const signedIn = await this.signInIfAsked(text, ctx);
         if (signedIn !== undefined) text = signedIn;
-        await this.resumeTraceAfterSignIn(pageInfo(text)?.url, ctx.signal);
+        await this.resumeTraceAfterSignIn(pageUrls(text), ctx.signal);
       }
       if (autoWait && !res.isError && FNO_SETTLE_TOOLS.has(toolName)) await this.waitForFno(ctx.signal);
       // A page load leaves F&O on its splash for a while: wait it out here rather than leave the model to
@@ -1097,12 +1105,12 @@ export class AgentOrchestrator {
         ctx.signal,
       );
       const body = res.isError
-        ? { error: `The credential was configured, but typing it failed: ${mcpErrorText(res.content)}` }
+        ? { error: 'The credential was configured, but typing it failed: the live page did not show a supported Microsoft sign-in field for it. Take a fresh browser_snapshot to see the page.' }
         : { ok: true, entered: args.field };
       return { content: redactSecrets(this.cfg, JSON.stringify(body)) };
     } catch (e) {
       ctx.signal?.throwIfAborted();
-      return { content: redactSecrets(this.cfg, JSON.stringify({ error: `Typing the credential failed: ${(e as Error).message}` })) };
+      return { content: redactSecrets(this.cfg, JSON.stringify({ error: `Typing the credential failed: ${isTimeoutError(e) ? 'the browser did not answer in time' : 'the browser call did not complete'}.` })) };
     }
   }
 

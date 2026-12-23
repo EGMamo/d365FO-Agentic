@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { AppConfig } from '../config/index.js';
 import { packageCommand } from '../runtime/bundled.js';
+import { commandLaunch } from '../runtime/find-command.js';
 import { toolEnvironment } from './manager.js';
 
 /**
@@ -129,11 +130,9 @@ export async function ensurePlaywrightBrowser(
 function execCommand(command: string, args: string[], onLine: (line: string) => void): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
     // npx is a .cmd shim on Windows, which Node only spawns through a shell.
-    const child = spawn(command, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: toolEnvironment(),
-      shell: process.platform === 'win32' && command === 'npx',
-    });
+    const launch = commandLaunch(command, args);
+    if (!launch) throw new Error(`${command} was not found on PATH`);
+    const child = spawn(launch.command, launch.args, { stdio: ['ignore', 'pipe', 'pipe'], env: toolEnvironment(process.env, launch.env), shell: launch.shell });
     let output = '';
     let pending = '';
     const timer = setTimeout(() => child.kill(), INSTALL_TIMEOUT_MS);

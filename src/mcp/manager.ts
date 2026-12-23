@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { SECRET_NAME } from '../config/dotenv-check.js';
 import { SECRET_KEYS } from '../d365fo/login.js';
 import { UNLOCKED_ENV } from '../profiles/secrets.js';
+import { findWindowsCommand, NO_WORKING_FOLDER } from '../runtime/find-command.js';
+import { existsSync } from 'node:fs';
+import { win32 } from 'node:path';
 
 /**
  * Declarative description of an MCP server. Servers are launched lazily by the
@@ -34,11 +37,6 @@ export interface McpToolDescriptor {
   inputSchema: Record<string, unknown>;
 }
 
-/**
- * How a stdio server is started. Outside Windows it goes through `shield.js`, which keeps the terminal's Ctrl+C
- * away from the server (and its browser) so an interrupted run can still be wound down. `MCP_SHIELD=false`
- * starts servers directly.
- */
 /** The part of the manager a test run uses: what an eval recording wraps and a replay stands in for. */
 export type McpTools = Pick<McpManager, 'listTools' | 'callTool'>;
 
@@ -56,8 +54,24 @@ export function toolEnvironment(env: NodeJS.ProcessEnv = process.env, extra: Rec
   return { ...out, ...extra };
 }
 
-export function stdioLaunch(command: string, args: string[], platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): { command: string; args: string[] } {
-  if (platform === 'win32' || env.MCP_SHIELD === 'false') return { command, args };
+/**
+ * How a stdio server is started. Outside Windows it goes through `shield.js`, which keeps the terminal's Ctrl+C
+ * away from the server (and its browser) so an interrupted run can still be wound down. `MCP_SHIELD=false`
+ * starts servers directly. On Windows the program is named by its full path, so the working folder is never searched for it.
+ */
+export function stdioLaunch(
+  command: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (path: string) => boolean = existsSync,
+): { command: string; args: string[] } {
+  if (platform === 'win32') {
+    const found = win32.isAbsolute(command) ? command : findWindowsCommand(command, env, process.cwd(), exists);
+    if (!found) throw new Error(`${command} was not found on PATH. Install Node.js, or use the desktop app.`);
+    return { command: found, args };
+  }
+  if (env.MCP_SHIELD === 'false') return { command, args };
   return { command: process.execPath, args: [fileURLToPath(new URL('./shield.js', import.meta.url)), command, ...args] };
 }
 
@@ -88,7 +102,7 @@ export class McpManager {
     if (spec.transport === 'stdio') {
       const transport = new StdioClientTransport({
         ...stdioLaunch(spec.command, spec.args ?? []),
-        env: toolEnvironment(process.env, spec.env),
+        env: toolEnvironment(process.env, { ...spec.env, ...(process.platform === 'win32' ? NO_WORKING_FOLDER : {}) }),
       });
       try {
         await client.connect(transport, { signal });

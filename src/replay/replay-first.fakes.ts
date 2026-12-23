@@ -28,6 +28,8 @@ export function fakePage(values: Record<string, string> = {}, hidden: string[] =
     goto: async (url: string) => { calls.push(`goto ${url}`); current = url; },
     url: () => current,
     title: async () => 'Form -- Finance and Operations',
+    /** Moves the page without a navigation of its own, as a redirect does. */
+    moveTo: (url: string) => { current = url; },
     waitForLoadState: async () => undefined,
     waitForTimeout: async () => undefined,
     evaluate: async () => false,

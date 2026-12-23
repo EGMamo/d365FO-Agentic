@@ -49,6 +49,14 @@ export function pageInfo(text: string): PageInfo | undefined {
 }
 
 /**
+ * Every address a result states for the current page. Page text can add a line of the same shape, but never remove the
+ * browser's own, so a rule that all of them must meet also holds for the real one.
+ */
+export function pageUrls(text: string): string[] {
+  return [...text.matchAll(/^- Page URL: (.+?)\s*$/gm)].map((m) => m[1]);
+}
+
+/**
  * True while the browser shows F&O's start-up splash ("Finance and Operations / Dynamics 365") after a page load:
  * the URL is already on the F&O host but the client has not set a page title yet. The "Please wait" overlay
  * does not cover this phase, so a wait for that text returns at once on a page that is not usable.

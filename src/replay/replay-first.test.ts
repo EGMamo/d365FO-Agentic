@@ -3,11 +3,12 @@ import { mkdtemp } from 'node:fs/promises';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { describe, it } from 'node:test';
 import { testCaseForIteration } from '../core/iterations.js';
 import { valuesForRow } from '../devops/parameters.js';
 import type { TestCase } from '../testing/types.js';
-import { loadReplayPlan, parseRecordedSpec, replayableStep, replayFirstSkipReason, replayRecordedSteps, replayStepCode } from './replay-first.js';
+import { loadReplayPlan, parseRecordedSpec, readStepResult, replayableStep, replayFirstSkipReason, replayRecordedSteps, replayStepCode, unknownStatements } from './replay-first.js';
 import { renderSpec, writeSpec, type SpecInput } from './spec.js';
 import { fakePage, vmRunner } from './replay-first.fakes.js';
 
@@ -99,6 +100,50 @@ describe('replayStepCode', () => {
   });
 });
 
+describe('the page a replay works on', () => {
+  const click = "await page.getByTestId('Save').click();";
+  const run = (page: ReturnType<typeof fakePage>, lines: string[], hosts?: string[]) => vmRunner(page)(replayStepCode(lines, {}, {}, BASE, hosts));
+
+  it('does not start a step on another host', async () => {
+    const page = fakePage();
+    page.moveTo('https://other.example/a');
+    const res = await run(page, [click]);
+    assert.match((res as { error: string }).error, /other\.example/);
+    assert.deepEqual(page.calls, []);
+  });
+
+  it('stops after a navigation or a wait that ended on another host', async () => {
+    const opened = fakePage();
+    assert.equal((await run(opened, ["await page.goto('https://other.example/');", click])).ok, false);
+    assert.deepEqual(opened.calls, ['goto https://other.example/']);
+
+    const redirected = fakePage();
+    redirected.moveTo(`${BASE}/`);
+    redirected.waitForLoadState = async () => { redirected.moveTo('https://x.sandbox.operations.dynamics.com.other.example/'); return undefined; };
+    assert.equal((await run(redirected, ['await waitForD365(page);', click])).ok, false);
+    assert.deepEqual(redirected.calls, []);
+  });
+
+  it('returns the F&O pages it went through, but not the one on another host that stopped it', async () => {
+    const page = fakePage({}, [], { Save: 'https://other.example/?mi=CustTable' });
+    const evaluated: string[] = [];
+    page.evaluate = async () => { evaluated.push(page.url()); return false; };
+    const fn = vm.runInNewContext(`(${replayStepCode([`await page.goto('${BASE}/?mi=PurchTable');`, click], {}, {}, BASE)})`, { page }) as (p: unknown) => Promise<unknown>;
+    const ran = readStepResult(JSON.parse(JSON.stringify(await fn(page))));
+    assert.match(ran.error ?? '', /other\.example/);
+    assert.deepEqual(ran.pages.map((p) => p.url), [`${BASE}/?mi=PurchTable`]);
+    assert.ok(evaluated.every((url) => url.startsWith(BASE)), 'nothing is read on the other host');
+  });
+
+  it('works on the F&O host, the Microsoft sign-in and a host the user allowed', async () => {
+    for (const [url, hosts] of [[`${BASE}/?mi=A`], [`${BASE}:443/`], ['https://login.microsoftonline.com/x'], ['https://a.help.example/', ['*.help.example']]] as Array<[string, string[]?]>) {
+      const page = fakePage();
+      page.moveTo(url);
+      assert.deepEqual(await run(page, [click], hosts), { ok: true, vars: {} }, url);
+    }
+  });
+});
+
 describe('replayRecordedSteps', () => {
   it('does not use a saved value from another row when shared parameter sets have different lengths', async () => {
     const input = specInput(await mkdtemp(path.join(tmpdir(), 'replay-first-')));
@@ -162,6 +207,21 @@ describe('replayRecordedSteps', () => {
     assert.deepEqual(out.replayed.map((s) => s.index), [1]);
     assert.equal(out.handoff?.index, 2);
     assert.match(out.handoff!.reason, /The recorded actions failed: Replay check failed/);
+  });
+
+  it('does not start from a spec with a statement the app does not record', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'replay-first-'));
+    const input = specInput(dir);
+    const { specFile } = writeSpec(input);
+    const source = fs.readFileSync(specFile, 'utf8');
+    fs.writeFileSync(specFile, source.replace("      await page.getByTestId('SystemDefinedNewButton').click();", "$&\n      console.log('added by hand');"));
+    const loaded = loadReplayPlan(input.cfg, input.testCase);
+    assert.match((loaded as { skip: string }).skip, /statement the app does not record/);
+    assert.deepEqual(unknownStatements(input.cfg.testsDir), [path.basename(specFile)]);
+    fs.writeFileSync(specFile, source.replace("      await page.getByTestId('SystemDefinedNewButton').click();", "$&\n      await page.screenshot({\n        path: 'a.png'\n      });"));
+    const plan = loadReplayPlan(input.cfg, input.testCase);
+    assert.ok('plan' in plan && ![...plan.plan.steps.values()].flat().join().includes('screenshot'), 'a screenshot of an older recording is left out');
+    assert.deepEqual(unknownStatements(input.cfg.testsDir), []);
   });
 
   it('does not start from a draft (fixme) recording or a missing one', async () => {

@@ -1,4 +1,4 @@
-import { replayableStep } from './checks.js';
+import { incompleteLines, replayableStep } from './checks.js';
 import { caseFingerprint } from '../core/verdict.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -162,7 +162,7 @@ const OPEN_END = /[([{,.=+\-*/%&|^!~?:<>]/;
 const CONTINUES = /^(?:[.?)\]}([,:=+\-*%&|^<>`]|\/(?![/*])|(?:else|catch|finally)\b)/;
 
 /** Splits recorded code into its statements (a comment line is one too), each with all of its lines. */
-function statements(src: string): string[] {
+export function statements(src: string): string[] {
   const out: string[] = [];
   let from = 0, depth = 0, last = '';
   for (const r of scan(src)) {
@@ -363,7 +363,7 @@ export function renderSpec(input: SpecInput): string {
   };
 
   const failed = result.outcome !== 'passed';
-  const incomplete = !tc.steps.length || tc.steps.some(s => !replayableStep(steps.find(r => r.index === s.index)?.code, s.expected).ok);
+  const incomplete = !tc.steps.length || incompleteLines(setup) || tc.steps.some(s => !replayableStep(steps.find(r => r.index === s.index)?.code, s.expected).ok);
   const fileId = `TC-${slug(tc.id)}`;
   const body: string[] = [];
   body.push('const vars: Record<string, string> = {};');
