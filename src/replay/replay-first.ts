@@ -101,7 +101,7 @@ export function loadReplayPlan(cfg: ReplayProjectConfig & { testsDir: string }, 
 }
 
 /** The generated helper waitForD365, inlined: the run-code sandbox has only `page`. */
-const WAIT_FOR_D365 = `const waitForD365 = async (page, timeout = 120000) => {
+const WAIT_FOR_D365 = `const settleD365 = async (page, timeout = 120000) => {
   const busy = ['#ShellBlockingDiv', '#ShellProcessingDiv', '.processingDialog', '.busyIndicator', '.progress-indicator'];
   const deadline = Date.now() + timeout;
   await page.waitForLoadState('domcontentloaded').catch(() => undefined);
@@ -116,7 +116,10 @@ const WAIT_FOR_D365 = `const waitForD365 = async (page, timeout = 120000) => {
     if (isBusy) idle = 0;
     await page.waitForTimeout(250);
   }
-};`;
+};
+const pages = [];
+const seePage = async (navigated) => { pages.push({ url: page.url(), title: await page.title().catch(() => ''), ...(navigated ? { navigated } : {}) }); };
+const waitForD365 = async (page, timeout) => { await settleD365(page, timeout); await seePage(); };`;
 
 /**
  * The subset of Playwright's expect() that recorded checks use. Any other matcher throws, so the step goes to the
@@ -160,7 +163,8 @@ const EXPECT = `const expect = (target) => {
 /**
  * The function sent to Playwright MCP's trusted run-code tool for one block of recorded statements. The sandbox only
  * has `page`, so the spec's helpers are defined here. Recorded relative URLs are resolved against the configured F&O
- * address. It returns the captured variables, which later steps read.
+ * address. It returns the captured variables, which later steps read, and the page after each action (every recorded
+ * action is followed by waitForD365), also when the step fails. See `readStepResult`.
  */
 export function replayStepCode(lines: string[], data: Record<string, string>, vars: Record<string, string>, baseUrl: string): string {
   const base = baseUrl.replace(/\/?$/, '/');
@@ -168,13 +172,28 @@ export function replayStepCode(lines: string[], data: Record<string, string>, va
   return `async (page) => {
 const data = ${JSON.stringify(data)};
 const vars = ${JSON.stringify(vars)};
-const __goto = (url, options) => page.goto(/^[a-z][a-z0-9+.-]*:/i.test(String(url)) ? String(url) : ${JSON.stringify(base)} + String(url).replace(/^\\.?\\//, ''), options);
+const __goto = async (url, options) => { const response = await page.goto(/^[a-z][a-z0-9+.-]*:/i.test(String(url)) ? String(url) : ${JSON.stringify(base)} + String(url).replace(/^\\.?\\//, ''), options); await seePage(true); return response; };
 const setTimeout = (fn, ms) => { page.waitForTimeout(ms || 0).then(fn); };
 ${WAIT_FOR_D365}
 ${EXPECT}
+try {
 ${body}
-return vars;
+} catch (e) {
+await seePage();
+return { vars, pages, error: String(e && e.message || e) };
+}
+await seePage();
+return { vars, pages };
 }`;
+}
+
+/** What `replayStepCode` returned: captured variables, the pages it went through, and the error that stopped it. */
+export function readStepResult(value: unknown): { vars: Record<string, string>; pages: Array<{ url: string; title?: string; navigated: boolean }>; error?: string } {
+  const r = (value && typeof value === 'object' ? value : {}) as { vars?: unknown; pages?: unknown; error?: unknown };
+  const vars = r.vars && typeof r.vars === 'object' ? Object.fromEntries(Object.entries(r.vars).filter((e): e is [string, string] => typeof e[1] === 'string')) : {};
+  const pages = (Array.isArray(r.pages) ? r.pages : []).filter((p) => p && typeof p.url === 'string')
+    .map((p) => ({ url: p.url as string, ...(typeof p.title === 'string' && p.title ? { title: p.title as string } : {}), navigated: p.navigated === true }));
+  return { vars, pages, ...(typeof r.error === 'string' ? { error: r.error } : {}) };
 }
 
 /** What the trusted run-code call returned: the vars on success, the error text otherwise. */

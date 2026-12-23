@@ -263,6 +263,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
           ),
         ),
         r.data && Object.keys(r.data).length ? el('div', { style: 'margin-top:10px' }, el('h3', {}, 'Recorded values'), el('dl', { class: 'kv' }, ...Object.entries(r.data).flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]))) : null,
+        r.menuItems?.length ? el('details', { class: 'section' }, el('summary', {}, plural(r.menuItems.length, 'menu item') + ' opened'), el('pre', {}, r.menuItems.join('\n'))) : null,
         r.policyBlocks?.length ? el('details', { class: 'section' }, el('summary', {}, plural(r.policyBlocks.length, 'action') + ' refused by the guardrails'), el('pre', {}, r.policyBlocks.join('\n'))) : null,
         r.timeouts?.length ? el('details', { class: 'section' }, el('summary', {}, plural(r.timeouts.length, 'timeout')), el('pre', {}, r.timeouts.join('\n'))) : null,
         el(
