@@ -20,7 +20,7 @@ import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, type RecordedRow } from './query-match.js';
 import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
-import { Guardrails } from './guardrails.js';
+import { Guardrails, modelInputSchema } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
 import { planBudget, type CaseBudget } from './budget.js';
 import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
@@ -573,7 +573,7 @@ export class AgentOrchestrator {
       ...allowedTools.map((t) => ({
         name: `${t.server}__${t.name}`,
         description: `[${t.server}] ${t.description}`,
-        inputSchema: t.inputSchema,
+        inputSchema: modelInputSchema(t.server, t.inputSchema),
       })),
       ...LOCAL_TOOLS,
       CREDENTIAL_TOOL,

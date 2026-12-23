@@ -32,6 +32,11 @@ export class ToolDispatcher {
     }
     const res = await this.send(server, tool, args, timeoutMs, signal);
     const urls = pageUrls(responseText(res.content));
+    if (tool === 'browser_tabs' && !res.isError) {
+      // The tab list does not state the current page's address, also when another tab was just selected.
+      this.offSite = await this.liveOffSiteHost(signal) ?? undefined;
+      return this.offSite ? offSiteResult(this.offSite) : res;
+    }
     if (!urls.length) return res;
     const claimed = urls.map((url) => offSiteHost(this.cfg, url)).find(Boolean);
     this.offSite = claimed && (await this.liveOffSiteHost(signal, claimed) ?? undefined);
