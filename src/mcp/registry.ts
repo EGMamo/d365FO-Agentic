@@ -64,6 +64,8 @@ export function buildDefaultManager(cfg: AppConfig, sessionFile?: string): McpMa
       // A saved sign-in is loaded into an isolated (in-memory) context; the file itself is never modified.
       ...(sessionFile ? ['--isolated', '--storage-state', sessionFile] : []),
     ]),
+    // Tools a web page offers by itself are not used, and their descriptions would only add page text to each snapshot.
+    env: { PLAYWRIGHT_MCP_WEBMCP: 'false' },
   };
   manager.register(playwright);
 

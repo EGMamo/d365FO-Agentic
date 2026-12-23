@@ -83,6 +83,16 @@ describe('the live page of a run', () => {
     assert.equal((await dispatcher(b, {}, undefined).call('playwright', 'browser_snapshot', {})).isError, true);
   });
 
+  it('asks the browser after every use of the tab list, which does not say when the page changed', async () => {
+    const b = browser(FNO);
+    b.state.text = '### Result\n- 0: (current) [Page](https://x.sandbox.operations.dynamics.com/)';
+    const tools = dispatcher(b);
+    assert.equal((await tools.call('playwright', 'browser_tabs', { action: 'select', index: 0 })).isError, false);
+    b.state.live = 'https://other.example/';
+    assert.equal((await tools.call('playwright', 'browser_tabs', { action: 'select', index: 1 })).isError, true);
+    assert.equal(tools.offSite, 'other.example');
+  });
+
   it('leaves the results of other servers alone', async () => {
     const b = browser('https://learn.microsoft.com/x');
     assert.equal((await dispatcher(b).call('learn', 'microsoft_docs_fetch', {})).isError, false);
