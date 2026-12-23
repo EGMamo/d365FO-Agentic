@@ -4,7 +4,7 @@ Agent runs can save a standalone Playwright project under `<REPORT_DIR>/replay` 
 
 ## What is recorded
 
-- Only code in Playwright MCP's **Ran Playwright code** result from a successful, allowlisted browser call. This includes assertions emitted by the `browser_verify_*` tools.
+- Only code in Playwright MCP's **Ran Playwright code** result from a successful, allowlisted browser call that acts or checks. This includes assertions emitted by the `browser_verify_*` tools. Each statement must be one the recorder knows (a page action, a check, a wait); a call with any other code is left out and its step is marked incomplete.
 - `begin_step` associates calls with steps. If the model omits it, the first unreported step is used.
 - `capture_value` can read a new non-secret document number from an exact D365 `data-dyn-controlname`. The app constructs `page.getByTestId(...).inputValue()` or `.textContent()` itself and stores the bounded/redacted value. Model-provided JavaScript, arbitrary code tools, credential entry, secret-shaped captures, hidden tools, failed calls and dry-run pseudo-actions are never recorded.
 - Non-secret parameter rows are written as data. A recording with secret-shaped parameter names or values is refused rather than written to spec/data artifacts. Recorded absolute F&O URLs become environment-relative, D365 busy waits are added, and ADO IDs/URLs become test annotations.
@@ -50,7 +50,9 @@ The generated config writes HTML, JUnit and JSON reports and retains traces, scr
 - If the recorded row count has changed, the selected row has unresolved parameters, or required data is unavailable, the agent follows its normal preflight and execution settings.
 - Not replayed (the agent runs them as before): cases with no recording, draft (`test.fixme`) recordings, and cases that use another case's values (`priorValues`, or a step that names another `TC-` id), because the recording holds that earlier run's document number.
 - The run-code sandbox has only `page`, so the replay defines the spec's helpers itself: `waitForD365`, `data`, `vars`, relative `page.goto('./…')` resolved against `D365_BASE_URL`, and a subset of `expect` (`toBeVisible`, `toBeHidden`, `toBeChecked`, `toBeEnabled`, `toBeDisabled`, `toHaveValue`, `toHaveText`, `toContainText`, `toHaveCount`, and `.not`). Any other matcher hands the step to the agent.
-- The code run is the spec the app generated in the replay project. Anyone who can edit that project can already run code through `replay`; replay-first runs the same code in the Playwright MCP process. Keep the replay folder as protected as the saved sign-in.
+- Only statements the recorder writes are run. A spec with anything else, such as code added by hand, is left to the agent; `replay` still runs it and lists it first.
+- Each recorded step runs only on the F&O host, Microsoft sign-in pages and `AGENT_ALLOWED_HOSTS`. On any other page the step stops and goes to the agent.
+- The code run is the spec the app generated in the replay project. Anyone who can edit that project can already run code through `replay`. Keep the replay folder as protected as the saved sign-in.
 
 Known gaps: a check of a number F&O generates (a new order number) cannot hold on a later run, so that step goes to the agent; a step the agent heals is not written back into the passing spec yet.
 
