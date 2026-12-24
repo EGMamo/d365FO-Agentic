@@ -4,6 +4,7 @@ export { replayableStep } from './checks.js';
 import { caseFingerprint } from '../core/verdict.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import { FORMS_IN_PAGE, readForms, type PageForm } from '../d365fo/opened-pages.js';
 import type { StepResult, TestCase } from '../testing/types.js';
 import { iterationCount } from '../core/iterations.js';
 import { allowedHosts } from '../d365fo/environment.js';
@@ -153,7 +154,13 @@ const ON_SITE = `const __onSite = () => {
     throw new Error("The browser is on '" + host + "', which this run may not use.");
   }
 };
-const waitForD365 = async (p, timeout) => { __onSite(); await __wait(p, timeout); __onSite(); };`;
+const pages = [];
+/** Notes the page for the list of opened menu items and forms. A page this run may not use is not looked at. */
+const seePage = async (navigated) => {
+  try { __onSite(); } catch { return; }
+  pages.push({ url: page.url(), title: await page.title().catch(() => ''), forms: await page.evaluate(${FORMS_IN_PAGE}).catch(() => null), ...(navigated ? { navigated } : {}) });
+};
+const waitForD365 = async (p, timeout) => { __onSite(); await __wait(p, timeout); __onSite(); await seePage(); };`;
 
 /**
  * The subset of Playwright's expect() that recorded checks use. Any other matcher throws, so the step goes to the
@@ -197,7 +204,8 @@ const EXPECT = `const expect = (target) => {
 /**
  * The function sent to Playwright MCP's trusted run-code tool for one block of recorded statements. The sandbox only
  * has `page`, so the spec's helpers are defined here. Recorded relative URLs are resolved against the configured F&O
- * address. It returns the captured variables, which later steps read.
+ * address. It returns the captured variables, which later steps read, and the page after each action (every recorded
+ * action is followed by waitForD365), also when the step fails. See `readStepResult`.
  */
 export function replayStepCode(lines: string[], data: Record<string, string>, vars: Record<string, string>, baseUrl: string, hosts = allowedHosts({ D365_BASE_URL: baseUrl })): string {
   const base = baseUrl.replace(/\/?$/, '/');
@@ -206,16 +214,31 @@ export function replayStepCode(lines: string[], data: Record<string, string>, va
 const data = ${JSON.stringify(data)};
 const vars = ${JSON.stringify(vars)};
 const hosts = ${JSON.stringify(hosts)};
-const __goto = async (url, options) => { await page.goto(/^[a-z][a-z0-9+.-]*:/i.test(String(url)) ? String(url) : ${JSON.stringify(base)} + String(url).replace(/^\\.?\\//, ''), options); __onSite(); };
+const __goto = async (url, options) => { await page.goto(/^[a-z][a-z0-9+.-]*:/i.test(String(url)) ? String(url) : ${JSON.stringify(base)} + String(url).replace(/^\\.?\\//, ''), options); __onSite(); await seePage(true); };
 const setTimeout = (fn, ms) => { page.waitForTimeout(ms || 0).then(fn); };
 ${WAIT_FOR_D365}
 ${ON_SITE}
 ${EXPECT}
+try {
 __onSite();
 ${body}
 __onSite();
-return vars;
+await seePage();
+return { vars, pages };
+} catch (e) {
+await seePage();
+return { vars, pages, error: String(e && e.message || e) };
+}
 }`;
+}
+
+/** What `replayStepCode` returned: captured variables, the pages it went through, and the error that stopped it. */
+export function readStepResult(value: unknown): { vars: Record<string, string>; pages: Array<{ url: string; title?: string; forms?: PageForm[]; navigated: boolean }>; error?: string } {
+  const r = (value && typeof value === 'object' ? value : {}) as { vars?: unknown; pages?: unknown; error?: unknown };
+  const vars = r.vars && typeof r.vars === 'object' ? Object.fromEntries(Object.entries(r.vars).filter((e): e is [string, string] => typeof e[1] === 'string')) : {};
+  const pages = (Array.isArray(r.pages) ? r.pages : []).filter((p) => p && typeof p.url === 'string')
+    .map((p) => ({ url: p.url as string, ...(typeof p.title === 'string' && p.title ? { title: p.title as string } : {}), forms: readForms(p.forms), navigated: p.navigated === true }));
+  return { vars, pages, ...(typeof r.error === 'string' ? { error: r.error } : {}) };
 }
 
 /** What the trusted run-code call returned: the vars on success, the error text otherwise. */

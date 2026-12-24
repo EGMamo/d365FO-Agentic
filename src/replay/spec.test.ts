@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import type { AppConfig } from '../config/index.js';
 import { caseFingerprint } from '../core/verdict.js';
 import type { TestCase } from '../testing/types.js';
-import { dataRows, ensureTestProject, renderSpec, replayDataKeys, substituteLiterals, writeSpec } from './spec.js';
+import { dataRows, ensureTestProject, recordsOpenedPages, renderSpec, replayDataKeys, substituteLiterals, writeSpec } from './spec.js';
 
 const cfgAt = (testsDir: string): AppConfig & { testsDir: string } => ({
   testsDir,
@@ -105,6 +105,32 @@ export async function waitForD365(page: Page): Promise<void> { await page.waitFo
     });
     const errors = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, ' '));
     assert.deepEqual(errors, []);
+  });
+
+  it('generates helpers that compile and record the opened pages, and upgrades only an unedited older copy', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'd365-helpers-'));
+    const cfg = cfgAt(dir);
+    const file = path.join(dir, 'support', 'helpers.ts');
+    ensureTestProject(cfg);
+    const current = await readFile(file, 'utf8');
+    assert.ok(recordsOpenedPages(cfg));
+    const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript');
+    const program = ts.createProgram([file], {
+      noEmit: true, strict: false, module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Node10,
+      target: ts.ScriptTarget.ES2022, esModuleInterop: true, skipLibCheck: true, types: ['node'],
+      typeRoots: [path.resolve('node_modules', '@types')], baseUrl: dir,
+      paths: { '@playwright/test': [path.resolve('node_modules', '@playwright', 'test', 'index.d.ts')] },
+    });
+    assert.deepEqual(ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, ' ')), []);
+
+    const older = await readFile(path.resolve('src/replay/fixtures/helpers-2026-11.txt'), 'utf8');
+    await writeFile(file, older.replace(/\r?\n/g, '\r\n'));
+    ensureTestProject(cfg);
+    assert.equal(await readFile(file, 'utf8'), current);
+    await writeFile(file, older + '// mine\n');
+    ensureTestProject(cfg);
+    assert.equal(await readFile(file, 'utf8'), older + '// mine\n');
+    assert.equal(recordsOpenedPages(cfg), false);
   });
 
   it('replaces legacy specs without fingerprints (with backup), tolerates CRLF, and keys fingerprints by default company', async () => {

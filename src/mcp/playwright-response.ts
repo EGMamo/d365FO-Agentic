@@ -24,15 +24,28 @@ export function responseText(content: unknown): string {
   return JSON.stringify(content ?? null);
 }
 
+/** The JSON value a run-code call returned, or undefined. */
+export function resultJson(text: string): unknown {
+  const block = /###\s*Result\s*\n([\s\S]*?)(?=\n###|\s*$)/.exec(text)?.[1].trim();
+  try {
+    return block ? JSON.parse(block) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface PageInfo {
   url?: string;
   title?: string;
+  /** The document's HTTP status, reported only when it is not a success. */
+  status?: number;
 }
 
 export function pageInfo(text: string): PageInfo | undefined {
   const url = /^- Page URL: (\S+)\s*$/m.exec(text)?.[1];
   const title = /^- Page Title: (.+?)\s*$/m.exec(text)?.[1];
-  return url || title ? { ...(url ? { url } : {}), ...(title ? { title } : {}) } : undefined;
+  const status = /^- HTTP status: (\d{3})\b/m.exec(text)?.[1];
+  return url || title ? { ...(url ? { url } : {}), ...(title ? { title } : {}), ...(url && status ? { status: Number(status) } : {}) } : undefined;
 }
 
 /**

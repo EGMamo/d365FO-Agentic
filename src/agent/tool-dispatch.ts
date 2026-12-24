@@ -1,7 +1,12 @@
 import type { AppConfig } from '../config/index.js';
 import { offSiteHost } from '../d365fo/environment.js';
+import { OpenedPages, readForms, readFormsCode } from '../d365fo/opened-pages.js';
 import type { McpTools } from '../mcp/manager.js';
-import { pageUrls, responseText } from '../mcp/playwright-response.js';
+import { pageInfo, pageUrls, responseText, resultJson } from '../mcp/playwright-response.js';
+
+/** Reading the form names is quick; a page that does not answer must not hold the case. */
+const READ_FORMS_TIMEOUT_MS = 10_000;
+const MAX_READ_FAILURES = 3;
 
 type ToolResult = { content: unknown; isError: boolean };
 
@@ -9,8 +14,14 @@ type ToolResult = { content: unknown; isError: boolean };
 const OFF_SITE_TOOLS = new Set(['browser_navigate', 'browser_navigate_back', 'browser_tabs', 'browser_snapshot', 'browser_wait_for', 'browser_close', 'browser_start_tracing', 'browser_stop_tracing']);
 
 export class ToolDispatcher {
-  /** `runCodeTool` names the browser's trusted run-code tool, used to ask the browser itself for its address. */
-  constructor(private cfg: AppConfig, private mcp: McpTools, private runCodeTool: () => string | undefined = () => undefined) {}
+  /** A browser call was made since the forms in the page were last read. */
+  private formsUnread = false;
+  private readFailures = 0;
+  /**
+   * `runCodeTool` names the browser's trusted run-code tool, used to ask the browser itself for its address. `opened`
+   * is told the page every browser call ends on, so no caller has to report it.
+   */
+  constructor(private cfg: AppConfig, private mcp: McpTools, private runCodeTool: () => string | undefined = () => undefined, readonly opened = new OpenedPages(cfg.D365_BASE_URL)) {}
   /** The host the browser was last seen on, when this run may not work there. */
   offSite?: string;
   metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
@@ -61,13 +72,43 @@ export class ToolDispatcher {
   private send(server: string, tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<ToolResult> {
     const start = Date.now();
     const metrics = this.metrics;
-    return withCancellation(signal, () => this.mcp.callTool(server, tool, args, timeoutMs, signal)).finally(() => {
+    return withCancellation(signal, () => this.mcp.callTool(server, tool, args, timeoutMs, signal)).then((res) => {
+      // A failed action may still have moved the page. App-made code reports the pages it went through itself.
+      if (server === 'playwright') this.formsUnread = true;
+      if (server === 'playwright' && !/run_code/.test(tool)) this.opened.see(pageInfo(responseText(res.content)), tool === 'browser_navigate' && !res.isError);
+      return res;
+    }).finally(() => {
       if (server === 'playwright') {
         metrics.browserMs += Date.now() - start;
         if (tool === 'browser_snapshot') metrics.snapshots++;
         if (isMutatingBrowserTool(tool)) metrics.actions++;
       } else if (server === 'd365') metrics.lookupMs += Date.now() - start;
     });
+  }
+
+  startCase(): void {
+    this.metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
+    this.readFailures = 0;
+    this.opened.startCase();
+  }
+
+  /**
+   * Notes which F&O forms and dialogs the page shows, if a browser call was made since the last look. App-made and
+   * read-only, so it also runs in diagnostics and is not counted as an action. A failure only leaves the forms unread.
+   */
+  async noteForms(runCode: string | undefined, signal?: AbortSignal): Promise<void> {
+    if (!this.formsUnread || this.offSite || !runCode || !this.cfg.D365_BASE_URL || this.readFailures >= MAX_READ_FAILURES) return;
+    this.formsUnread = false;
+    try {
+      const code = readFormsCode(this.cfg.D365_BASE_URL);
+      const res = await withCancellation(signal, () => this.mcp.callTool('playwright', runCode, { code }, READ_FORMS_TIMEOUT_MS, signal));
+      if (res.isError) { this.readFailures++; return; }
+      this.readFailures = 0;
+      this.opened.seeForms(readForms(resultJson(responseText(res.content))));
+    } catch {
+      signal?.throwIfAborted();
+      this.readFailures++;
+    }
   }
 
   /** Time budget for one tool call: navigation gets the longer budget, and an explicit wait is never cut short. */

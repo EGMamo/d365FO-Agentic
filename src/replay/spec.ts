@@ -3,8 +3,10 @@ import { caseFingerprint } from '../core/verdict.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import type { AppConfig } from '../config/index.js';
 import type { TestCase, TestResult } from '../testing/types.js';
+import { FORMS_IN_PAGE, type Opened } from '../d365fo/opened-pages.js';
 import { parameterTokens } from '../devops/parameters.js';
 import type { CapturedVar, RecordedStep } from './recording.js';
 
@@ -31,6 +33,8 @@ export interface SpecInput {
   steps: RecordedStep[];
   vars: CapturedVar[];
   result: { outcome: TestResult['outcome']; summary: string };
+  /** The F&O menu items and forms the recorded run opened. */
+  opened?: Opened;
 }
 
 export function replayDir(cfg: Pick<AppConfig, 'REPORT_DIR' | 'AGENT_REPLAY_DIR'>): string {
@@ -385,14 +389,14 @@ export function renderSpec(input: SpecInput): string {
 
   const testFn = failed ? 'test.fixme' : 'test';
   const source = tc.source === 'devops' ? 'Azure DevOps' : 'Local';
-  const annotations = [{ type: 'test-case-id', description: tc.id }, ...(tc.source === 'devops' ? [{ type: 'ado-test-case', description: tc.id }] : []), ...(tc.url ? [{ type: 'test-case-url', description: tc.url }] : [])];
+  const annotations = [{ type: 'test-case-id', description: tc.id }, ...(tc.source === 'devops' ? [{ type: 'ado-test-case', description: tc.id }] : []), ...(tc.url ? [{ type: 'test-case-url', description: tc.url }] : []), ...openedAnnotations(input.opened)];
   return `// Case fingerprint: ${caseFingerprint(tc, input.cfg.D365_COMPANY)}
 /**
  * ${source} test case ${comment(tc.id)}: ${comment(tc.title)}
  * Source:    ${comment(tc.url ?? 'local test case')}${tc.rev ? ` (revision ${tc.rev})` : ''}
  * Recorded:  ${new Date().toISOString()} by d365fo-agentic (allowlisted Playwright MCP calls)
  * Result:    ${result.outcome} – ${comment(result.summary).slice(0, 300)}
-${failed ? ' * NOTE:      The recording did not pass or was incomplete, so this test is marked fixme. Review it before activation.\n' : ''} * Data:      ../data/${fileId}.json (one test per row)
+${openedHeader(input.opened).map(l => l + '\n').join('')}${failed ? ' * NOTE:      The recording did not pass or was incomplete, so this test is marked fixme. Review it before activation.\n' : ''} * Data:      ../data/${fileId}.json (one test per row)
  * Run:       npm install && npx playwright test ${path.posix.join('tests', specFileName(tc))}
  */
 import { test, expect } from '@playwright/test';
@@ -412,6 +416,34 @@ ${indent(body, 4).join('\n')}
   });
 }
 `;
+}
+
+const openedAnnotations = (opened?: Opened) => [
+  ...(opened?.menuItems ?? []).map(description => ({ type: 'menu-item', description })),
+  ...(opened?.forms ?? []).map(description => ({ type: 'form', description })),
+];
+const openedHeader = (opened?: Opened): string[] => [
+  ...(opened?.menuItems.length ? [` * Menu items: ${comment(opened.menuItems.join(', '))}`] : []),
+  ...(opened?.forms?.length ? [` * Forms:      ${comment(opened.forms.join(', '))}`] : []),
+];
+
+/**
+ * Adds what a passing run opened to a saved test that has no list yet (one recorded before the lists existed). Only the
+ * header comment and the annotations change. A test that has a list, or whose text was edited there, is left alone.
+ */
+export function addOpenedToSpec(specFile: string, opened: Opened): boolean {
+  const annotations = openedAnnotations(opened);
+  if (!annotations.length) return false;
+  const source = fs.readFileSync(specFile, 'utf8');
+  if (/"type":"(?:menu-item|form)"/.test(source) || source.includes('test.fixme(`TC ')) return false;
+  const header = /^ \* Data: {6}/m;
+  const list = /^( {4}annotation: \[\.\.\.\[.*)(\], \{ type: 'iteration', )/m;
+  if (!header.test(source) || !list.test(source)) return false;
+  const eol = source.includes('\r\n') ? '\r\n' : '\n';
+  fs.writeFileSync(specFile, source
+    .replace(header, (m) => openedHeader(opened).map(l => l + eol).join('') + m)
+    .replace(list, (_m, before: string, after: string) => `${before},${JSON.stringify(annotations).slice(1, -1)}${after}`), 'utf8');
+  return true;
 }
 
 export function specFileName(tc: TestCase): string {
@@ -452,7 +484,7 @@ export function writeSpec(input: SpecInput): { specFile: string; dataFile: strin
   const incomplete = existing.includes("test.skip(true, 'Incomplete recording.");
   if (stale || !existing || (incomplete && input.result.outcome === 'passed') || existing.includes('test.fixme(`TC ')) {
     fs.writeFileSync(specFile, renderSpec(input), 'utf8');
-  }
+  } else if (input.result.outcome === 'passed' && input.opened) addOpenedToSpec(specFile, input.opened);
   return { specFile, dataFile: writeData(input) };
 }
 
@@ -462,7 +494,16 @@ const writeIfMissing = (file: string, content: string) => {
   fs.writeFileSync(file, content, 'utf8');
 };
 
-/** Creates the replay project (config, helpers, package.json) once. Existing files are never overwritten. */
+const helpersFile = (testsDir: string) => path.join(testsDir, 'support', 'helpers.ts');
+/** The helpers as generated until December 2026. A copy nobody edited is replaced, so older projects record what they open. */
+const OLDER_HELPERS = 'e0b80c02fca60a931ae5e2963370afc2c327955101ef0059b252349321d315d5';
+
+/** Whether the project's helpers note the pages a standalone replay opens; an edited older copy does not. */
+export function recordsOpenedPages(cfg: { testsDir: string }): boolean {
+  return fs.readFileSync(helpersFile(cfg.testsDir), 'utf8').includes("'opened-menu-item'");
+}
+
+/** Creates the replay project (config, helpers, package.json) once. Files that were edited are never overwritten. */
 export function ensureTestProject(cfg: ReplayProjectConfig & { testsDir: string }): void {
   const dir = cfg.testsDir;
   for (const d of ['tests', 'data', 'support', '.auth']) fs.mkdirSync(path.join(dir, d), { recursive: true });
@@ -511,11 +552,13 @@ export default defineConfig({
   },
 });
 `);
-  writeIfMissing(path.join(dir, 'support', 'helpers.ts'), `import type { Page } from '@playwright/test';
+  const helpers = helpersFile(dir);
+  if (fs.existsSync(helpers) && createHash('sha256').update(fs.readFileSync(helpers, 'utf8').replace(/\r\n/g, '\n')).digest('hex') === OLDER_HELPERS) fs.rmSync(helpers);
+  writeIfMissing(helpers, `import { test, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Generated by d365fo-agentic. Edit freely – it is never overwritten.
+// Generated by d365fo-agentic. Edit freely – an edited file is never overwritten.
 
 const root = typeof __dirname !== 'undefined' ? path.resolve(__dirname, '..') : process.cwd();
 
@@ -549,10 +592,27 @@ export async function waitForD365(page: Page, timeout = 120_000): Promise<void> 
       };
       return selectors.some(s => Array.from(document.querySelectorAll(s)).some(visible));
     }, BUSY).catch(() => false);
-    if (!busy && ++idleChecks >= 2) return;
+    if (!busy && ++idleChecks >= 2) break;
     if (busy) idleChecks = 0;
     await page.waitForTimeout(250);
   }
+  await noteOpened(page).catch(() => undefined);
+}
+
+/** Notes the F&O menu item and the forms and dialogs now open as test annotations, each once. Never fails the test. */
+async function noteOpened(page: Page): Promise<void> {
+  const info = test.info();
+  const note = (type: string, description: string) => {
+    if (!info.annotations.some(a => a.type === type && a.description?.toLowerCase() === description.toLowerCase())) info.annotations.push({ type, description });
+  };
+  const url = new URL(page.url());
+  const base = info.project.use.baseURL;
+  if (base && url.host !== new URL(base).host) return;
+  const mi = url.searchParams.get('mi') ?? '';
+  // F&O shows the dashboard for a menu item it does not have.
+  const missing = /^dashboard(?: |$)/i.test(await page.title()) && mi.toLowerCase() !== 'defaultdashboard';
+  if (/^(?:(?:display|action|output):)?[A-Za-z][A-Za-z0-9_]{1,80}$/i.test(mi) && !missing) note('opened-menu-item', mi);
+  for (const form of await page.evaluate(${FORMS_IN_PAGE})) if (form.shown) note('opened-form', form.name);
 }
 `);
 }
