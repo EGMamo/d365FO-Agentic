@@ -91,6 +91,13 @@ Accuracy 91.7% (11/12), false passes 1, false fails 0, diverged 1
 With `--with-model`, divergences are expected (the model may take another path) and a call that is not in the
 recording gets the closest recorded result or an error, so read accuracy and false passes, not divergences.
 
+## Improving the score
+
+To tune the prompt, tool descriptions, model or effort round by round, follow
+[the hillclimb-verdicts skill](../.claude/skills/hillclimb-verdicts/SKILL.md). Its script repeats each case, keeps
+transcripts and cost, splits the cases into train and test, and compares each change with the baseline. It needs real
+recordings: the synthetic fixtures cannot score a model.
+
 ## Limits
 
 - Replay is strict about order: model answers, browser calls and OData queries must come in the recorded order.
