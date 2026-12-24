@@ -93,6 +93,24 @@ describe('the live page of a run', () => {
     assert.equal(tools.offSite, 'other.example');
   });
 
+  it('neither lists nor reads the forms of a page on another host', async () => {
+    const b = browser(FNO);
+    const tools = dispatcher(b);
+    tools.opened.startCase();
+    b.state.live = 'https://other.example/?mi=CustTable';
+    await tools.call('playwright', 'browser_click', { target: 'e1' });
+    b.state.called.length = 0;
+    await tools.noteForms('browser_run_code_unsafe');
+    assert.deepEqual(b.state.called, [], 'the page is not read');
+    assert.deepEqual(tools.opened.list(), { menuItems: [] });
+
+    await tools.call('playwright', 'browser_navigate', { url: FNO });
+    b.state.called.length = 0;
+    await tools.noteForms('browser_run_code_unsafe');
+    assert.deepEqual(b.state.called, ['browser_run_code_unsafe'], 'back on F&O the forms are read again');
+    assert.deepEqual(tools.opened.list().menuItems, ['VendTableListPage']);
+  });
+
   it('leaves the results of other servers alone', async () => {
     const b = browser('https://learn.microsoft.com/x');
     assert.equal((await dispatcher(b).call('learn', 'microsoft_docs_fetch', {})).isError, false);

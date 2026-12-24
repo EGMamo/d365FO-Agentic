@@ -3,11 +3,12 @@ import { mkdtemp } from 'node:fs/promises';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { describe, it } from 'node:test';
 import { testCaseForIteration } from '../core/iterations.js';
 import { valuesForRow } from '../devops/parameters.js';
 import type { TestCase } from '../testing/types.js';
-import { loadReplayPlan, parseRecordedSpec, replayableStep, replayFirstSkipReason, replayRecordedSteps, replayStepCode, unknownStatements } from './replay-first.js';
+import { loadReplayPlan, parseRecordedSpec, readStepResult, replayableStep, replayFirstSkipReason, replayRecordedSteps, replayStepCode, unknownStatements } from './replay-first.js';
 import { renderSpec, writeSpec, type SpecInput } from './spec.js';
 import { fakePage, vmRunner } from './replay-first.fakes.js';
 
@@ -121,6 +122,17 @@ describe('the page a replay works on', () => {
     redirected.waitForLoadState = async () => { redirected.moveTo('https://x.sandbox.operations.dynamics.com.other.example/'); return undefined; };
     assert.equal((await run(redirected, ['await waitForD365(page);', click])).ok, false);
     assert.deepEqual(redirected.calls, []);
+  });
+
+  it('returns the F&O pages it went through, but not the one on another host that stopped it', async () => {
+    const page = fakePage({}, [], { Save: 'https://other.example/?mi=CustTable' });
+    const evaluated: string[] = [];
+    page.evaluate = async () => { evaluated.push(page.url()); return false; };
+    const fn = vm.runInNewContext(`(${replayStepCode([`await page.goto('${BASE}/?mi=PurchTable');`, click], {}, {}, BASE)})`, { page }) as (p: unknown) => Promise<unknown>;
+    const ran = readStepResult(JSON.parse(JSON.stringify(await fn(page))));
+    assert.match(ran.error ?? '', /other\.example/);
+    assert.deepEqual(ran.pages.map((p) => p.url), [`${BASE}/?mi=PurchTable`]);
+    assert.ok(evaluated.every((url) => url.startsWith(BASE)), 'nothing is read on the other host');
   });
 
   it('works on the F&O host, the Microsoft sign-in and a host the user allowed', async () => {

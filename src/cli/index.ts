@@ -28,7 +28,7 @@ import { ProfileError } from '../profiles/store.js';
 import { DEFAULT_PORT, findRunningUi, loadOrCreateToken, startUiServer } from '../ui/server.js';
 import { openBrowser } from '../ui/open.js';
 import { configureNetwork, redactProxy } from '../net/network.js';
-import { readReplayResults, replayTestResults, startReplay } from '../replay/replay.js';
+import { addOpenedToSpecs, readReplayResults, replayTestResults, startReplay } from '../replay/replay.js';
 import { unknownStatements } from '../replay/replay-first.js';
 import { replayDir } from '../replay/spec.js';
 import { createLlmProvider } from '../llm/index.js';
@@ -413,6 +413,12 @@ program
     process.off('SIGINT', onStop);
     process.off('SIGTERM', onStop);
     const rows = readReplayResults(cfg, replay.startedAt);
+    for (const r of rows) {
+      const row = r.count > 1 ? ` row ${r.row}/${r.count}` : '';
+      if (r.menuItems?.length) console.log(`  ${r.caseId}${row} opened menu items: ${r.menuItems.join(', ')}`);
+      if (r.forms?.length) console.log(`  ${r.caseId}${row} opened forms and dialogs: ${r.forms.join(', ')}`);
+    }
+    if (!interrupt.signal.aborted) addOpenedToSpecs(cfg, rows);
     if (opts.upload) {
       if (interrupt.signal.aborted) throw new Error('Not uploaded: the replay was interrupted.');
       const mappable = rows.filter((r) => /^\d+$/.test(r.caseId));

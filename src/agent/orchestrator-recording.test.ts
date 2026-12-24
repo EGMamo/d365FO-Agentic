@@ -26,6 +26,8 @@ async function harness(turns: LlmCompleteResponse[], testCase = tc, clicked?: { 
       return ['browser_click', 'browser_type', 'browser_verify_value', 'browser_run_code_unsafe'].map((name) => ({ server: 'playwright', name, description: '', inputSchema: {} }));
     },
     async callTool(_server: string, tool: string, args: Record<string, unknown>) {
+      // The app's own read-only look at which forms are open is not what these tests are about.
+      if (/data-dyn-form-name/.test(String(args.code))) return { content: '### Result\n[]', isError: false };
       reached.push({ tool, args });
       if (tool === 'browser_run_code_unsafe') return { content: '### Result\n"SO-000752"\n', isError: false };
       if (tool === 'browser_type') return codeResult("await page.getByLabel('Secret').fill('do-not-record');", true);
