@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import dotenv from 'dotenv';
+import { addressBound, hostOf } from '../d365fo/environment.js';
 import { AI_KEYS } from '../profiles/ai.js';
 import { agentHome, profilesDir, stateFile } from '../profiles/paths.js';
 import { ID, ID_KEY } from '../profiles/store.js';
@@ -114,6 +115,16 @@ if (existsSync(sharedFile)) {
   for (const key of AI_KEYS) if (!presetKeys.has(key)) delete process.env[key];
   loaded = { ...loaded, ...shared };
   for (const [key, value] of Object.entries(shared)) if (!presetKeys.has(key)) process.env[key] = value;
+}
+
+// The file says "sandbox" about its own address. When the real environment sets another one, that says nothing about it.
+if (loaded && presetKeys.has('D365_BASE_URL') && hostOf(process.env.D365_BASE_URL) !== hostOf(loaded.D365_BASE_URL)) {
+  for (const [key, value] of Object.entries(loaded)) {
+    if (presetKeys.has(key) || !addressBound(key, value)) continue;
+    delete loaded[key];
+    delete process.env[key];
+    console.warn(`[config] ${key} in the settings file was ignored: it is about another address than D365_BASE_URL in the environment. Set ${key} there too.`);
+  }
 }
 
 // A secret the desktop app saved encrypted: use what the app unlocked for this command, or leave it unset and say

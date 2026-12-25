@@ -43,6 +43,23 @@ describe('ProfileStore', () => {
     assert.deepEqual((await s.list()).map((p) => p.name), ['Other']);
   });
 
+  it('forgets that an environment is a sandbox when its address changes to another host', async () => {
+    const s = await fresh();
+    const url = (value: string) => ({ key: 'D365_BASE_URL', value });
+    const type = (value: string) => ({ key: 'D365_ENVIRONMENT_TYPE', value });
+    const production = { key: 'AGENT_ALLOW_PRODUCTION', value: 'true' };
+    const keys = async () => (await s.read('A')).filter((e) => e.value).map((e) => e.key);
+    await s.write('A', [url('https://uat.operations.dynamics.com'), type('sandbox'), production], 'create');
+    assert.deepEqual(await s.write('A', [url('https://UAT.operations.dynamics.com/?cmp=USMF'), type('sandbox'), production], 'replace'), { cleared: [] }, 'the same host');
+    assert.deepEqual(await s.write('A', [url('https://live.operations.dynamics.com'), type('sandbox'), production], 'replace'), { cleared: ['D365_ENVIRONMENT_TYPE', 'AGENT_ALLOW_PRODUCTION'] });
+    assert.deepEqual(await keys(), ['D365_BASE_URL']);
+    await s.write('A', [url('https://live.operations.dynamics.com'), type('sandbox')], 'replace');
+    assert.deepEqual(await keys(), ['D365_BASE_URL', 'D365_ENVIRONMENT_TYPE'], 'said again for the new address');
+    assert.deepEqual(await s.write('A', [url('https://other.operations.dynamics.com'), type('dev')], 'replace'), { cleared: [] }, 'chosen together with the address');
+    await s.write('A', [url('https://other.operations.dynamics.com'), type('production')], 'replace');
+    assert.deepEqual(await s.write('A', [url('https://b.operations.dynamics.com'), type('production')], 'replace'), { cleared: [] }, 'the strict type stays');
+  });
+
   it('stores files readable only by the user and never leaks secrets when masked', async () => {
     const s = await fresh();
     await s.write('A', [{ key: 'ANTHROPIC_API_KEY', value: 'sk-secret' }], 'create');

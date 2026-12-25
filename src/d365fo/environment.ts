@@ -53,6 +53,15 @@ export function classifyEnvironment(baseUrl: string | undefined, declared?: Decl
   return 'unknown';
 }
 
+/**
+ * The settings that vouch for one address and must be given again for another: that it is a sandbox or dev environment,
+ * and that production is allowed. A `production` type is the strict answer and stays.
+ */
+export function addressBound(key: string, value: string | undefined): boolean {
+  const v = value?.trim().toLowerCase();
+  return (key === 'D365_ENVIRONMENT_TYPE' && Boolean(v) && v !== 'production') || (key === 'AGENT_ALLOW_PRODUCTION' && v === 'true');
+}
+
 type ProductionCfg = Pick<AppConfig, 'D365_BASE_URL'> & Partial<Pick<AppConfig, 'AGENT_ALLOW_PRODUCTION' | 'D365_ENVIRONMENT_TYPE'>>;
 
 /** Human-readable classification for `doctor`, saying whether it was declared or guessed. */
