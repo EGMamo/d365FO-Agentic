@@ -549,7 +549,8 @@ export class AzureDevOpsClient {
 export function worstOutcome(rows: TestResult[]): TestResult['outcome'] {
   if (rows.some((r) => r.outcome === 'failed')) return 'failed';
   if (rows.some((r) => r.outcome === 'blocked')) return 'blocked';
-  if (rows.every((r) => r.outcome === 'skipped')) return 'skipped';
+  // A row that did not run says nothing, so the case as a whole has not passed.
+  if (rows.some((r) => r.outcome === 'skipped')) return 'skipped';
   return 'passed';
 }
 

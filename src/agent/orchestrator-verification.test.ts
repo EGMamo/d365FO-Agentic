@@ -93,6 +93,19 @@ describe('assertion discipline', () => {
     });
   }
 
+  it('does not let a case end as skipped over what its steps say', async () => {
+    const failed = await run([call('report_step', { index: 1, status: 'failed', observed: 'Wrong total' }), finish('skipped')]);
+    assert.equal(failed.result.outcome, 'failed');
+    assert.match(failed.result.errorMessage ?? '', /Step 1 failed: Wrong total/);
+    const open = await run([call('report_step', { index: 1, status: 'passed' }), finish('skipped')]);
+    assert.equal(open.result.outcome, 'blocked');
+    assert.match(open.result.errorMessage ?? '', /skipped/);
+    const said = await run([call('finish_test', { outcome: 'skipped', errorMessage: 'Not needed today' }, 'fin')]);
+    assert.equal(said.result.outcome, 'blocked');
+    assert.match(said.result.errorMessage ?? '', /Not needed today/);
+    assert.equal((await run([finish('skipped')], { AGENT_DRY_RUN: true })).result.outcome, 'skipped', 'a dry run judges nothing');
+  });
+
   it('refuses a pass when a required action without an expected result was never reported', async () => {
     const { result } = await run([call('report_step', { index: 2, status: 'passed', verified: true }), finish()]);
     assert.equal(result.outcome, 'blocked');

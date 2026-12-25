@@ -767,9 +767,9 @@ export class AgentOrchestrator {
       overallError = INTERRUPTED_MESSAGE;
     }
 
-    // The model's failed/blocked verdict must agree with its step verdicts: "failed" means a step failed.
-    if (a.modelVerdict && !interrupted && (outcome === 'failed' || outcome === 'blocked')) {
-      const rolled = rollupOutcome(outcome, steps);
+    // The model's failed, blocked or skipped verdict must agree with its step verdicts: "failed" means a step failed.
+    if (a.modelVerdict && !interrupted && (outcome === 'failed' || outcome === 'blocked' || (outcome === 'skipped' && !this.cfg.AGENT_DRY_RUN))) {
+      const rolled = rollupOutcome(outcome, steps, overallError);
       if (rolled.outcome !== outcome) {
         outcome = rolled.outcome;
         overallError = rolled.errorMessage ? this.clean(rolled.errorMessage, LIMITS.error) : overallError;
