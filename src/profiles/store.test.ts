@@ -60,6 +60,21 @@ describe('ProfileStore', () => {
     assert.deepEqual(await s.write('A', [url('https://b.operations.dynamics.com'), type('production')], 'replace'), { cleared: [] }, 'the strict type stays');
   });
 
+  it('asks for a saved token again when its address changes', async () => {
+    const s = await fresh();
+    const org = (value: string) => ({ key: 'AZDO_ORG_URL', value });
+    const pat = (value: string) => ({ key: 'AZDO_PAT', value });
+    await s.write('A', [org('https://dev.azure.com/one'), pat('secret-pat')], 'create');
+    await s.write('A', [org('https://dev.azure.com/two'), pat(MASK)], 'replace');
+    assert.equal((await s.read('A', true)).find((e) => e.key === 'AZDO_PAT')?.value, 'secret-pat', 'the same server');
+    for (const entries of [[org('https://other.example/one'), pat(MASK)], [org(''), pat(MASK)], [pat(MASK)]]) {
+      await assert.rejects(s.write('A', entries, 'replace'), /Enter AZDO_PAT again/);
+    }
+    await s.write('A', [org('https://other.example/one'), pat('new-pat')], 'replace');
+    await s.write('A', [org('https://third.example/one'), pat('')], 'replace');
+    await assert.doesNotReject(s.write('A', [org('https://dev.azure.com/one'), pat(MASK)], 'replace'), 'nothing was saved');
+  });
+
   it('stores files readable only by the user and never leaks secrets when masked', async () => {
     const s = await fresh();
     await s.write('A', [{ key: 'ANTHROPIC_API_KEY', value: 'sk-secret' }], 'create');

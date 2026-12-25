@@ -53,7 +53,7 @@ The design uses **dependency inversion**, **ports and adapters**, and **controll
 
 ## Security boundaries
 
-The browser API remains loopback-only, token-cookie authenticated, Host-header checked, and protected against cross-origin writes. Provider secrets stay in the Node service and are redacted from Chat errors. The frontend renders model/user text through DOM text nodes rather than injected HTML; `web/markdown.js` parses assistant Markdown into a tree and builds elements from it, never HTML strings, and links only http(s) addresses.
+The browser API remains loopback-only, token-cookie authenticated, Host-header checked, and protected against cross-origin writes. Its token is new at each start, and `ui` opens an app that is already running only after that app has proved it knows the token. A saved key or token is asked for again when the address it is sent to moves to another server. Provider secrets stay in the Node service and are redacted from Chat errors. The frontend renders model/user text through DOM text nodes rather than injected HTML; `web/markdown.js` parses assistant Markdown into a tree and builds elements from it, never HTML strings, and links only http(s) addresses.
 
 Chat operations use the same executor as other application actions. A dry-run remains a diagnostic only. Live runs, reruns, and uploads requested by Chat still require the native approval supplied by Electron; model text cannot approve them. The reservation and history-finalization behavior is shared with page-initiated operations.
 

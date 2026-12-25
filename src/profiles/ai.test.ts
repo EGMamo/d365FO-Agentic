@@ -95,3 +95,16 @@ it('accepts a local model server over plain HTTP but keeps remote gateways on HT
     /HTTPS/,
   );
 });
+
+it('a saved key is entered again when the API address changes', async () => {
+  const ai = new AiSettings(await mkdtemp(join(tmpdir(), 'ai-moved-')));
+  const key = (value: string) => ({ key: 'ANTHROPIC_API_KEY', value });
+  const url = (value: string) => ({ key: 'ANTHROPIC_BASE_URL', value });
+  await ai.write([key('sk-one')]);
+  await ai.write([key(MASK), url('https://api.anthropic.com')]);
+  await assert.rejects(ai.write([key(MASK), url('https://other.example')]), /Enter ANTHROPIC_API_KEY again/);
+  assert.equal((await ai.read(true)).find((e) => e.key === 'ANTHROPIC_API_KEY')?.value, 'sk-one');
+  await ai.write([key('sk-two'), url('https://other.example/v1')]);
+  await ai.write([key(MASK), url('https://other.example/v2')]);
+  await assert.rejects(ai.write([key(MASK), url('')]), /Enter ANTHROPIC_API_KEY again/);
+});
