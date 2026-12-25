@@ -6,6 +6,7 @@ import {
   checkEntries,
   ID,
   isSecretKey,
+  keepSaved,
   MASK,
   ProfileError,
   ProfileStore,
@@ -93,9 +94,8 @@ export class AiSettings {
     if (checked.some((e) => e.key === 'LLM_PROVIDER' && e.value && e.value !== 'anthropic'))
       throw new ProfileError('This release uses Claude. Your previous connections remain in the settings backup.');
     const old = new Map((await this.stored()).map((e) => [e.key, e.value]));
-    const final = checked
-      .filter((e) => e.key !== 'LLM_PROVIDER' && !(['LLM_MODEL', 'LLM_MAX_TOKENS', 'LLM_API_FORMAT'].includes(e.key) && !e.value.trim()))
-      .map((e) => ({ ...e, value: e.value === MASK && isSecretKey(e.key) ? (old.get(e.key) ?? '') : e.value }));
+    const final = keepSaved(checked, old)
+      .filter((e) => e.key !== 'LLM_PROVIDER' && !(['LLM_MODEL', 'LLM_MAX_TOKENS', 'LLM_API_FORMAT'].includes(e.key) && !e.value.trim()));
     const format = final.find((e) => e.key === 'LLM_API_FORMAT')?.value.trim().toLowerCase();
     if (format && !['anthropic', 'openai'].includes(format)) throw new ProfileError('Choose the Claude or the OpenAI-compatible API format.');
     try {

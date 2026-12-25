@@ -55,6 +55,8 @@ export class CallHolds {
   private recordedRows: Array<RecordedRow & { step: number | undefined }> = [];
   /** A step was just reported succeeded. Snapshots and queries wait until the next step starts. */
   private stepSucceeded = false;
+  /** A verdict was refused because nothing it quotes was read: the next read runs, whatever was read before. */
+  private readNeeded = false;
   /** Signatures already refused. A second refusal of the same signature adds no payload. */
   private refused = new Set<string>();
 
@@ -88,6 +90,10 @@ export class CallHolds {
       const index = typeof args.index === 'string' && /^\d+$/.test(args.index) ? Number(args.index) : args.index;
       if (typeof index === 'number' && !steps.some((s) => s.index === index && s.status === 'passed')) this.stepSucceeded = false;
     }
+    if (this.readNeeded && (isBrowserSnapshot(name) || isBrowserFind(name) || isDataQuery(name))) {
+      this.readNeeded = false;
+      return undefined;
+    }
     if (this.stepSucceeded && (isBrowserSnapshot(name) || isDataQuery(name) || isBrowserFind(name))) {
       return { signature: `succeeded:${refusalSignature(name, args)}`, content: 'This step already succeeded. Start the next step. Do not snapshot or query the finished step.' };
     }
@@ -113,6 +119,11 @@ export class CallHolds {
       return { signature: `observation:${step ?? ''}`, content: OBSERVATION_LIMIT_MESSAGE };
     }
     return undefined;
+  }
+
+  /** Lets the next page read or data query run, so that a refused verdict can be checked. */
+  needRead(): void {
+    this.readNeeded = true;
   }
 
   /** Counts a held call. Returns what the model is told: the reason the first time, a short note on a repeat. */

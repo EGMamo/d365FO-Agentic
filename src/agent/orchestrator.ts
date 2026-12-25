@@ -8,7 +8,8 @@ import type { AppConfig } from '../config/index.js';
 import type { LlmProvider } from '../llm/index.js';
 import { withoutProviderContent, type LlmCompleteResponse, type LlmMessage, type LlmTool, type LlmToolCall } from '../llm/types.js';
 import type { McpTools, McpToolDescriptor } from '../mcp/manager.js';
-import { allowedHosts } from '../d365fo/environment.js';
+import { allowedHosts, hostOf } from '../d365fo/environment.js';
+import { signInReturnHosts } from '../d365fo/sign-in.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
 import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, pageInfo, pageUrls, ranLocators, refFor, refLabels, responseText, resultJson, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
@@ -24,7 +25,7 @@ import { compactHistory } from './context.js';
 import { Guardrails, modelInputSchema } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
 import { planBudget, type CaseBudget } from './budget.js';
-import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
+import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, consentAsked, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
 import { appendRecording, recordGap, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
 import { addOpenedToSpec, replayProjectConfig } from '../replay/spec.js';
@@ -37,6 +38,7 @@ import { LOCAL_TOOLS, PAGE_NOTE_TOOL, PAGE_NOTE_TOOL_NAME } from './local-tools.
 import { finishTest, reportStep, reportSteps, type VerdictContext } from './step-verdicts.js';
 import { LIMITS, MAX_DATA_KEYS } from './text-limits.js';
 import { meterLine } from './usage-meter.js';
+import { PageEvidence, readable } from './evidence.js';
 import { ToolDispatcher, withCancellation, isMutatingBrowserTool } from './tool-dispatch.js';
 
 export { PAGE_NOTE_TOOL_NAME } from './local-tools.js';
@@ -150,7 +152,12 @@ interface DispatchResult {
   recorded?: RecordedRow;
   /** The call was refused. It does not count as a step and a repeat adds no payload. */
   refused?: boolean;
+  /** A verdict was refused for want of a quote: the next page read is not held as a repeat. */
+  needsRead?: boolean;
 }
+
+/** Browser tools that are not form input, but leave the page the step was reading. */
+const PAGE_CHANGING_TOOLS = new Set(['browser_navigate', 'browser_navigate_back', 'browser_tabs']);
 
 /** What a tool call can read and change: the attempt's results so far and its bookkeeping. */
 interface DispatchContext extends VerdictContext {
@@ -569,9 +576,10 @@ export class AgentOrchestrator {
       this.log(`hiding ${hiddenTools.length} tool(s) not on the allowlist: ${hiddenTools.map((t) => `${t.server}__${t.name}`).join(', ')}`);
     }
     const canOpenPages = this.mcpServers.includes('playwright') && Boolean(this.cfg.D365_BASE_URL);
-    if (this.mcpServers.includes('playwright') && this.cfg.AGENT_LEARN_PAGES !== false && !this.pageMap) {
+    const fnoHost = hostOf(this.cfg.D365_BASE_URL);
+    if (this.mcpServers.includes('playwright') && this.cfg.AGENT_LEARN_PAGES !== false && !this.pageMap && fnoHost) {
       try {
-        this.pageMap = await withCancellation(signal, () => PageMap.load(this.cfg.KB_DIR ?? './knowledge'));
+        this.pageMap = await withCancellation(signal, () => PageMap.load(this.cfg.KB_DIR ?? './knowledge', fnoHost));
       } catch (e) {
         signal?.throwIfAborted();
         console.warn(`[agent] page learning is off for this run: ${(e as Error).message}`);
@@ -676,6 +684,7 @@ export class AgentOrchestrator {
       browser: { changed: Boolean(replay?.changed) },
       verdicts: { preflight: new Set([...preBlocked.map((s) => s.index), ...split.cannotCheck.map((p) => p.step)]), derived: new Map(), converted: [], confirmAsked: false },
       fill: { values: new Map(), seen: [] },
+      ...(this.cfg.AGENT_DRY_RUN ? {} : { evidence: new PageEvidence() }),
       signal,
     };
     return { tc, signal, messages, ctx, holds, outcome: 'blocked', modelVerdict: false, stopped: false };
@@ -719,6 +728,7 @@ export class AgentOrchestrator {
         continue;
       }
       acted = true;
+      if (dispatched.needsRead) holds.needRead();
       holds.ran(call.name, callArgs, dispatched, stepIndex, passedBefore, ctx.steps);
       if (this.cfg.AGENT_VERBOSE) this.log(`← ${dispatched.content}`);
       messages.push({
@@ -766,9 +776,9 @@ export class AgentOrchestrator {
       overallError = INTERRUPTED_MESSAGE;
     }
 
-    // The model's failed/blocked verdict must agree with its step verdicts: "failed" means a step failed.
-    if (a.modelVerdict && !interrupted && (outcome === 'failed' || outcome === 'blocked')) {
-      const rolled = rollupOutcome(outcome, steps);
+    // The model's failed, blocked or skipped verdict must agree with its step verdicts: "failed" means a step failed.
+    if (a.modelVerdict && !interrupted && (outcome === 'failed' || outcome === 'blocked' || (outcome === 'skipped' && !this.cfg.AGENT_DRY_RUN))) {
+      const rolled = rollupOutcome(outcome, steps, overallError);
       if (rolled.outcome !== outcome) {
         outcome = rolled.outcome;
         overallError = rolled.errorMessage ? this.clean(rolled.errorMessage, LIMITS.error) : overallError;
@@ -915,23 +925,43 @@ export class AgentOrchestrator {
         };
       }
     }
-    const destructive =
-      server === 'playwright' && !ctx.guard.allowDestructive ? destructiveClick(toolName, args) : undefined;
     const denied =
       this.guardrails.checkCall(server, toolName, args, ctx.tc.legalEntity) ??
-      (destructive ? `${destructive}; destructive actions are off (set AGENT_ALLOW_DESTRUCTIVE=true to allow them)` : undefined);
-    if (denied) {
-      const note = this.clean(`${call.name}: ${denied}`, LIMITS.blockNote);
-      ctx.policyBlocks.push(note);
-      console.warn(`[guardrail] blocked ${note}`);
-      return {
-        content: JSON.stringify({
-          error: `Blocked by policy: ${denied}. Retrying will not help; use a permitted approach or mark the step BLOCKED.`,
-        }),
-        policyBlocked: true,
-      };
-    }
+      (server === 'playwright' ? await this.destructiveCall(toolName, args, ctx) : undefined);
+    if (denied) return this.refuseCall(call.name, denied, ctx);
     return this.runTool(call, server, toolName, args, ctx, opts);
+  }
+
+  /** Notes a call the policy refuses, and tells the model. */
+  private refuseCall(name: string, denied: string, ctx: DispatchContext): DispatchResult {
+    const note = this.clean(`${name}: ${denied}`, LIMITS.blockNote);
+    ctx.policyBlocks.push(note);
+    console.warn(`[guardrail] blocked ${note}`);
+    return {
+      content: JSON.stringify({
+        error: `Blocked by policy: ${this.clean(denied, LIMITS.error)}. Retrying will not help; use a permitted approach or mark the step BLOCKED.`,
+      }),
+      policyBlocked: true,
+    };
+  }
+
+  /** Why a browser call may not run because it looks destructive on the page, unless the run allows that. */
+  private async destructiveCall(toolName: string, args: Record<string, unknown>, ctx: DispatchContext): Promise<string | undefined> {
+    if (ctx.guard.allowDestructive) return undefined;
+    const look = async (target?: string): Promise<{ text: string; isError: boolean }> => {
+      try {
+        const res = await this.tools.call('playwright', 'browser_snapshot', target ? { target } : {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, ctx.signal);
+        return { text: responseText(res.content), isError: res.isError };
+      } catch (e) {
+        ctx.signal?.throwIfAborted();
+        return { text: (e as Error).message, isError: true };
+      }
+    };
+    // A diagnostic sends no action to the page, so there is nothing to look up.
+    const why = await this.tools.destructive.check(toolName, args, this.cfg.AGENT_DRY_RUN ? undefined : look);
+    if (!why) return undefined;
+    if (this.tools.offSite) return `the browser is on '${this.tools.offSite}', which this run may not use. Go back to F&O with browser_navigate, browser_navigate_back or browser_tabs`;
+    return `${why}; destructive actions are off (set AGENT_ALLOW_DESTRUCTIVE=true to allow them)`;
   }
 
   /** Runs an allowed MCP tool call, waits for F&O where needed, and shapes what the model is shown. */
@@ -944,8 +974,11 @@ export class AgentOrchestrator {
       const autoWait = fno && this.cfg.AGENT_FNO_AUTO_WAIT !== false;
       // Before the call: one that errors or times out may still have filled part of a form.
       if (fno && isMutatingBrowserTool(toolName)) ctx.browser.changed = true;
-      const { res, text: first } = await this.callWithRetries(server, toolName, args, ctx, fno, autoWait);
+      if (fno && (isMutatingBrowserTool(toolName) || PAGE_CHANGING_TOOLS.has(toolName))) this.pageChanged(ctx);
+      const { res, text: first, denied } = await this.callWithRetries(server, toolName, args, ctx, fno, autoWait);
+      if (denied) return this.refuseCall(call.name, denied, ctx);
       if (fno && this.tools.offSite) {
+        ctx.page.key = undefined;
         const note = this.clean(`${call.name}: the browser is on '${this.tools.offSite}', which this run may not use`, LIMITS.blockNote);
         ctx.policyBlocks.push(note);
         console.warn(`[guardrail] blocked ${note}`);
@@ -983,7 +1016,7 @@ export class AgentOrchestrator {
       }
       if (isBrowserScreenshot(toolName) && !res.isError) content += `\n\n${SCREENSHOT_NOTE}`;
       if (fno) {
-        const problem = detectAuthProblem(loaded || text);
+        const problem = consentAsked(loaded || text) ?? detectAuthProblem(loaded || text);
         const authStop = problem && ctx.guard.authStop(problem);
         if (authStop) return { content, errored: true, stop: authStop };
         if (toolName === 'browser_navigate' && typeof args.url === 'string' && detectUnreachable(text, Boolean(res.isError))) {
@@ -996,6 +1029,10 @@ export class AgentOrchestrator {
             stop,
           };
         }
+      }
+      if (!res.isError && (fno || isDataQuery(call.name))) {
+        this.sawPage(ctx, fno ? readable(toolName, args, shown) : shown);
+        if (loaded) this.sawPage(ctx, readable('browser_snapshot', {}, loaded));
       }
       if (fno && !res.isError) {
         this.learnFromResult(toolName, args, text, ctx);
@@ -1039,7 +1076,7 @@ export class AgentOrchestrator {
    * (done on the same control), a locator on a form still loading (after waiting), and a find for a caption this
    * environment words the UK way.
    */
-  private async callWithRetries(server: string, toolName: string, args: Record<string, unknown>, ctx: DispatchContext, fno: boolean, autoWait: boolean): Promise<{ res: Awaited<ReturnType<ToolDispatcher['call']>>; text: string }> {
+  private async callWithRetries(server: string, toolName: string, args: Record<string, unknown>, ctx: DispatchContext, fno: boolean, autoWait: boolean): Promise<{ res: Awaited<ReturnType<ToolDispatcher['call']>>; text: string; denied?: string }> {
   let res = await this.tools.call(server, toolName, args, this.tools.timeoutMs(toolName, args), ctx.signal);
   let text = responseText(res.content);
   // F&O re-renders a dialog's controls as it settles, so a ref from the snapshot the agent just read can be gone.
@@ -1050,6 +1087,8 @@ export class AgentOrchestrator {
   if (staleRef && label && refKey) {
     const fresh = refFor(await this.snapshotText(ctx, this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000), label);
     if (fresh) {
+      const denied = await this.destructiveCall(toolName, { ...args, [refKey]: fresh }, ctx);
+      if (denied) return { res, text, denied };
       res = await this.tools.call(server, toolName, { ...args, [refKey]: fresh }, this.tools.timeoutMs(toolName, args), ctx.signal);
       text = responseText(res.content);
       if (!res.isError) text = `Ref ${staleRef} had been re-rendered; did this on ${fresh}, the same ${label}.\n${text}`;
@@ -1061,6 +1100,9 @@ export class AgentOrchestrator {
   if (res.isError && locatorTarget && isMissingTarget(text)) {
     if (autoWait) {
       await this.waitForFno(ctx.signal);
+      // The control was not there to be checked before.
+      const denied = await this.destructiveCall(toolName, args, ctx);
+      if (denied) return { res, text, denied };
       res = await this.tools.call(server, toolName, args, this.tools.timeoutMs(toolName, args), ctx.signal);
       text = responseText(res.content);
     }
@@ -1076,6 +1118,16 @@ export class AgentOrchestrator {
     }
   }
     return { res, text };
+  }
+
+  /** Keeps what the page or the data showed, as the AI was shown it, for checking the step it verifies next. */
+  private sawPage(ctx: DispatchContext, text: string): void {
+    ctx.evidence?.read(recordingStep(ctx.recording, ctx.tc, ctx.steps), redactSecrets(this.cfg, text));
+  }
+
+  /** An action was sent to the page: what the step in progress read before it is out of date. */
+  private pageChanged(ctx: DispatchContext): void {
+    ctx.evidence?.changed(recordingStep(ctx.recording, ctx.tc, ctx.steps));
   }
 
   /** Types the configured user name or password into the sign-in page through the trusted run-code tool. */
@@ -1100,7 +1152,7 @@ export class AgentOrchestrator {
       const res = await this.tools.call(
         'playwright',
         runCode,
-        { code: credentialEntryCode(field as 'username' | 'password', secret, args.submit === true) },
+        { code: credentialEntryCode(field as 'username' | 'password', secret, args.submit === true, signInReturnHosts(this.cfg)) },
         this.cfg.AGENT_TOOL_TIMEOUT_MS,
         ctx.signal,
       );
@@ -1156,6 +1208,7 @@ export class AgentOrchestrator {
       if (!value.trim()) return fail('The control returned an empty value. Nothing was captured.');
       if (value.includes('***')) return fail('The value looks secret-shaped and was not stored or added to the recording.');
       ctx.data[name] = value;
+      this.sawPage(ctx, value);
       const step = recordingStep(ctx.recording, ctx.tc, ctx.steps) ?? -1;
       const at = step < 0 ? ctx.recording.setup.length : (ctx.recording.steps.find((s) => s.index === step)?.code.length ?? 0);
       ctx.recording.vars.push({ name, value, expression: captureExpression(control, mode), step, at });
@@ -1188,6 +1241,7 @@ export class AgentOrchestrator {
       const lookupStart = Date.now();
       const result = await this.odata.query({ entity: String(args.entity ?? ''), select: text(args.select), filter: text(args.filter), orderby: text(args.orderby), top, company }, ctx.signal).finally(() => { this.tools.metrics.lookupMs += Date.now() - lookupStart; });
       const answer = redactSecrets(this.cfg, JSON.stringify(result));
+      this.sawPage(ctx, JSON.stringify(result.rows));
       // Remembered so a value the agent later records can be told apart: found in F&O, or chosen another way.
       ctx.fill.seen.push(answer);
       if (ctx.fill.seen.length > 40) ctx.fill.seen.shift();
@@ -1275,6 +1329,7 @@ export class AgentOrchestrator {
         if (mi !== 'DefaultDashboard' && /^dashboard\b/i.test(pageInfo(raw)?.title ?? '')) {
           return this.searchForStepWords(call, page || label, ctx, `There is no menu item ${mi} (F&O opened the dashboard).`);
         }
+        this.sawPage(ctx, readable('browser_snapshot', {}, raw));
         const closed = await this.dismissMismatchedDialog(raw, ctx);
         const seen = closed?.snapshot ?? raw;
         const body = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(seen) : seen;
@@ -1305,9 +1360,11 @@ export class AgentOrchestrator {
     const words = stepSearchWords(active?.action ?? '', page);
     const guide = active ? stepActionLine(active.action) : '';
     const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
-    const note = (detail: string, body = ''): DispatchResult => ({
-      content: redactSecrets(this.cfg, `${lead ? `${lead} ` : ''}No exact caption match. ${detail}${guide ? ` ${guide}` : ''}${body ? `\n${body}` : ''}`),
-    });
+    this.pageChanged(ctx);
+    const note = (detail: string, body = ''): DispatchResult => {
+      this.sawPage(ctx, readable('browser_snapshot', {}, body));
+      return { content: redactSecrets(this.cfg, `${lead ? `${lead} ` : ''}No exact caption match. ${detail}${guide ? ` ${guide}` : ''}${body ? `\n${body}` : ''}`) };
+    };
     try {
       let snap = await this.snapshotText(ctx, timeout);
       if (!this.onFnoHost(snap) && this.cfg.D365_BASE_URL) {
@@ -1354,6 +1411,7 @@ export class AgentOrchestrator {
             let opened = await this.snapshotText(ctx, timeout);
             const loaded = await this.waitPastSplash(opened, ctx.signal);
             if (typeof loaded === 'string') opened = loaded;
+            this.sawPage(ctx, readable('browser_snapshot', {}, opened));
             const body = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(opened) : opened;
             const hint = this.takeHint(ctx);
             return { content: redactSecrets(this.cfg, `Opened "${pick.text}" from the navigation search.\n${body}${hint ? `\n\n${hint}` : ''}`) };
@@ -1414,10 +1472,10 @@ export class AgentOrchestrator {
       } else {
         await this.tools.call('playwright', 'browser_press_key', { key: 'Escape' }, timeout, ctx.signal);
       }
-      return {
-        note: 'Closed the open dialog. Its title does not contain the words of this step. Keep looking.',
-        snapshot: await this.snapshotText(ctx, timeout),
-      };
+      this.pageChanged(ctx);
+      const snapshot = await this.snapshotText(ctx, timeout);
+      this.sawPage(ctx, readable('browser_snapshot', {}, snapshot));
+      return { note: 'Closed the open dialog. Its title does not contain the words of this step. Keep looking.', snapshot };
     } catch {
       ctx.signal?.throwIfAborted();
       return undefined;
@@ -1447,14 +1505,15 @@ export class AgentOrchestrator {
         return false;
       }
     };
+    const returnTo = signInReturnHosts(this.cfg);
     let snap = text;
     let acted = false;
     // Three steps (username, password, stay signed in), and a page that is still loading shows no field yet.
-    for (let round = 0, idle = 0; round < 8 && idle < 3 && onSignInPage(pageInfo(snap)?.url) && !detectAuthProblem(snap); round++) {
+    for (let round = 0, idle = 0; round < 8 && idle < 3 && onSignInPage(pageInfo(snap)?.url) && !consentAsked(snap) && !detectAuthProblem(snap); round++) {
       const done =
-        (await attempt(credentialEntryCode('password', password, true))) ||
-        (await attempt(credentialEntryCode('username', username, true))) ||
-        (await attempt(staySignedInCode()));
+        (await attempt(credentialEntryCode('password', password, true, returnTo))) ||
+        (await attempt(credentialEntryCode('username', username, true, returnTo))) ||
+        (await attempt(staySignedInCode(returnTo)));
       if (done) acted = true;
       else idle += 1;
       await this.tools.call('playwright', 'browser_wait_for', { time: done ? 3 : 2 }, timeout, ctx.signal);
@@ -1526,8 +1585,14 @@ export class AgentOrchestrator {
    */
   private learnFromResult(toolName: string, args: Record<string, unknown>, text: string, ctx: DispatchContext): void {
     if (!this.pageMap) return;
+    // Another site can give its page the address and title of an F&O form: only what the F&O host shows is learned.
+    const urls = pageUrls(text);
+    if (toolName === 'browser_tabs' || urls.some((url) => hostOf(url) !== hostOf(this.cfg.D365_BASE_URL))) {
+      ctx.page.key = undefined;
+      return;
+    }
     const before = ctx.page.key;
-    const info = pageInfo(text);
+    const info = urls.length ? pageInfo(text) : undefined;
     const key = pageKey(info);
     if (info && key && key !== before) {
       this.pageMap.visit(info);

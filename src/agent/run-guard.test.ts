@@ -4,10 +4,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
-import { AttemptGuard, destructiveClick, detectAuthProblem, detectUnreachable, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, normalizeTarget, type DataLookupState } from './run-guard.js';
+import { AttemptGuard, consentAsked, detectAuthProblem, detectUnreachable, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, normalizeTarget, type DataLookupState } from './run-guard.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
+
+describe('consentAsked', () => {
+  const on = (url: string, text: string) => `### Page\n- Page URL: ${url}\n- Page Title: Sign in\n- heading "${text}"`;
+  it('recognises a permission request on a Microsoft sign-in page only', () => {
+    for (const text of ['Permissions requested', 'Need admin approval', 'Contoso App wants to access your account', 'This app would like to:']) {
+      assert.equal(consentAsked(on('https://login.microsoftonline.com/common/login', text))?.kind, 'consent', text);
+    }
+    assert.equal(consentAsked(on('https://x.sandbox.operations.dynamics.com/', 'Permissions requested')), undefined);
+    assert.equal(consentAsked(on('https://login.microsoftonline.com/common/login', 'Enter password')), undefined);
+  });
+});
 
 describe('detection helpers', () => {
   it('spots MFA and refused credentials, not ordinary pages', () => {
@@ -29,11 +40,6 @@ describe('detection helpers', () => {
     assert.notEqual(normalizeTarget('https://x.example/?mi=1'), normalizeTarget('https://x.example/?mi=2'));
   });
 
-  it('flags only destructive clicks', () => {
-    assert.ok(destructiveClick('browser_click', { element: 'Delete line' }));
-    assert.equal(destructiveClick('browser_click', { element: 'New' }), undefined);
-    assert.equal(destructiveClick('browser_type', { element: 'Delete' }), undefined);
-  });
 });
 
 describe('AttemptGuard', () => {
@@ -159,6 +165,9 @@ describe('AttemptGuard', () => {
   });
 
   it('can be told to ignore auth problems', () => {
+    const consent = { kind: 'consent' as const, evidence: 'Permissions requested' };
+    assert.match(new AttemptGuard({ AGENT_STOP_ON_AUTH_FAILURE: false }).authStop(consent)?.message ?? '', /session-login/, 'granting an application access is never left to the agent');
+    assert.equal(new AttemptGuard({}).authStop(consent)?.retryable, false);
     const p = { kind: 'mfa' as const, evidence: 'Enter code' };
     assert.equal(new AttemptGuard({}).authStop(p)?.retryable, false);
     assert.equal(new AttemptGuard({ AGENT_STOP_ON_AUTH_FAILURE: false }).authStop(p), undefined);

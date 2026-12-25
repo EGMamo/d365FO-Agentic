@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
+import { withTargets } from './orchestrator.fakes.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -36,7 +37,7 @@ async function harness(turns: LlmCompleteResponse[], testCase = tc, clicked?: { 
     },
   };
   const llm = { name: 'fake', async complete() { return turns.shift() ?? call('finish_test', { outcome: 'blocked' }, 'fallback'); } };
-  const orchestrator = new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never);
+  const orchestrator = new AgentOrchestrator({ cfg, llm, mcp: withTargets(mcp), mcpServers: ['playwright'] } as never);
   const result = await orchestrator.runTestCase(testCase);
   return { result, reached, dir, orchestrator };
 }

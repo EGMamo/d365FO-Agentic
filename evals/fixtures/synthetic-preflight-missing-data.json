@@ -73,7 +73,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_67",
+            "id": "call_73",
             "name": "classify_placeholders",
             "arguments": {
               "placeholders": [

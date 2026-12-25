@@ -25,7 +25,7 @@ import { lockedMessage } from '../profiles/secrets.js';
 import { readSavedResults } from '../reporting/saved.js';
 import { agentHome } from '../profiles/paths.js';
 import { ProfileError } from '../profiles/store.js';
-import { DEFAULT_PORT, findRunningUi, loadOrCreateToken, startUiServer } from '../ui/server.js';
+import { DEFAULT_PORT, findRunningUi, startUiServer } from '../ui/server.js';
 import { openBrowser } from '../ui/open.js';
 import { configureNetwork, redactProxy } from '../net/network.js';
 import { addOpenedToSpecs, readReplayResults, replayTestResults, startReplay } from '../replay/replay.js';
@@ -606,7 +606,7 @@ program
   .option('--no-open', 'Do not open the browser')
   .action(async (opts: { port?: number; open: boolean;  }) => {
     const home = agentHome();
-    const existing = await findRunningUi(home, await loadOrCreateToken(home));
+    const existing = await findRunningUi(home);
     if (existing) {
       console.log(`The settings app is already running: ${existing.split('?')[0]}`);
       if (opts.open) await openBrowser(existing);

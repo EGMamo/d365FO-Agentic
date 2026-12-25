@@ -18,8 +18,17 @@ describe('buildDefaultManager', () => {
     const on = specs({ ...fno, AGENT_D365_MCP: true });
     assert.deepEqual([...on.keys()], ['playwright', 'learn', 'd365']);
     assert.equal(on.get('d365')?.url, 'https://x.sandbox.operations.dynamics.com/mcp');
-    assert.equal(specs({ ...fno, AGENT_D365_MCP: true, D365_MCP_URL: 'https://mcp.example/mcp' }).get('d365')?.url, 'https://mcp.example/mcp');
+    for (const url of ['https://x.sandbox.operations.dynamics.com/other/mcp', 'https://agent365.operations.eu.dynamics.com/mcp']) {
+      assert.equal(specs({ ...fno, AGENT_D365_MCP: true, D365_MCP_URL: url }).get('d365')?.url, url);
+    }
     assert.deepEqual([...specs({ ...fno, AGENT_D365_MCP: false }).keys()], ['playwright', 'learn']);
+  });
+
+  it('does not send the F&O sign-in to an MCP address elsewhere', () => {
+    const fno = { D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_USERNAME: 'u', D365_PASSWORD: 'p', AGENT_D365_MCP: true };
+    for (const url of ['https://mcp.example/mcp', 'http://x.sandbox.operations.dynamics.com/mcp', 'https://dynamics.com.other.example/mcp', 'https://x.sandbox.operations.dynamics.com@other.example/', 'nonsense']) {
+      assert.equal(specs({ ...fno, D365_MCP_URL: url }).get('d365'), undefined, url);
+    }
   });
 
   it('turns on the testing tools, merged with devtools when tracing', () => {

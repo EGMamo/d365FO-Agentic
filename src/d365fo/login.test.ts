@@ -4,8 +4,8 @@ import { runInNewContext } from 'node:vm';
 import { credentialEntryCode, staySignedInCode, trustedRunCodeTool } from './login.js';
 
 const secret = 'fake-password-for-isolated-tests';
-function fixture(over: { origin?: string; name?: string; type?: string; action?: string; hidden?: boolean; nested?: boolean; duplicate?: boolean; redirectOnInput?: boolean; nextButton?: boolean; pageUrl?: string } = {}) {
-  const location = { href: `${over.origin ?? 'https://login.microsoftonline.com'}/tenant/login`, origin: over.origin ?? 'https://login.microsoftonline.com' };
+function fixture(over: { origin?: string; name?: string; type?: string; action?: string; hidden?: boolean; nested?: boolean; duplicate?: boolean; redirectOnInput?: boolean; nextButton?: boolean; pageUrl?: string; path?: string } = {}) {
+  const location = { href: `${over.origin ?? 'https://login.microsoftonline.com'}${over.path ?? '/tenant/login'}`, origin: over.origin ?? 'https://login.microsoftonline.com' };
   const events: string[] = [];
   let submitted = false;
   let clicked = false;
@@ -38,7 +38,7 @@ function fixture(over: { origin?: string; name?: string; type?: string; action?:
   };
   return {
     control, events, worlds, submitted: () => submitted, clicked: () => clicked,
-    execute: (submit = true) => runInNewContext(`(${credentialEntryCode('password', secret, submit)})`, context)({
+    execute: (submit = true) => runInNewContext(`(${credentialEntryCode('password', secret, submit, ['x.sandbox.operations.dynamics.com'])})`, context)({
       url: () => over.pageUrl ?? location.href,
       evaluate: (fn: (input: unknown) => unknown, input: unknown, options?: { world?: string }) => { worlds.push(options?.world); return fn(input); },
     }),
@@ -75,6 +75,21 @@ describe('atomic credential entry', () => {
     });
   }
 
+  it('fills a sign-in that returns to F&O and refuses one for another application', async () => {
+    const to = (url: string) => `/common/oauth2/authorize?client_id=1&redirect_uri=${encodeURIComponent(url)}`;
+    const own = fixture({ path: to('https://x.sandbox.operations.dynamics.com/') });
+    await own.execute();
+    assert.equal(own.control.value, secret);
+    for (const path of [to('https://other.example/'), to('https://login.microsoftonline.com/common/federation/oauth2'), '/common/oauth2/deviceauth', '/common/adminconsent']) {
+      const page = fixture({ path });
+      await assert.rejects(page.execute(), /Credential entry refused/, path);
+      assert.equal(page.control.value, '');
+    }
+    const personal = fixture({ origin: 'https://login.live.com', path: to('https://login.microsoftonline.com/common/federation/oauth2') });
+    await personal.execute();
+    assert.equal(personal.control.value, secret, 'a personal account signs in by way of login.live.com');
+  });
+
   it('runs apart from the page\'s own scripts', async () => {
     const page = fixture();
     await page.execute();
@@ -92,7 +107,7 @@ describe('atomic credential entry', () => {
 
   it('answers "Stay signed in?" only on the sign-in page, apart from its scripts', async () => {
     const calls: unknown[] = [];
-    const run = (url: string) => runInNewContext(`(${staySignedInCode()})`, {})({ url: () => url, evaluate: async (_fn: unknown, _input: unknown, options: unknown) => { calls.push(options); return { ok: true }; } });
+    const run = (url: string) => runInNewContext(`(${staySignedInCode([])})`, {})({ url: () => url, evaluate: async (_fn: unknown, _input: unknown, options: unknown) => { calls.push(options); return { ok: true }; } });
     await assert.rejects(run('https://other.example/'), /Not a stay-signed-in prompt/);
     await run('https://login.microsoftonline.com/common/login');
     assert.equal(JSON.stringify(calls), '[{"world":"utility"}]');

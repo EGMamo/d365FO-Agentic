@@ -13,9 +13,10 @@ import { formCaption, menuItemOf, type PageInfo } from '../mcp/playwright-respon
  * Pages are keyed by their display menu item (`mi=` in the URL) when the URL has one, so every
  * visited form also becomes a known page for `d365_open_menu_item`, however it was first reached.
  *
- * Stored in `<KB_DIR>/pages.json`, plain JSON so it can be read, diffed and shared between machines.
+ * Stored in `<KB_DIR>/pages-<F&O host>.json`, plain JSON so it can be read, diffed and shared between machines. Each
+ * environment has its own file, so what one shows never becomes a hint in another.
  */
-export const PAGE_MAP_FILE = 'pages.json';
+export const pageMapFile = (host: string): string => `pages-${host.toLowerCase().replace(/[^a-z0-9.-]/g, '_')}.json`;
 
 export type ControlAction = 'click' | 'fill' | 'select' | 'hover' | 'press';
 
@@ -62,11 +63,12 @@ export class PageMap {
   private data: PageMapFile = { version: 1, pages: [] };
   private dirty = false;
 
-  private constructor(private readonly dir: string) {}
+  private constructor(private readonly dir: string, private readonly name: string) {}
 
-  static async load(dir: string): Promise<PageMap> {
-    const map = new PageMap(dir);
-    const file = join(dir, PAGE_MAP_FILE);
+  /** `host`: the F&O host the run works on. */
+  static async load(dir: string, host: string): Promise<PageMap> {
+    const map = new PageMap(dir, pageMapFile(host));
+    const file = join(dir, map.name);
     if (existsSync(file)) {
       try {
         const raw = JSON.parse(await readFile(file, 'utf8')) as Partial<PageMapFile>;
@@ -82,7 +84,7 @@ export class PageMap {
   async save(): Promise<void> {
     if (!this.dirty) return;
     await mkdir(this.dir, { recursive: true });
-    const file = join(this.dir, PAGE_MAP_FILE);
+    const file = join(this.dir, this.name);
     await writeFile(`${file}.tmp`, JSON.stringify(this.data, null, 2), 'utf8');
     await rename(`${file}.tmp`, file);
     this.dirty = false;

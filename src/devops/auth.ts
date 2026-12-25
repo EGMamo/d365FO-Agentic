@@ -34,12 +34,20 @@ export interface AzResult {
 
 export type AzRunner = (args: string[], opts?: { interactive?: boolean; timeoutMs?: number }) => Promise<AzResult>;
 
+/** What an `az` argument may consist of: options, ids, tenants and addresses. On Windows a shell reads the line. */
+const PLAIN_ARGUMENT = /^[\w\-./:]+$/;
+
 /**
- * Runs `az`. On Windows it is `az.cmd`, which only starts through a shell; every argument is fixed or validated. It needs
+ * Runs `az`. On Windows it is `az.cmd`, which only starts through a shell; so only plain arguments are passed on. It needs
  * nothing from the working folder, so it starts in the user's own.
  */
 export const runAz: AzRunner = (args, opts = {}) =>
   new Promise((resolve) => {
+    const odd = args.find((arg) => !PLAIN_ARGUMENT.test(arg));
+    if (odd !== undefined) {
+      resolve({ code: null, stdout: '', stderr: `${JSON.stringify(odd.slice(0, 80))} was not passed to the Azure CLI: it has characters no option, id or address needs.` });
+      return;
+    }
     const launch = commandLaunch('az', args);
     if (!launch) {
       resolve({ code: null, stdout: '', stderr: 'az was not found on PATH', missing: true });

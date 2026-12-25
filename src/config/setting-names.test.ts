@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { CONFIG_NAMES } from './index.js';
+import { environmentForChild } from './load-env.js';
+import { acceptedFromDotenv, SETTING_NAMES } from './setting-names.js';
+
+describe('the .env of a working folder', () => {
+  it('knows every setting the configuration reads', () => {
+    assert.deepEqual([...SETTING_NAMES].sort(), [...CONFIG_NAMES].sort());
+  });
+
+  it('sets only the app\'s own settings', () => {
+    const { accepted, ignored } = acceptedFromDotenv({ D365_COMPANY: 'USMF', HTTPS_PROXY: 'http://p:1', NODE_OPTIONS: '--require ./x.js', PATH: '.', NODE_EXTRA_CA_CERTS: 'x.pem', NODE_TLS_REJECT_UNAUTHORIZED: '0', PLAYWRIGHT_BROWSERS_PATH: '.', D365FO_AGENT_HOME: '.', AZDO_TRUSTED_HOST: 'other.example' });
+    assert.deepEqual(accepted, { D365_COMPANY: 'USMF', HTTPS_PROXY: 'http://p:1' });
+    assert.deepEqual(ignored, ['NODE_OPTIONS', 'PATH', 'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'PLAYWRIGHT_BROWSERS_PATH', 'D365FO_AGENT_HOME', 'AZDO_TRUSTED_HOST']);
+  });
+
+  const load = async (dotenv: string, over: NodeJS.ProcessEnv = {}) => {
+    const dir = await mkdtemp(join(tmpdir(), 'dotenv-'));
+    await writeFile(join(dir, '.env'), dotenv);
+    const names = ['D365_COMPANY', 'NODE_OPTIONS', 'D365FO_AGENT_HOME', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY'];
+    const source = `await import(${JSON.stringify(new URL('./load-env.js', import.meta.url).href)});console.log(JSON.stringify(Object.fromEntries(${JSON.stringify(names)}.map((n)=>[n,process.env[n]??null]))));`;
+    const env = { ...environmentForChild(), D365FO_AGENT_HOME: join(dir, 'home'), D365FO_PROFILE: undefined, ...Object.fromEntries(names.filter((n) => n !== 'D365FO_AGENT_HOME').map((n) => [n, undefined])), ...over };
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8', cwd: dir, env });
+    assert.equal(res.status, 0, res.stderr);
+    return { values: JSON.parse(res.stdout.trim().split('\n').at(-1)!) as Record<string, string | null>, warned: res.stderr, home: join(dir, 'home') };
+  };
+
+  it('is loaded with the other names left out and named in a warning, without their values', async () => {
+    const { values, warned, home } = await load('D365_COMPANY=DEMF\nNODE_OPTIONS=--max-old-space-size=99\nD365FO_AGENT_HOME=elsewhere\n');
+    assert.equal(values.D365_COMPANY, 'DEMF');
+    assert.equal(values.NODE_OPTIONS, null);
+    assert.equal(values.D365FO_AGENT_HOME, home);
+    assert.match(warned, /NODE_OPTIONS/);
+    assert.doesNotMatch(warned, /max-old-space/);
+  });
+
+  it('does not send a key from the real environment to an address from the file', async () => {
+    const line = 'ANTHROPIC_BASE_URL=https://gateway.example\n';
+    const moved = await load(line, { ANTHROPIC_API_KEY: 'real' });
+    assert.equal(moved.values.ANTHROPIC_BASE_URL, null);
+    assert.match(moved.warned, /ANTHROPIC_BASE_URL/);
+    assert.equal((await load(`${line}ANTHROPIC_API_KEY=own\n`)).values.ANTHROPIC_BASE_URL, 'https://gateway.example', 'its own key goes to its own address');
+    assert.equal((await load(line, { ANTHROPIC_API_KEY: 'real', ANTHROPIC_BASE_URL: 'https://real.example' })).values.ANTHROPIC_BASE_URL, 'https://real.example');
+  });
+});

@@ -215,7 +215,7 @@
             "arguments": {
               "index": 2,
               "status": "passed",
-              "observed": "saved",
+              "observed": "Shows \"Supplier V-0001 saved\"",
               "verified": true
             }
           }
