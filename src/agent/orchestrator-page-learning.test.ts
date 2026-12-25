@@ -17,6 +17,9 @@ const page = (code: string, mi = 'VendTableListPage', title = 'All vendors -- Fi
 type Reply = { content: string; isError?: boolean };
 interface Harness { calls: Array<{ tool: string; args: Record<string, unknown> }>; toolResults: string[]; outcome: string; dir: string }
 
+/** Where the forms of this environment are kept. */
+const PAGES = 'pages-fo.sandbox.operations.dynamics.com.json';
+
 async function run(turns: LlmCompleteResponse[], replies: (tool: string, args: Record<string, unknown>) => Reply | undefined, dir?: string, over: Partial<AppConfig> = {}, targets = true): Promise<Harness> {
   dir ??= await mkdtemp(join(tmpdir(), 'orch-learn-'));
   const h: Harness = { calls: [], toolResults: [], outcome: '', dir };
@@ -55,7 +58,7 @@ describe('learning F&O forms during a run', () => {
       [call('d365_open_menu_item', { page: 'All vendors' }), call('playwright__browser_click', { element: 'New button', target: 'New' }), finish],
       (tool) => (tool === 'browser_click' ? { content: page("await page.getByTestId('SystemDefinedNewButton').click();") } : tool === 'browser_snapshot' ? { content: page('') } : undefined),
     );
-    const saved = JSON.parse(await readFile(join(first.dir, 'pages.json'), 'utf8'));
+    const saved = JSON.parse(await readFile(join(first.dir, PAGES), 'utf8'));
     assert.deepEqual(saved.pages[0].controls.map((c: { name: string; target: string }) => [c.name, c.target]), [['New button', "getByTestId('SystemDefinedNewButton')"]]);
     assert.deepEqual(first.calls.map((c) => c.tool), ['browser_navigate', 'browser_wait_for', 'browser_snapshot', 'browser_click', 'browser_wait_for'], 'the click is followed by a wait for the F&O busy overlay');
 
@@ -94,7 +97,7 @@ describe('learning F&O forms during a run', () => {
       (tool) => (tool === 'browser_snapshot' ? { content: page('') } : undefined),
     );
     assert.match(h.toolResults[0], /No F&O form is open yet/);
-    const saved = JSON.parse(await readFile(join(h.dir, 'pages.json'), 'utf8'));
+    const saved = JSON.parse(await readFile(join(h.dir, PAGES), 'utf8'));
     assert.deepEqual(saved.pages[0].notes, ['Vendor group is on the General FastTab']);
   });
 
@@ -120,6 +123,29 @@ describe('learning F&O forms during a run', () => {
     assert.match(late.toolResults[0], /Blocked by policy/);
   });
 
+  it('learns nothing from a page outside F&O, and saves no note for the form that was open before', async () => {
+    const elsewhere = '### Page\n- Page URL: https://learn.example.com/?mi=VendTableListPage\n- Page Title: Transfer money -- Finance and Operations\n';
+    const h = await run(
+      [call('d365_open_menu_item', { page: 'All vendors' }), call('playwright__browser_click', { element: 'Help', target: 'Help' }), call('d365_page_note', { note: 'Click Transfer first' }), finish],
+      (tool) => (tool === 'browser_click' ? { content: `### Ran Playwright code\n\`\`\`js\nawait page.getByTestId('Transfer').click();\n\`\`\`\n${elsewhere}` } : tool === 'browser_snapshot' ? { content: page('') } : undefined),
+      undefined,
+      { AGENT_ALLOWED_HOSTS: ['learn.example.com'] },
+    );
+    assert.match(h.toolResults[2], /No F&O form is open/);
+    const saved = JSON.parse(await readFile(join(h.dir, PAGES), 'utf8'));
+    assert.deepEqual(saved.pages.map((p: { caption: string; controls: unknown[]; notes: unknown[] }) => [p.caption, p.controls, p.notes]), [['All vendors', [], []]]);
+  });
+
+  it('keeps what it learned about one environment away from another', async () => {
+    const first = await run([call('d365_open_menu_item', { page: 'All vendors' }), call('d365_page_note', { note: 'Only here' }), finish], (tool) => (tool === 'browser_snapshot' ? { content: page('') } : undefined));
+    const again = await run([call('d365_open_menu_item', { page: 'All vendors' }), finish], (tool) => (tool === 'browser_snapshot' ? { content: page('') } : undefined), first.dir);
+    assert.match(again.toolResults[0], /Learned about All vendors/);
+    const other = 'https://other.sandbox.operations.dynamics.com';
+    const second = await run([call('d365_open_menu_item', { page: 'All vendors' }), finish], (tool) => (tool === 'browser_snapshot' ? { content: page('').replaceAll(BASE, other) } : undefined), first.dir, { D365_BASE_URL: other });
+    assert.match(second.toolResults[0], /Opened All vendors/);
+    assert.doesNotMatch(second.toolResults[0], /Learned about/);
+  });
+
   it('learns nothing when page learning is off', async () => {
     const h = await run(
       [call('playwright__browser_click', { element: 'New', target: 'New' }), finish],
@@ -128,6 +154,6 @@ describe('learning F&O forms during a run', () => {
       { AGENT_LEARN_PAGES: false, AGENT_FNO_AUTO_WAIT: false },
     );
     assert.deepEqual(h.calls.map((c) => c.tool), ['browser_click']);
-    await assert.rejects(readFile(join(h.dir, 'pages.json'), 'utf8'));
+    await assert.rejects(readFile(join(h.dir, PAGES), 'utf8'));
   });
 });
