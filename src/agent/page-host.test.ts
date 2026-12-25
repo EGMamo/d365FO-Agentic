@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
+import { withTargets } from './orchestrator.fakes.js';
 import { ToolDispatcher } from './tool-dispatch.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteRequest, LlmCompleteResponse } from '../llm/types.js';
@@ -154,12 +155,12 @@ describe('the live page of a run', () => {
     b.state.live = 'https://other.example/';
     const mcp = { ...b.mcp, async listTools() { return ['browser_click', 'browser_run_code_unsafe'].map((name) => ({ server: 'playwright', name, description: '', inputSchema: {} })); } };
     const call = (name: string, args: Record<string, unknown>): LlmCompleteResponse => ({ text: '', stopReason: 'tool_use', toolCalls: [{ id: name, name, arguments: args }] });
-    const turns = [call('playwright__browser_click', { target: 'e1' }), call('report_step', { index: 1, status: 'blocked' }), call('finish_test', { outcome: 'blocked' })];
+    const turns = [call('playwright__browser_click', { target: 'Link' }), call('report_step', { index: 1, status: 'blocked' }), call('finish_test', { outcome: 'blocked' })];
     const sent: string[] = [];
     const llm = { name: 'fake', async complete(req: LlmCompleteRequest) { sent.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift()!; } };
     const res = await new AgentOrchestrator({
       cfg: cfg({ REPORT_DIR: dir, AGENT_REPLAY_DIR: join(dir, 'replay'), AGENT_RECORD_TESTS: true, AGENT_MAX_STEPS: 5, AGENT_FNO_AUTO_WAIT: false, AGENT_LEARN_PAGES: false }),
-      llm, mcp, mcpServers: ['playwright'],
+      llm, mcp: withTargets(mcp), mcpServers: ['playwright'],
     } as never).runTestCase({ id: 'H1', source: 'local', title: 'host', steps: [{ index: 1, action: 'Open' }] });
     assert.match(res.policyBlocks!.join(), /other\.example/);
     assert.doesNotMatch(sent.join('\n'), /Some page/);

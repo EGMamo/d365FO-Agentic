@@ -25,7 +25,7 @@ export function readable(tool: string, args: Record<string, unknown>, text: stri
     .filter((section) => !NOT_THE_PAGE.test(section.replace(/^### /, '')))
     .join('')
     .split('\n')
-    .filter((line) => !/^\s*(?:### |```|- Page URL:|- \/url:|Waited for\b)|No match(?:es)?\b[^\n]* for\b|^\s*No matches found/i.test(line))
+    .filter((line) => !/^\s*(?:### |```|- Page URL:|- \/url:|- \[Snapshot\]\(|Waited for\b|Found \d+ match)|No match(?:es)?\b[^\n]* for\b|^\s*No matches found/i.test(line))
     .join('\n')
     .replace(/\[(?:ref|cursor|level)=[^\]]*\]|\[active\]/g, '');
   const confirmed = /^browser_verify_/.test(tool) ? ['text', 'accessibleName', 'value'] : tool === 'browser_wait_for' ? ['text'] : [];

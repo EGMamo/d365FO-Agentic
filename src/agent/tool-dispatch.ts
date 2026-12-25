@@ -3,6 +3,7 @@ import { hostOf, isSignInHost, offSiteHost } from '../d365fo/environment.js';
 import { OpenedPages, readForms, readFormsCode } from '../d365fo/opened-pages.js';
 import { foreignSignIn, type SignInState } from '../d365fo/sign-in.js';
 import type { McpTools } from '../mcp/manager.js';
+import { DestructiveGuard } from './destructive.js';
 import { pageInfo, pageUrls, responseText, resultJson } from '../mcp/playwright-response.js';
 
 /** Reading the form names is quick; a page that does not answer must not hold the case. */
@@ -29,6 +30,8 @@ export class ToolDispatcher {
   /** The page the browser was last seen on, when this run may not work there: its host, and why for a sign-in page. */
   offSite?: string;
   private signIn: SignInState = { approved: false, arrived: false };
+  /** What the page's own words say about the controls the AI wants to use. It sees every browser result. */
+  readonly destructive = new DestructiveGuard();
   metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
 
   /**
@@ -37,6 +40,12 @@ export class ToolDispatcher {
    * there until the browser is back.
    */
   async call(server: string, tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<ToolResult> {
+    const res = await this.guardedCall(server, tool, args, timeoutMs, signal);
+    if (server === 'playwright') this.destructive.note(tool, args, responseText(res.content), res.isError);
+    return res;
+  }
+
+  private async guardedCall(server: string, tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<ToolResult> {
     if (this.cfg.AGENT_DRY_RUN && server === 'playwright' && isMutatingBrowserTool(tool)) {
       return { isError: true, content: 'Action skipped during diagnostics.' };
     }
@@ -117,6 +126,7 @@ export class ToolDispatcher {
     this.readFailures = 0;
     this.signIn = { approved: false, arrived: false };
     this.opened.startCase();
+    this.destructive.reset();
   }
 
   /**

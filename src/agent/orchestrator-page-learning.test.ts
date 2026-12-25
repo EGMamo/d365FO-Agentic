@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
+import { withTargets } from './orchestrator.fakes.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse, LlmMessage } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -16,7 +17,7 @@ const page = (code: string, mi = 'VendTableListPage', title = 'All vendors -- Fi
 type Reply = { content: string; isError?: boolean };
 interface Harness { calls: Array<{ tool: string; args: Record<string, unknown> }>; toolResults: string[]; outcome: string; dir: string }
 
-async function run(turns: LlmCompleteResponse[], replies: (tool: string, args: Record<string, unknown>) => Reply | undefined, dir?: string, over: Partial<AppConfig> = {}): Promise<Harness> {
+async function run(turns: LlmCompleteResponse[], replies: (tool: string, args: Record<string, unknown>) => Reply | undefined, dir?: string, over: Partial<AppConfig> = {}, targets = true): Promise<Harness> {
   dir ??= await mkdtemp(join(tmpdir(), 'orch-learn-'));
   const h: Harness = { calls: [], toolResults: [], outcome: '', dir };
   const cfg = {
@@ -40,7 +41,7 @@ async function run(turns: LlmCompleteResponse[], replies: (tool: string, args: R
       return { content: [{ type: 'text', text: r.content }], isError: Boolean(r.isError) };
     },
   };
-  const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+  const res = await new AgentOrchestrator({ cfg, llm, mcp: targets ? withTargets(mcp) : mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
   h.outcome = res.outcome;
   return h;
 }
@@ -51,7 +52,7 @@ const finish = call('finish_test', { outcome: 'failed' });
 describe('learning F&O forms during a run', () => {
   it('learns the stable locator of a control and offers it on the next visit to the form', async () => {
     const first = await run(
-      [call('d365_open_menu_item', { page: 'All vendors' }), call('playwright__browser_click', { element: 'New button', target: 'e12' }), finish],
+      [call('d365_open_menu_item', { page: 'All vendors' }), call('playwright__browser_click', { element: 'New button', target: 'New' }), finish],
       (tool) => (tool === 'browser_click' ? { content: page("await page.getByTestId('SystemDefinedNewButton').click();") } : tool === 'browser_snapshot' ? { content: page('') } : undefined),
     );
     const saved = JSON.parse(await readFile(join(first.dir, 'pages.json'), 'utf8'));
@@ -103,9 +104,25 @@ describe('learning F&O forms during a run', () => {
     assert.match(h.toolResults[0], /Blocked by policy.*destructive/);
   });
 
+  it('refuses a click on what the page calls Delete, whatever the AI calls it, also when it only appears on the retry', async () => {
+    const shown = `${page('')}\n### Snapshot\n\`\`\`yaml\n- button "New" [ref=e1]\n- button "Delete" [ref=e2]\n\`\`\``;
+    const h = await run([call('playwright__browser_snapshot', {}), call('playwright__browser_click', { target: 'e2', element: 'New' }), call('playwright__browser_click', { target: 'e1' }, 'ok'), finish], () => ({ content: shown }));
+    assert.match(h.toolResults[1], /Blocked by policy.*Delete.*destructive/);
+    assert.deepEqual(h.calls.filter((c) => c.tool === 'browser_click').map((c) => c.args.target), ['e1']);
+
+    let looks = 0;
+    const late = await run([call('playwright__browser_click', { target: '#toolbar button' }), finish], (tool, args) => {
+      if (tool === 'browser_click') return { content: 'Error: "#toolbar button" does not match any elements.', isError: true };
+      if (tool === 'browser_snapshot' && args.target) return ++looks === 1 ? { content: 'Error: "#toolbar button" does not match any elements.', isError: true } : { content: shown.replace('- button "New" [ref=e1]\n', '') };
+      return undefined;
+    }, undefined, {}, false);
+    assert.equal(late.calls.filter((c) => c.tool === 'browser_click').length, 1, 'not clicked again');
+    assert.match(late.toolResults[0], /Blocked by policy/);
+  });
+
   it('learns nothing when page learning is off', async () => {
     const h = await run(
-      [call('playwright__browser_click', { element: 'New', target: 'e1' }), finish],
+      [call('playwright__browser_click', { element: 'New', target: 'New' }), finish],
       () => ({ content: page("await page.getByTestId('SystemDefinedNewButton').click();") }),
       undefined,
       { AGENT_LEARN_PAGES: false, AGENT_FNO_AUTO_WAIT: false },

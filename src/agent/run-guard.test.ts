@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
-import { AttemptGuard, destructiveClick, consentAsked, detectAuthProblem, detectUnreachable, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, normalizeTarget, type DataLookupState } from './run-guard.js';
+import { AttemptGuard, consentAsked, detectAuthProblem, detectUnreachable, nextBrowserFinds, nextBrowserSnapshots, nextDataLookups, normalizeTarget, type DataLookupState } from './run-guard.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -40,11 +40,6 @@ describe('detection helpers', () => {
     assert.notEqual(normalizeTarget('https://x.example/?mi=1'), normalizeTarget('https://x.example/?mi=2'));
   });
 
-  it('flags only destructive clicks', () => {
-    assert.ok(destructiveClick('browser_click', { element: 'Delete line' }));
-    assert.equal(destructiveClick('browser_click', { element: 'New' }), undefined);
-    assert.equal(destructiveClick('browser_type', { element: 'Delete' }), undefined);
-  });
 });
 
 describe('AttemptGuard', () => {

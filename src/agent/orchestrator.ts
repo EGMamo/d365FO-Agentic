@@ -25,7 +25,7 @@ import { compactHistory } from './context.js';
 import { Guardrails, modelInputSchema } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
 import { planBudget, type CaseBudget } from './budget.js';
-import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, consentAsked, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
+import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, consentAsked, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
 import { appendRecording, recordGap, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
 import { addOpenedToSpec, replayProjectConfig } from '../replay/spec.js';
@@ -924,23 +924,43 @@ export class AgentOrchestrator {
         };
       }
     }
-    const destructive =
-      server === 'playwright' && !ctx.guard.allowDestructive ? destructiveClick(toolName, args) : undefined;
     const denied =
       this.guardrails.checkCall(server, toolName, args, ctx.tc.legalEntity) ??
-      (destructive ? `${destructive}; destructive actions are off (set AGENT_ALLOW_DESTRUCTIVE=true to allow them)` : undefined);
-    if (denied) {
-      const note = this.clean(`${call.name}: ${denied}`, LIMITS.blockNote);
-      ctx.policyBlocks.push(note);
-      console.warn(`[guardrail] blocked ${note}`);
-      return {
-        content: JSON.stringify({
-          error: `Blocked by policy: ${denied}. Retrying will not help; use a permitted approach or mark the step BLOCKED.`,
-        }),
-        policyBlocked: true,
-      };
-    }
+      (server === 'playwright' ? await this.destructiveCall(toolName, args, ctx) : undefined);
+    if (denied) return this.refuseCall(call.name, denied, ctx);
     return this.runTool(call, server, toolName, args, ctx, opts);
+  }
+
+  /** Notes a call the policy refuses, and tells the model. */
+  private refuseCall(name: string, denied: string, ctx: DispatchContext): DispatchResult {
+    const note = this.clean(`${name}: ${denied}`, LIMITS.blockNote);
+    ctx.policyBlocks.push(note);
+    console.warn(`[guardrail] blocked ${note}`);
+    return {
+      content: JSON.stringify({
+        error: `Blocked by policy: ${this.clean(denied, LIMITS.error)}. Retrying will not help; use a permitted approach or mark the step BLOCKED.`,
+      }),
+      policyBlocked: true,
+    };
+  }
+
+  /** Why a browser call may not run because it looks destructive on the page, unless the run allows that. */
+  private async destructiveCall(toolName: string, args: Record<string, unknown>, ctx: DispatchContext): Promise<string | undefined> {
+    if (ctx.guard.allowDestructive) return undefined;
+    const look = async (target?: string): Promise<{ text: string; isError: boolean }> => {
+      try {
+        const res = await this.tools.call('playwright', 'browser_snapshot', target ? { target } : {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, ctx.signal);
+        return { text: responseText(res.content), isError: res.isError };
+      } catch (e) {
+        ctx.signal?.throwIfAborted();
+        return { text: (e as Error).message, isError: true };
+      }
+    };
+    // A diagnostic sends no action to the page, so there is nothing to look up.
+    const why = await this.tools.destructive.check(toolName, args, this.cfg.AGENT_DRY_RUN ? undefined : look);
+    if (!why) return undefined;
+    if (this.tools.offSite) return `the browser is on '${this.tools.offSite}', which this run may not use. Go back to F&O with browser_navigate, browser_navigate_back or browser_tabs`;
+    return `${why}; destructive actions are off (set AGENT_ALLOW_DESTRUCTIVE=true to allow them)`;
   }
 
   /** Runs an allowed MCP tool call, waits for F&O where needed, and shapes what the model is shown. */
@@ -954,7 +974,8 @@ export class AgentOrchestrator {
       // Before the call: one that errors or times out may still have filled part of a form.
       if (fno && isMutatingBrowserTool(toolName)) ctx.browser.changed = true;
       if (fno && (isMutatingBrowserTool(toolName) || PAGE_CHANGING_TOOLS.has(toolName))) this.pageChanged(ctx);
-      const { res, text: first } = await this.callWithRetries(server, toolName, args, ctx, fno, autoWait);
+      const { res, text: first, denied } = await this.callWithRetries(server, toolName, args, ctx, fno, autoWait);
+      if (denied) return this.refuseCall(call.name, denied, ctx);
       if (fno && this.tools.offSite) {
         const note = this.clean(`${call.name}: the browser is on '${this.tools.offSite}', which this run may not use`, LIMITS.blockNote);
         ctx.policyBlocks.push(note);
@@ -1053,7 +1074,7 @@ export class AgentOrchestrator {
    * (done on the same control), a locator on a form still loading (after waiting), and a find for a caption this
    * environment words the UK way.
    */
-  private async callWithRetries(server: string, toolName: string, args: Record<string, unknown>, ctx: DispatchContext, fno: boolean, autoWait: boolean): Promise<{ res: Awaited<ReturnType<ToolDispatcher['call']>>; text: string }> {
+  private async callWithRetries(server: string, toolName: string, args: Record<string, unknown>, ctx: DispatchContext, fno: boolean, autoWait: boolean): Promise<{ res: Awaited<ReturnType<ToolDispatcher['call']>>; text: string; denied?: string }> {
   let res = await this.tools.call(server, toolName, args, this.tools.timeoutMs(toolName, args), ctx.signal);
   let text = responseText(res.content);
   // F&O re-renders a dialog's controls as it settles, so a ref from the snapshot the agent just read can be gone.
@@ -1064,6 +1085,8 @@ export class AgentOrchestrator {
   if (staleRef && label && refKey) {
     const fresh = refFor(await this.snapshotText(ctx, this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000), label);
     if (fresh) {
+      const denied = await this.destructiveCall(toolName, { ...args, [refKey]: fresh }, ctx);
+      if (denied) return { res, text, denied };
       res = await this.tools.call(server, toolName, { ...args, [refKey]: fresh }, this.tools.timeoutMs(toolName, args), ctx.signal);
       text = responseText(res.content);
       if (!res.isError) text = `Ref ${staleRef} had been re-rendered; did this on ${fresh}, the same ${label}.\n${text}`;
@@ -1075,6 +1098,9 @@ export class AgentOrchestrator {
   if (res.isError && locatorTarget && isMissingTarget(text)) {
     if (autoWait) {
       await this.waitForFno(ctx.signal);
+      // The control was not there to be checked before.
+      const denied = await this.destructiveCall(toolName, args, ctx);
+      if (denied) return { res, text, denied };
       res = await this.tools.call(server, toolName, args, this.tools.timeoutMs(toolName, args), ctx.signal);
       text = responseText(res.content);
     }
