@@ -1,4 +1,6 @@
 import type { AppConfig } from '../config/index.js';
+import { hostOf, isSignInHost } from '../d365fo/environment.js';
+import { pageUrls } from '../mcp/playwright-response.js';
 
 /**
  * Per-attempt run limits that stop a test from burning time and tokens on something that cannot succeed:
@@ -278,12 +280,26 @@ const BAD_CREDENTIALS_PATTERN =
   /AADSTS\d{4,6}|your account or password is incorrect|that password is incorrect|account (?:has been|is) locked|password has expired|enter a valid (?:email|username)/i;
 
 /** Text of a Playwright result that shows the sign-in needs a person or the credentials were refused. */
-export function detectAuthProblem(text: string): { kind: 'mfa' | 'credentials'; evidence: string } | undefined {
+export function detectAuthProblem(text: string): AuthProblem | undefined {
   const mfa = MFA_PATTERN.exec(text);
   if (mfa) return { kind: 'mfa', evidence: mfa[0] };
   const bad = BAD_CREDENTIALS_PATTERN.exec(text);
   if (bad) return { kind: 'credentials', evidence: bad[0] };
   return undefined;
+}
+
+export interface AuthProblem {
+  kind: 'mfa' | 'credentials' | 'consent';
+  evidence: string;
+}
+
+const CONSENT_PATTERN = /permissions? requested|need admin approval|approval required|wants to access|would like to:/i;
+
+/** A Microsoft page that asks to grant an application access to the account, which only a person may decide. */
+export function consentAsked(text: string): AuthProblem | undefined {
+  if (!pageUrls(text).some((url) => isSignInHost(hostOf(url) ?? ''))) return undefined;
+  const hit = CONSENT_PATTERN.exec(text);
+  return hit ? { kind: 'consent', evidence: hit[0] } : undefined;
 }
 
 const NOT_FOUND_PATTERN =
@@ -386,7 +402,14 @@ export class AttemptGuard {
     return undefined;
   }
 
-  authStop(problem: { kind: 'mfa' | 'credentials'; evidence: string }): RunStop | undefined {
+  authStop(problem: AuthProblem): RunStop | undefined {
+    if (problem.kind === 'consent') {
+      return {
+        reason: 'auth',
+        retryable: false,
+        message: `Agent stopped: the sign-in asks to grant an application access to the test account ("${problem.evidence}"). The agent does not decide that. Sign in once yourself with \`session-login\`, check what is asked, and set D365_STORAGE_STATE.`,
+      };
+    }
     if (this.cfg.AGENT_STOP_ON_AUTH_FAILURE === false) return undefined;
     return {
       reason: 'auth',
