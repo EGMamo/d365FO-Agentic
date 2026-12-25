@@ -8,7 +8,7 @@ import type { AppConfig } from '../config/index.js';
 import type { LlmProvider } from '../llm/index.js';
 import { withoutProviderContent, type LlmCompleteResponse, type LlmMessage, type LlmTool, type LlmToolCall } from '../llm/types.js';
 import type { McpTools, McpToolDescriptor } from '../mcp/manager.js';
-import { allowedHosts } from '../d365fo/environment.js';
+import { allowedHosts, hostOf } from '../d365fo/environment.js';
 import { signInReturnHosts } from '../d365fo/sign-in.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
 import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, pageInfo, pageUrls, ranLocators, refFor, refLabels, responseText, resultJson, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
@@ -576,9 +576,10 @@ export class AgentOrchestrator {
       this.log(`hiding ${hiddenTools.length} tool(s) not on the allowlist: ${hiddenTools.map((t) => `${t.server}__${t.name}`).join(', ')}`);
     }
     const canOpenPages = this.mcpServers.includes('playwright') && Boolean(this.cfg.D365_BASE_URL);
-    if (this.mcpServers.includes('playwright') && this.cfg.AGENT_LEARN_PAGES !== false && !this.pageMap) {
+    const fnoHost = hostOf(this.cfg.D365_BASE_URL);
+    if (this.mcpServers.includes('playwright') && this.cfg.AGENT_LEARN_PAGES !== false && !this.pageMap && fnoHost) {
       try {
-        this.pageMap = await withCancellation(signal, () => PageMap.load(this.cfg.KB_DIR ?? './knowledge'));
+        this.pageMap = await withCancellation(signal, () => PageMap.load(this.cfg.KB_DIR ?? './knowledge', fnoHost));
       } catch (e) {
         signal?.throwIfAborted();
         console.warn(`[agent] page learning is off for this run: ${(e as Error).message}`);
@@ -977,6 +978,7 @@ export class AgentOrchestrator {
       const { res, text: first, denied } = await this.callWithRetries(server, toolName, args, ctx, fno, autoWait);
       if (denied) return this.refuseCall(call.name, denied, ctx);
       if (fno && this.tools.offSite) {
+        ctx.page.key = undefined;
         const note = this.clean(`${call.name}: the browser is on '${this.tools.offSite}', which this run may not use`, LIMITS.blockNote);
         ctx.policyBlocks.push(note);
         console.warn(`[guardrail] blocked ${note}`);
@@ -1583,8 +1585,14 @@ export class AgentOrchestrator {
    */
   private learnFromResult(toolName: string, args: Record<string, unknown>, text: string, ctx: DispatchContext): void {
     if (!this.pageMap) return;
+    // Another site can give its page the address and title of an F&O form: only what the F&O host shows is learned.
+    const urls = pageUrls(text);
+    if (toolName === 'browser_tabs' || urls.some((url) => hostOf(url) !== hostOf(this.cfg.D365_BASE_URL))) {
+      ctx.page.key = undefined;
+      return;
+    }
     const before = ctx.page.key;
-    const info = pageInfo(text);
+    const info = urls.length ? pageInfo(text) : undefined;
     const key = pageKey(info);
     if (info && key && key !== before) {
       this.pageMap.visit(info);

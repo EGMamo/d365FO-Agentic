@@ -171,7 +171,7 @@ const envSchema = z.object({
     .default('false')
     .transform((v) => v.toLowerCase() === 'true'),
   // F&O speed-ups: wait for the "Please wait" overlay after each action, drop anonymous wrapper nodes from page
-  // snapshots, and learn the locator of every control used per form (<KB_DIR>/pages.json) to reuse it later.
+  // snapshots, and learn the locator of every control used per form (<KB_DIR>/pages-<F&O host>.json) to reuse it later.
   AGENT_FNO_AUTO_WAIT: z
     .string()
     .default('true')
