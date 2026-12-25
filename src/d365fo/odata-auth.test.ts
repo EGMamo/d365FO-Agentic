@@ -38,6 +38,14 @@ describe('which data-access sign-in is used', () => {
     assert.throws(() => fnoOrigin(undefined), /No F&O address/);
   });
 
+  it('refuses a host name with anything but letters, digits, dots and hyphens', () => {
+    assert.equal(fnoOrigin('https://my-env.cloud.onebox.dynamics.com:8443/x'), 'https://my-env.cloud.onebox.dynamics.com:8443');
+    for (const url of ['https://a&calc&.example', 'https://a%26calc.example', "https://a'b.example", 'https://a;b.example', 'https://a$(b).example', 'https://a_b.example']) {
+      assert.throws(() => fnoOrigin(url), ODataSignInError, url);
+    }
+    assert.throws(() => fnoOrigin('not a url'), ODataSignInError);
+  });
+
   it('builds the source for the mode, and needs credentials for a password', () => {
     const cfg = { D365_BASE_URL: ORIGIN, PROFILE_ID: 'abc12345' } as AppConfig;
     assert.equal(createODataTokenSource({ ...cfg, D365_ODATA_AUTH: 'browser' }).mode, 'browser');

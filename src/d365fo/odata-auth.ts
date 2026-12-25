@@ -49,8 +49,15 @@ export function odataAuthMode(cfg: Pick<AppConfig, 'D365_ODATA_AUTH' | 'D365_STO
 /** The origin F&O is served from: the token is issued for it, and OData lives under it. */
 export function fnoOrigin(baseUrl: string | undefined): string {
   if (!baseUrl) throw new ODataSignInError('No F&O address is set (D365_BASE_URL).');
-  const url = new URL(baseUrl);
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new ODataSignInError('The F&O address (D365_BASE_URL) is not a valid address.');
+  }
   if (url.protocol !== 'https:') throw new ODataSignInError('The F&O address must be https.');
+  // The host becomes part of a command line for the Azure CLI, and a URL allows more in it than a real host name has.
+  if (!/^[a-z0-9.-]+$/i.test(url.hostname)) throw new ODataSignInError('The host name of the F&O address may contain only letters, digits, dots and hyphens.');
   return url.origin;
 }
 
