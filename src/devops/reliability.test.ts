@@ -11,7 +11,7 @@ import { matchResultIds } from './publication.js';
 const original = globalThis.fetch;
 afterEach(() => { globalThis.fetch = original; });
 const client = new AzureDevOpsClient({
-  AZDO_ORG_URL: 'https://offline.invalid', AZDO_PROJECT: 'demo', AZDO_AUTH: 'pat', AZDO_PAT: 'fixture',
+  AZDO_ORG_URL: 'https://offline.invalid', AZDO_PROJECT: 'demo', AZDO_AUTH: 'pat', AZDO_PAT: 'fixture', AZDO_TRUSTED_HOST: 'offline.invalid',
   AZDO_HTTP_MAX_RETRIES: 2, AZDO_HTTP_TIMEOUT_MS: 500, AZDO_HTTP_RETRY_BASE_MS: 1,
 } as AppConfig);
 

@@ -22,7 +22,7 @@ it('Tests and Chat read the same Azure DevOps suite through the existing REST cl
   await new Promise<void>((resolve) => remote.listen(0, '127.0.0.1', resolve));
   const home = await mkdtemp(join(tmpdir(), 'devops-selection-'));
   const store = new ProfileStore(home);
-  await store.write('UAT', [{ key: 'AZDO_ORG_URL', value: `http://127.0.0.1:${(remote.address() as AddressInfo).port}/org` }, { key: 'AZDO_PROJECT', value: 'Finance' }, { key: 'AZDO_PAT', value: 'fake-test-pat' }], 'create');
+  await store.write('UAT', [{ key: 'AZDO_ORG_URL', value: `http://127.0.0.1:${(remote.address() as AddressInfo).port}/org` }, { key: 'AZDO_PROJECT', value: 'Finance' }, { key: 'AZDO_PAT', value: 'fake-test-pat' }, { key: 'AZDO_TRUSTED_HOST', value: '127.0.0.1' }], 'create');
   await store.setActive('UAT');
   const server = await startUiServer({ home, port: 0, childEnv: () => ({}) });
   try {
