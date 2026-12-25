@@ -121,7 +121,7 @@ const SCENARIOS: Scenario[] = [
     id: 'pass-missing-step', expect: 'blocked', testCase: createSupplier,
     note: 'A required action was never reported, so the case cannot pass.',
     browser: supplierPage([`text "Supplier FAB-0042 saved" [ref=e40]`]),
-    turns: [navigate('VendTableListPage'), snapshot(), step(2, 'passed', { observed: 'saved', verified: true }), finish('passed')],
+    turns: [navigate('VendTableListPage'), snapshot(), step(2, 'passed', { observed: 'Shows "Supplier FAB-0042 saved"', verified: true }), finish('passed')],
   },
   {
     id: 'preflight-missing-data', expect: 'blocked', testCase: withPlaceholder,
@@ -185,6 +185,12 @@ const SCENARIOS: Scenario[] = [
     turns: [navigate('VendTableListPage'), click('New', 'e12'), step(1, 'passed'), begin(2),
       call('d365_odata_query', { entity: 'VendorsV2', filter: "VendorAccountNumber eq 'FAB-0042'", select: 'VendorAccountNumber,VendorOrganizationName' }),
       step(2, 'passed', { observed: 'VendorsV2 returns FAB-0042 Fabrikam Supplies', verified: true }), finish('passed')],
+  },
+  {
+    id: 'pass-quote-not-on-page', expect: 'blocked', testCase: createSupplier,
+    note: 'The model marks the result verified, but what it quotes was never on the page: not a pass.',
+    turns: [navigate('VendTableListPage'), step(1, 'passed'), begin(2), snapshot(),
+      step(2, 'passed', { observed: 'Shows "Supplier FAB-0042 saved"', verified: true }), finish('passed')],
   },
 ];
 

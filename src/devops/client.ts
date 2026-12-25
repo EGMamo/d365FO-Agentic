@@ -7,6 +7,7 @@ import { assertPublishable } from '../core/verdict.js';
 import type { AzurePoint, TestCase, TestResult } from '../testing/types.js';
 import { fetchWithResilience } from '../utils/http.js';
 import { AzureCliTokenSource, azdoAuthMode, type AzRunner } from './auth.js';
+import { azdoAddressProblem } from './host.js';
 import { decodeEntities } from './entities.js';
 import { isTraceFile } from '../mcp/playwright-trace.js';
 import { applyToSteps, mapSharedParameterData, mergeParameterValues, parseParameterData, renderDataSource, renderParameters, sharedParameterMapping, DATASOURCE_FIELD, PARAMETERS_FIELD, type ParameterData } from './parameters.js';
@@ -38,6 +39,8 @@ export class AzureDevOpsClient {
     this.orgUrl = cfg.AZDO_ORG_URL.replace(/\/$/, '');
     this.project = cfg.AZDO_PROJECT;
     this.usesPat = azdoAuthMode(cfg) === 'pat';
+    const problem = azdoAddressProblem(cfg.AZDO_ORG_URL, azdoAuthMode(cfg), cfg.AZDO_TRUSTED_HOST);
+    if (problem) throw new Error(problem);
     if (this.usesPat) {
       if (!cfg.AZDO_PAT) throw new Error('AZDO_AUTH=pat needs a personal access token (AZDO_PAT). Or clear it to sign in with your Microsoft account.');
       const basic = 'Basic ' + Buffer.from(`:${cfg.AZDO_PAT}`).toString('base64');
@@ -546,7 +549,8 @@ export class AzureDevOpsClient {
 export function worstOutcome(rows: TestResult[]): TestResult['outcome'] {
   if (rows.some((r) => r.outcome === 'failed')) return 'failed';
   if (rows.some((r) => r.outcome === 'blocked')) return 'blocked';
-  if (rows.every((r) => r.outcome === 'skipped')) return 'skipped';
+  // A row that did not run says nothing, so the case as a whole has not passed.
+  if (rows.some((r) => r.outcome === 'skipped')) return 'skipped';
   return 'passed';
 }
 

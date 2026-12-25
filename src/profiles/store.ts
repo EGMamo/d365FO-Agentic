@@ -3,6 +3,7 @@ import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'no
 import { join } from 'node:path';
 import dotenv from 'dotenv';
 import { SECRET_NAME } from '../config/dotenv-check.js';
+import { addressBound, hostOf } from '../d365fo/environment.js';
 import { ProfileError } from './errors.js';
 import { profilesDir, stateFile } from './paths.js';
 import { isSealed, SecretBox } from './secrets.js';
@@ -71,6 +72,40 @@ export function checkEntries(entries: unknown): ProfileEntry[] {
     if (value.length > MAX_VALUE) throw new ProfileError(`${key}: value is too long.`);
     seen.add(key);
     return { key, value };
+  });
+}
+
+/** The address each saved secret is sent to, and where that is when none is set. */
+const SENT_TO: Record<string, { address: string; standard?: string }> = {
+  ANTHROPIC_API_KEY: { address: 'ANTHROPIC_BASE_URL', standard: 'https://api.anthropic.com' },
+  ANTHROPIC_AUTH_TOKEN: { address: 'ANTHROPIC_BASE_URL', standard: 'https://api.anthropic.com' },
+  AZDO_PAT: { address: 'AZDO_ORG_URL' },
+};
+
+function originOf(address: string | undefined): string | undefined {
+  const value = address?.trim();
+  if (!value) return undefined;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Puts the saved value back for each secret that came back as MASK. One whose address moved to another server is
+ * refused: whoever changes where a secret is sent has to know it.
+ */
+export function keepSaved(entries: ProfileEntry[], saved: ReadonlyMap<string, string>): ProfileEntry[] {
+  const next = new Map(entries.map((e) => [e.key, e.value]));
+  return entries.map((e) => {
+    if (e.value !== MASK || !isSecretKey(e.key)) return e;
+    const value = saved.get(e.key) ?? '';
+    const sent = SENT_TO[e.key];
+    if (value && sent && (originOf(saved.get(sent.address)) ?? sent.standard) !== (originOf(next.get(sent.address)) ?? sent.standard)) {
+      throw new ProfileError(`Enter ${e.key} again: its address changed, and a saved secret is not sent to a new one.`);
+    }
+    return { key: e.key, value };
   });
 }
 
@@ -191,8 +226,11 @@ export class ProfileStore {
     return order.map((key) => ({ key, value: parsed[key] }));
   }
 
-  /** Creates or replaces a profile. A secret sent back as MASK keeps the value already stored. */
-  async write(name: string, entries: unknown, mode: 'create' | 'replace'): Promise<void> {
+  /**
+   * Creates or replaces a profile. A secret sent back as MASK keeps the value already stored. When the F&O address
+   * moves to another host, settings that were only confirmed for the old one are cleared; returns which.
+   */
+  async write(name: string, entries: unknown, mode: 'create' | 'replace'): Promise<{ cleared: string[] }> {
     validateName(name);
     const checked = checkEntries(entries);
     const existing = await this.find(name);
@@ -201,13 +239,15 @@ export class ProfileStore {
     const stored = existing ?? name;
     const old = existing ? new Map((await this.stored(stored)).map((e) => [e.key, e.value])) : new Map<string, string>();
     const id = old.get(ID_KEY) && ID.test(old.get(ID_KEY)!) ? old.get(ID_KEY)! : newId();
+    const oldHost = hostOf(old.get('D365_BASE_URL'));
+    const moved = oldHost !== undefined && oldHost !== hostOf(checked.find((e) => e.key === 'D365_BASE_URL')?.value);
+    const cleared = moved ? checked.filter((e) => addressBound(e.key, e.value) && e.value === old.get(e.key)).map((e) => e.key) : [];
     const final = [
-      ...checked.filter((e) => e.key !== ID_KEY),
+      ...keepSaved(checked, old).filter((e) => e.key !== ID_KEY && !cleared.includes(e.key)),
       { key: ID_KEY, value: id },
-    ]
-      .map((e) => (e.value === MASK && isSecretKey(e.key) ? { key: e.key, value: old.get(e.key) ?? '' } : e))
-      .filter((e) => !(isSecretKey(e.key) && e.value === MASK));
+    ];
     await this.save(stored, await this.sealed(final));
+    return { cleared };
   }
 
   async delete(name: string): Promise<void> {

@@ -56,6 +56,9 @@ const envSchema = z.object({
     .optional(),
   AZDO_ORG_URL: z.string().optional(),
   AZDO_PROJECT: z.string().optional(),
+  // The host of your own Azure DevOps Server. Without it a token is sent only to Microsoft's Azure DevOps addresses.
+  // Not read from a working folder's .env: that file can name the address, so it cannot also vouch for it.
+  AZDO_TRUSTED_HOST: z.string().transform((v) => v.trim().toLowerCase() || undefined).optional(),
   AZDO_PAT: z.string().optional(),
   // How to sign in to Azure DevOps: `pat` (AZDO_PAT) or `azure-cli` (the Microsoft account of `az login`).
   // Unset: the token when one is set, otherwise the Azure CLI sign-in.
@@ -168,7 +171,7 @@ const envSchema = z.object({
     .default('false')
     .transform((v) => v.toLowerCase() === 'true'),
   // F&O speed-ups: wait for the "Please wait" overlay after each action, drop anonymous wrapper nodes from page
-  // snapshots, and learn the locator of every control used per form (<KB_DIR>/pages.json) to reuse it later.
+  // snapshots, and learn the locator of every control used per form (<KB_DIR>/pages-<F&O host>.json) to reuse it later.
   AGENT_FNO_AUTO_WAIT: z
     .string()
     .default('true')
@@ -238,6 +241,8 @@ const envSchema = z.object({
 });
 
 export type AppConfig = z.infer<typeof envSchema>;
+/** Every variable the configuration reads. */
+export const CONFIG_NAMES = Object.keys(envSchema.shape);
 
 let cached: AppConfig | undefined;
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
-import { AZDO_RESOURCE, AzureCliTokenSource, azdoAuthMode, azLogin, azTokenProblem, type AzRunner } from './auth.js';
+import { AZDO_RESOURCE, AzureCliTokenSource, azdoAuthMode, azLogin, azTokenProblem, runAz, type AzRunner } from './auth.js';
 import { AzureDevOpsClient } from './client.js';
 import type { AppConfig } from '../config/index.js';
 
@@ -32,6 +32,15 @@ describe('Azure CLI tokens', () => {
     assert.match(azTokenProblem({ code: 1, stdout: '', stderr: "ERROR: Please run 'az login' to setup account." }), /not signed in[\s\S]*devops-login/);
     const az: AzRunner = async () => ({ code: 1, stdout: '', stderr: "ERROR: Please run 'az login' to setup account." });
     await assert.rejects(new AzureCliTokenSource(undefined, az).token(), /not signed in/);
+  });
+
+  it('starts az only with plain arguments', async () => {
+    for (const bad of ['https://a&calc.example', 'a b', '%PATH%', 'a^b', '"x"', 'a|b', '', 'a\n']) {
+      const res = await runAz(['account', 'get-access-token', '--resource', bad]);
+      assert.equal(res.code, null, bad);
+      assert.match(res.stderr, /not passed to the Azure CLI/, bad);
+      assert.equal(res.missing, undefined);
+    }
   });
 
   it('refuses a tenant value that is not an id or domain, before running az', async () => {

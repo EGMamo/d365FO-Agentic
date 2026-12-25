@@ -38,6 +38,10 @@ AZDO_TEST_SUITE_ID=5678
 
 `--plan` and `--suite` on `discover` and `run` override the plan and suite ids; Planned results retain their original plan and Azure project. For local cases you can choose a plan with `upload --plan`. Read requests time out after `AZDO_HTTP_TIMEOUT_MS` (default 60 s) and are retried up to `AZDO_HTTP_MAX_RETRIES` times (default 3) with a backoff starting at `AZDO_HTTP_RETRY_BASE_MS` (default 800 ms).
 
+The sign-in is sent only to `https://dev.azure.com` and `https://*.visualstudio.com`. For your own Azure DevOps Server, use a personal access token and name the server in `AZDO_TRUSTED_HOST` (in the app: **Azure DevOps**, **Advanced**, **Own server host**; for the CLI: a real environment variable, since a `.env` in the working folder cannot set it).
+
+A `.env` in the working folder can come from someone else, so only the app's own settings and the proxy are read from it; the CLI names what it ignored. An environment saved in the app is read in full.
+
 ## Test cases
 
 The agent lists the suite's test cases from `Plans/<planId>/Suites/<suiteId>/testcases`, then reads the work items' title, area path, tags (split on `;`), priority and `Microsoft.VSTS.TCM.Steps`. Each step's first parameterized string becomes the action and the second the expected result. Nested `compref` shared steps are expanded, retaining action paths and shared-step metadata, with bounded batched reads and caching. Unreadable or recursive shared steps become an explicit case problem and block the case before model/browser execution. If the field has no `<step>` elements (for example plain text), the parser falls back to one step per line, without expected results.

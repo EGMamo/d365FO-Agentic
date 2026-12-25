@@ -70,13 +70,18 @@ describe('production guard', () => {
 });
 
 describe('checkNavigation', () => {
-  it('allows the F&O host and Microsoft sign-in pages', () => {
+  it('allows the F&O host', () => {
     assert.equal(checkNavigation(cfg, BASE), undefined);
     assert.equal(checkNavigation(cfg, `${BASE}/?mi=SalesTableListPage`), undefined);
-    assert.equal(checkNavigation(cfg, 'https://login.microsoftonline.com/common/oauth2/authorize'), undefined);
-    assert.equal(checkNavigation(cfg, 'https://contoso.b2clogin.microsoftonline.com/x'), undefined);
     assert.equal(checkNavigation(cfg, 'about:blank'), undefined);
     assert.equal(checkNavigation(cfg, 'contoso-uat.sandbox.operations.dynamics.com/'), undefined, 'bare host gets https://');
+  });
+
+  it('does not open a Microsoft sign-in page on request: F&O asks for the sign-in itself', () => {
+    for (const url of ['https://login.microsoftonline.com/common/oauth2/authorize?client_id=1', 'https://contoso.b2clogin.microsoftonline.com/x', 'https://login.live.com/']) {
+      assert.match(checkNavigation(cfg, url) ?? '', /open the F&O address/i, url);
+    }
+    assert.equal(checkNavigation({ ...cfg, AGENT_ALLOWED_HOSTS: ['login.microsoftonline.com'] }, 'https://login.microsoftonline.com/common'), undefined, 'allowed by name');
   });
 
   it('refuses other hosts, including lookalikes and userinfo tricks', () => {
@@ -110,9 +115,10 @@ describe('checkNavigation', () => {
     assert.match(checkNavigation(cfg, `${BASE}/?cmp=USMF`, 'DEMF') ?? '', /USMF.*'DEMF'/);
   });
 
-  it('with no configured host, only sign-in pages and extras pass', () => {
+  it('with no configured host, only extras pass', () => {
     const none = { D365_BASE_URL: undefined, D365_COMPANY: 'USMF' };
-    assert.equal(checkNavigation(none, 'https://login.microsoftonline.com/'), undefined);
+    assert.equal(checkNavigation({ ...none, AGENT_ALLOWED_HOSTS: ['a.example'] }, 'https://a.example/'), undefined);
+    assert.ok(checkNavigation(none, 'https://login.microsoftonline.com/'));
     assert.match(checkNavigation(none, BASE) ?? '', /not allowed/);
   });
 });

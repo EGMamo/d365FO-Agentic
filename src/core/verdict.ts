@@ -43,9 +43,10 @@ export function unverifiedSteps(tc: TestCase, steps: StepResult[]): number[] {
  * The model's failed or blocked verdict made to agree with its step verdicts. "failed" claims a product defect: when
  * no step failed and a step was blocked, the case is blocked. (With no step verdicts at all there is nothing to judge
  * by, so the model's word stands.) And a case with a failed step is failed, even when the model called it blocked
- * because a later step could not run, so the defect is not hidden among data problems.
+ * because a later step could not run, so the defect is not hidden among data problems. A live case is never "skipped":
+ * that word would let it end without a verdict, so it is failed or blocked like any other. `said` is the model's reason.
  */
-export function rollupOutcome(outcome: StepStatus, steps: StepResult[]): { outcome: StepStatus; errorMessage?: string } {
+export function rollupOutcome(outcome: StepStatus, steps: StepResult[], said?: string): { outcome: StepStatus; errorMessage?: string } {
   const failed = steps.filter((s) => s.status === 'failed').sort((a, b) => a.index - b.index);
   const blocked = steps.filter((s) => s.status === 'blocked').sort((a, b) => a.index - b.index);
   const detail = (s: StepResult): string => s.errorMessage ?? s.observed ?? 'no details were reported';
@@ -55,8 +56,14 @@ export function rollupOutcome(outcome: StepStatus, steps: StepResult[]): { outco
       errorMessage: `Not counted as failed: no step failed. Step ${blocked[0].index} blocked${blocked[0].cause ? ` (${blocked[0].cause})` : ''}: ${detail(blocked[0])}`,
     };
   }
-  if (outcome === 'blocked' && failed.length) {
+  if ((outcome === 'blocked' || outcome === 'skipped') && failed.length) {
     return { outcome: 'failed', errorMessage: `Step ${failed.map((s) => s.index).join(', ')} failed: ${detail(failed[0])}` };
+  }
+  if (outcome === 'skipped') {
+    return {
+      outcome: 'blocked',
+      errorMessage: `Not counted as skipped: the case was started, so its steps decide.${blocked.length ? ` Step ${blocked[0].index} blocked: ${detail(blocked[0])}` : said ? ` The AI said: ${said}` : ' The AI ended it as skipped without a reason.'}`,
+    };
   }
   return { outcome };
 }

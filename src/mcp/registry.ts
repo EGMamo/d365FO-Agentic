@@ -12,12 +12,24 @@ import { createODataTokenSource, fnoOrigin } from '../d365fo/odata-auth.js';
 export function d365McpSpec(cfg: AppConfig): McpServerSpec | undefined {
   if (cfg.AGENT_D365_MCP === false || !cfg.D365_BASE_URL) return undefined;
   try {
-    const url = cfg.D365_MCP_URL ?? `${fnoOrigin(cfg.D365_BASE_URL)}/mcp`;
+    const origin = fnoOrigin(cfg.D365_BASE_URL);
+    const url = cfg.D365_MCP_URL ?? `${origin}/mcp`;
+    if (!receivesFnoToken(url, origin)) throw new Error('D365_MCP_URL must be an https address on the F&O host or another Dynamics 365 host (*.dynamics.com), because the F&O sign-in is sent there.');
     const source = createODataTokenSource(cfg);
     return { name: 'd365', transport: 'http', url, token: (signal) => source.token(signal) };
   } catch (e) {
     console.warn(`[agent] the F&O MCP server is off for this run: ${(e as Error).message}`);
     return undefined;
+  }
+}
+
+/** Whether the F&O access token may be sent to this address: the F&O host itself, or a Dynamics 365 host of Microsoft. */
+function receivesFnoToken(address: string, fno: string): boolean {
+  try {
+    const url = new URL(address);
+    return url.protocol === 'https:' && !url.username && !url.password && (url.origin === fno || /\.dynamics\.(?:com|cn|us|de)$/.test(url.hostname));
+  } catch {
+    return false;
   }
 }
 

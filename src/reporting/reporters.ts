@@ -114,6 +114,8 @@ function toHtml(results: TestResult[]): string {
   }${r.timeouts?.length ? `<div class="guard">Timed out ${r.timeouts.length} time(s):<br>${r.timeouts.map(xmlEscape).join('<br>')}</div>` : ''}${
     r.steps.some((st) => st.verified === false) ? `<div class="guard">Unverified step(s): ${r.steps.filter((st) => st.verified === false).map((st) => st.index).join(', ')}</div>` : ''
   }${
+    r.steps.some((st) => st.verified) && r.executionMode !== 'replay' ? '<div class="data">Expected results judged by the AI. The run checked only that the quoted text was on the page or in the data.</div>' : ''
+  }${
     r.data && Object.keys(r.data).length ? `<div class="data">Recorded values:<br>${Object.entries(r.data).map(([k, v]) => `${xmlEscape(k)} = ${xmlEscape(v)}`).join('<br>')}</div>` : ''
   }${
     r.menuItems?.length ? `<div class="data">Menu items opened:<br>${r.menuItems.map(xmlEscape).join('<br>')}</div>` : ''

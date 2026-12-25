@@ -708,7 +708,7 @@ describe('reading the page again', () => {
   };
 
   it('runs the same snapshot again after a click changed the page', async () => {
-    const called = await run([call('1', 'browser_snapshot'), call('2', 'browser_snapshot'), call('3', 'browser_press_key', { key: 'Enter' }), call('4', 'browser_snapshot'), finish]);
+    const called = await run([call('1', 'browser_snapshot'), call('2', 'browser_snapshot'), call('3', 'browser_press_key', { key: 'Alt+N' }), call('4', 'browser_snapshot'), finish]);
     assert.deepEqual(called.filter((t) => t === 'browser_snapshot').length, 2);
     assert.ok(called.includes('browser_press_key'));
   });

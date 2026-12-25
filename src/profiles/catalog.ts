@@ -182,4 +182,12 @@ export const FIELD_CATALOG: FieldSpec[] = [
     advanced: true,
   },
   { group: 'Azure DevOps', key: 'AZDO_TENANT_ID', label: 'Microsoft tenant', advanced: true },
+  {
+    group: 'Azure DevOps',
+    key: 'AZDO_TRUSTED_HOST',
+    label: 'Own server host',
+    placeholder: 'tfs.contoso.com',
+    advanced: true,
+    help: 'Only for your own Azure DevOps Server, with a personal access token. Without it, the token is sent only to dev.azure.com and visualstudio.com.',
+  },
 ];

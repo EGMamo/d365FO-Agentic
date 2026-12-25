@@ -1,4 +1,6 @@
 import type { AppConfig } from '../config/index.js';
+import { hostOf, isSignInHost } from '../d365fo/environment.js';
+import { pageUrls } from '../mcp/playwright-response.js';
 
 /**
  * Per-attempt run limits that stop a test from burning time and tokens on something that cannot succeed:
@@ -278,12 +280,26 @@ const BAD_CREDENTIALS_PATTERN =
   /AADSTS\d{4,6}|your account or password is incorrect|that password is incorrect|account (?:has been|is) locked|password has expired|enter a valid (?:email|username)/i;
 
 /** Text of a Playwright result that shows the sign-in needs a person or the credentials were refused. */
-export function detectAuthProblem(text: string): { kind: 'mfa' | 'credentials'; evidence: string } | undefined {
+export function detectAuthProblem(text: string): AuthProblem | undefined {
   const mfa = MFA_PATTERN.exec(text);
   if (mfa) return { kind: 'mfa', evidence: mfa[0] };
   const bad = BAD_CREDENTIALS_PATTERN.exec(text);
   if (bad) return { kind: 'credentials', evidence: bad[0] };
   return undefined;
+}
+
+export interface AuthProblem {
+  kind: 'mfa' | 'credentials' | 'consent';
+  evidence: string;
+}
+
+const CONSENT_PATTERN = /permissions? requested|need admin approval|approval required|wants to access|would like to:/i;
+
+/** A Microsoft page that asks to grant an application access to the account, which only a person may decide. */
+export function consentAsked(text: string): AuthProblem | undefined {
+  if (!pageUrls(text).some((url) => isSignInHost(hostOf(url) ?? ''))) return undefined;
+  const hit = CONSENT_PATTERN.exec(text);
+  return hit ? { kind: 'consent', evidence: hit[0] } : undefined;
 }
 
 const NOT_FOUND_PATTERN =
@@ -305,18 +321,6 @@ export function normalizeTarget(url: string): string {
   } catch {
     return url.trim();
   }
-}
-
-const DESTRUCTIVE_LABEL = /\b(delete|remove|purge|void|wipe|truncate|erase|discard)\b/i;
-
-/** Returns why a click is refused because it would destroy data, or undefined when it is not destructive. */
-export function destructiveClick(tool: string, args: Record<string, unknown>): string | undefined {
-  if (tool !== 'browser_click') return undefined;
-  // A target can be a locator such as getByTestId('SystemDefinedDeleteButton'): split camel case so control names are checked too.
-  const target = typeof args.target === 'string' ? args.target.replace(/([a-z])([A-Z])/g, '$1 $2') : '';
-  const label = [args.element, args.text, args.name, target].filter((v): v is string => typeof v === 'string' && v !== '').join(' ');
-  const hit = DESTRUCTIVE_LABEL.exec(label);
-  return hit ? `clicking "${label.slice(0, 80)}" looks destructive ("${hit[0]}")` : undefined;
 }
 
 export class AttemptGuard {
@@ -386,7 +390,14 @@ export class AttemptGuard {
     return undefined;
   }
 
-  authStop(problem: { kind: 'mfa' | 'credentials'; evidence: string }): RunStop | undefined {
+  authStop(problem: AuthProblem): RunStop | undefined {
+    if (problem.kind === 'consent') {
+      return {
+        reason: 'auth',
+        retryable: false,
+        message: `Agent stopped: the sign-in asks to grant an application access to the test account ("${problem.evidence}"). The agent does not decide that. Sign in once yourself with \`session-login\`, check what is asked, and set D365_STORAGE_STATE.`,
+      };
+    }
     if (this.cfg.AGENT_STOP_ON_AUTH_FAILURE === false) return undefined;
     return {
       reason: 'auth',

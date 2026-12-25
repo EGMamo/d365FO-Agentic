@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { environmentForChild } from '../config/load-env.js';
-import { startUiServer, type RunningUi, type ToolActionApproval } from './server.js';
+import { findRunningUi, startUiServer, type RunningUi, type ToolActionApproval } from './server.js';
 import { MASK, ProfileStore } from '../profiles/store.js';
+import { serverFile, tokenFile } from '../profiles/paths.js';
 import { RunHistory } from './history.js';
 import { TestCaseFiles } from '../testing/store.js';
 import { chatToolCatalog } from './chat/catalog.js';
@@ -22,7 +23,7 @@ it('Tests and Chat read the same Azure DevOps suite through the existing REST cl
   await new Promise<void>((resolve) => remote.listen(0, '127.0.0.1', resolve));
   const home = await mkdtemp(join(tmpdir(), 'devops-selection-'));
   const store = new ProfileStore(home);
-  await store.write('UAT', [{ key: 'AZDO_ORG_URL', value: `http://127.0.0.1:${(remote.address() as AddressInfo).port}/org` }, { key: 'AZDO_PROJECT', value: 'Finance' }, { key: 'AZDO_PAT', value: 'fake-test-pat' }], 'create');
+  await store.write('UAT', [{ key: 'AZDO_ORG_URL', value: `http://127.0.0.1:${(remote.address() as AddressInfo).port}/org` }, { key: 'AZDO_PROJECT', value: 'Finance' }, { key: 'AZDO_PAT', value: 'fake-test-pat' }, { key: 'AZDO_TRUSTED_HOST', value: '127.0.0.1' }], 'create');
   await store.setActive('UAT');
   const server = await startUiServer({ home, port: 0, childEnv: () => ({}) });
   try {
@@ -53,7 +54,7 @@ it('discovers models from the configured endpoint, keeping masked secrets out of
   });
   const auth = { cookie: `d365fo_ui=${server.token}`, 'x-requested-with': 'd365fo-ui', 'content-type': 'application/json' };
   try {
-    const saved = await fetch(server.url + 'api/ai', { method: 'PUT', headers: auth, body: JSON.stringify({ entries: [{ key: 'ANTHROPIC_AUTH_TOKEN', value: 'local-token' }] }) });
+    const saved = await fetch(server.url + 'api/ai', { method: 'PUT', headers: auth, body: JSON.stringify({ entries: [{ key: 'ANTHROPIC_AUTH_TOKEN', value: 'local-token' }, { key: 'ANTHROPIC_BASE_URL', value: 'http://127.0.0.1:11434' }] }) });
     assert.equal(saved.status, 200);
     const r = await fetch(server.url + 'api/ai/models', {
       method: 'POST',
@@ -68,6 +69,10 @@ it('discovers models from the configured endpoint, keeping masked secrets out of
     assert.equal(r.status, 200);
     assert.deepEqual(((await r.json()) as { models: string[] }).models, ['qwen2.5:7b', 'llama3.1:8b']);
     assert.deepEqual(seen, [{ format: 'openai', url: 'http://127.0.0.1:11434/v1', token: 'local-token' }]);
+    const moved = await fetch(server.url + 'api/ai/models', { method: 'POST', headers: auth, body: JSON.stringify({ entries: [{ key: 'ANTHROPIC_BASE_URL', value: 'https://other.example/v1' }, { key: 'ANTHROPIC_AUTH_TOKEN', value: MASK }] }) });
+    assert.equal(moved.status, 400, 'the saved token does not go to another address');
+    assert.match(await moved.text(), /enter .* again/i);
+    assert.equal(seen.length, 1);
     const bad = await fetch(server.url + 'api/ai/models', { method: 'POST', headers: auth, body: JSON.stringify({ entries: [{ key: 'LLM_API_FORMAT', value: 'openai' }, { key: 'ANTHROPIC_BASE_URL', value: 'http://remote.example/v1' }] }) });
     assert.equal(bad.status, 400, 'a remote plain-HTTP address is refused before any request');
   } finally {
@@ -76,6 +81,7 @@ it('discovers models from the configured endpoint, keeping masked secrets out of
 });
 
 let ui: RunningUi;
+let uiHome = '';
 let cookie = '';
 
 interface Reply { status: number; headers: Record<string, unknown>; body: string }
@@ -99,12 +105,67 @@ function call(method: string, path: string, opts: { body?: unknown; headers?: Re
 const json = (r: Reply): any => JSON.parse(r.body);
 
 before(async () => {
-  ui = await startUiServer({ home: await mkdtemp(join(tmpdir(), 'ui-')), port: 0 });
+  uiHome = await mkdtemp(join(tmpdir(), 'ui-'));
+  ui = await startUiServer({ home: uiHome, port: 0 });
   const r = await call('GET', `/?token=${ui.token}`, { auth: false });
   assert.equal(r.status, 302);
   cookie = String(r.headers['set-cookie']).split(';')[0];
 });
 after(() => ui.close());
+
+describe('finding an app that is already running', () => {
+  const listen = async (answer: (url: URL) => unknown) => {
+    const other = createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(answer(new URL(req.url ?? '/', 'http://x')))); });
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve));
+    return { port: (other.address() as AddressInfo).port, close: () => new Promise<void>((resolve) => other.close(() => resolve())) };
+  };
+
+  it('returns the address of the app started from this home', async () => {
+    assert.equal(await findRunningUi(uiHome), ui.openUrl);
+  });
+
+  it('does not give the token to another program on the port, not even one that passes the question on', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'ui-squat-'));
+    const app = await startUiServer({ home, port: 0, childEnv: () => ({}) });
+    const file = serverFile(home);
+    const asked: string[] = [];
+    const relay = createServer((req, res) => {
+      asked.push(req.url ?? '');
+      void fetch(`http://127.0.0.1:${app.port}${req.url}`).then(async (r) => res.end(await r.text()));
+    });
+    await new Promise<void>((resolve) => relay.listen(0, '127.0.0.1', resolve));
+    const plain = await listen(() => ({ app: 'd365fo-agent-ui' }));
+    try {
+      for (const port of [plain.port, (relay.address() as AddressInfo).port]) {
+        await writeFile(file, JSON.stringify({ port }));
+        assert.equal(await findRunningUi(home), undefined);
+      }
+      assert.equal(asked.length, 1);
+      assert.ok(!asked[0].includes(app.token));
+    } finally {
+      await plain.close();
+      await new Promise<void>((resolve) => relay.close(() => resolve()));
+      await app.close();
+    }
+  });
+
+  it('uses a new token at each start, for as long as the browser is open', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'ui-token-'));
+    const first = await startUiServer({ home, port: 0, childEnv: () => ({}) });
+    const signedIn = await fetch(first.openUrl, { redirect: 'manual' });
+    assert.doesNotMatch(signedIn.headers.get('set-cookie') ?? 'Max-Age', /Max-Age|Expires/i);
+    await first.close();
+    const second = await startUiServer({ home, port: 0, childEnv: () => ({}) });
+    try {
+      assert.notEqual(second.token, first.token);
+      assert.equal(second.toolToken, first.toolToken, 'integrations stay connected');
+      assert.equal((await fetch(`${second.url}api/state`, { headers: { cookie: `d365fo_ui=${first.token}` } })).status, 403);
+      if (process.platform !== 'win32') assert.equal((await stat(tokenFile(home))).mode & 0o077, 0);
+    } finally {
+      await second.close();
+    }
+  });
+});
 
 describe('settings web server', () => {
   it('listens on the loopback address only', () => {

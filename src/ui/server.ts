@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -10,7 +10,7 @@ import { defaultRepoRoot } from '../runtime/paths.js';
 import { FIELD_CATALOG, GROUP_INFO, PROVIDER_LABELS } from '../profiles/catalog.js';
 import { FAILURE_CATEGORY_HINTS } from '../testing/triage.js';
 import { serverFile, tokenFile, legacyToolTokenFile, toolTokenFile } from '../profiles/paths.js';
-import { ID as PROFILE_ID, ID_KEY, isSecretKey, MASK, ProfileError, ProfileStore, type ProfileEntry } from '../profiles/store.js';
+import { ID as PROFILE_ID, ID_KEY, isSecretKey, keepSaved, MASK, ProfileError, ProfileStore, type ProfileEntry } from '../profiles/store.js';
 import { AiSettings, isAllowedApiUrl } from '../profiles/ai.js';
 import { publicationBlock } from '../core/verdict.js';
 import { discoverTestCases } from '../core/runner.js';
@@ -162,20 +162,11 @@ export interface RunningUi {
   close: () => Promise<void>;
 }
 
-async function loadOrCreate(home: string, file: string): Promise<string> {
-  try {
-    const t = (await readFile(file, 'utf8')).trim();
-    if (t.length >= 32) return t;
-  } catch {
-    /* create below */
-  }
-  const token = randomBytes(24).toString('hex');
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  await writeFile(file, token, { mode: 0o600 });
-  return token;
+/** What the running app answers a challenge with. It proves the app knows the token, on this port, without showing it. */
+function healthProof(token: string, challenge: string, port: number): string {
+  return createHmac('sha256', token).update(`${challenge}:${port}`).digest('hex');
 }
 
-export const loadOrCreateToken = (home: string): Promise<string> => loadOrCreate(home, tokenFile(home));
 /** The key external integration clients send to the tool routes. Delete the file and restart to rotate it. */
 export const loadOrCreateToolToken = async (home: string): Promise<string> => {
   const file = toolTokenFile(home);
@@ -198,7 +189,10 @@ export const loadOrCreateToolToken = async (home: string): Promise<string> => {
   } catch {
     /* no previous token */
   }
-  return loadOrCreate(home, file);
+  const token = randomBytes(24).toString('hex');
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  await writeFile(file, token, { mode: 0o600 });
+  return token;
 };
 
 const same = (a: string, b: string): boolean => {
@@ -312,14 +306,12 @@ async function defaultModelLister(cfg: AppConfig): Promise<ModelListing> {
 
 /** The AI fields from the form, with masked secrets replaced by what is already saved. */
 function aiEntriesForConfig(posted: unknown, saved: Array<{ key: string; value: string }>): Array<{ key: string; value: string }> {
-  const previous = new Map(saved.map((e) => [e.key, e.value]));
   if (!Array.isArray(posted)) return saved;
-  return posted.flatMap((raw) => {
+  const entries = posted.flatMap((raw) => {
     const entry = raw as { key?: unknown; value?: unknown };
-    if (typeof entry.key !== 'string') return [];
-    const value = typeof entry.value === 'string' ? entry.value : '';
-    return [{ key: entry.key, value: value === MASK ? (previous.get(entry.key) ?? '') : value }];
+    return typeof entry.key === 'string' ? [{ key: entry.key, value: typeof entry.value === 'string' ? entry.value : '' }] : [];
   });
+  return keepSaved(entries, new Map(saved.map((e) => [e.key, e.value])));
 }
 
 export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
@@ -330,7 +322,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   for (const problem of [...await ai.protectAll(), ...await store.protectAll(), ...await protectStoredSecrets(opts.home, secrets)]) console.warn(`[settings] ${problem}`);
   /** A command the app started may have written a renewed data-access sign-in as plain text: encrypt it again. */
   const protectAgain = (): Promise<void> => protectStoredSecrets(opts.home, secrets).then((problems) => { for (const p of problems) console.warn(`[settings] ${p}`); }, (e: Error) => console.warn(`[settings] ${e.message}`));
-  const token = await loadOrCreateToken(opts.home);
+  // New at each start, so an address or cookie from an earlier one opens nothing.
+  const token = randomBytes(24).toString('hex');
   const toolToken = await loadOrCreateToolToken(opts.home);
   const host = opts.host ?? '127.0.0.1';
   let port = opts.port ?? DEFAULT_PORT;
@@ -1051,9 +1044,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
 
     if (method === 'GET' && url.pathname === '/' && url.searchParams.has('token')) {
       if (!same(url.searchParams.get('token') ?? '', token)) return send(res, 403, { error: 'Wrong token.' });
-      return send(res, 302, '', { Location: '/', 'Set-Cookie': `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000` });
+      return send(res, 302, '', { Location: '/', 'Set-Cookie': `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict` });
     }
-    if (url.pathname === '/api/health') return send(res, 200, { app: 'd365fo-agent-ui' });
+    if (url.pathname === '/api/health') {
+      const challenge = url.searchParams.get('challenge') ?? '';
+      return send(res, 200, { app: 'd365fo-agent-ui', ...(/^[0-9a-f]{32,128}$/.test(challenge) ? { proof: healthProof(token, challenge, port) } : {}) });
+    }
 
     if (!same(cookieValue(req), token)) {
       return send(res, 403, '<!doctype html><meta charset="utf-8"><title>D365FO Agent</title><body style="font:16px system-ui;margin:3rem"><h2>Open this from the app</h2><p>Use the D365FO Agent desktop app, or run <code>npm run ui</code>.</p>');
@@ -1113,8 +1109,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         }
         if (!m[2] && method === 'GET') return send(res, 200, { name, id: await store.idOf(name), entries: await store.read(name) });
         if (!m[2] && method === 'PUT') {
-          await store.write(name, (await readJson(req)).entries, 'replace');
-          return send(res, 200, { name });
+          const { cleared } = await store.write(name, (await readJson(req)).entries, 'replace');
+          return send(res, 200, { name, cleared });
         }
         if (!m[2] && method === 'PATCH') {
           const to = String((await readJson(req)).name ?? '');
@@ -1322,6 +1318,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   port = (server.address() as AddressInfo).port;
   const url = `http://127.0.0.1:${port}/`;
   await mkdir(opts.home, { recursive: true, mode: 0o700 });
+  await writeFile(tokenFile(opts.home), token, { mode: 0o600 });
   await writeFile(serverFile(opts.home), JSON.stringify({ port, pid: process.pid }), { mode: 0o600 });
   return {
     server,
@@ -1345,13 +1342,19 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   };
 }
 
-/** If a UI from an earlier launch is still running, returns its address so a new start can reuse it. */
-export async function findRunningUi(home: string, token: string): Promise<string | undefined> {
+/**
+ * If a UI from an earlier launch is still running, returns its address so a new start can reuse it. Another program can
+ * be on the port by now, so it must prove it knows the token before the address with the token in it is opened.
+ */
+export async function findRunningUi(home: string): Promise<string | undefined> {
   try {
+    const token = (await readFile(tokenFile(home), 'utf8')).trim();
     const { port } = JSON.parse(await readFile(serverFile(home), 'utf8')) as { port: number };
-    const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(1500) });
-    const body = (await res.json()) as { app?: string };
-    return body.app === 'd365fo-agent-ui' ? `http://127.0.0.1:${port}/?token=${token}` : undefined;
+    if (!token || !Number.isInteger(port)) return undefined;
+    const challenge = randomBytes(32).toString('hex');
+    const res = await fetch(`http://127.0.0.1:${port}/api/health?challenge=${challenge}`, { signal: AbortSignal.timeout(1500), redirect: 'error' });
+    const { proof } = (await res.json()) as { proof?: unknown };
+    return typeof proof === 'string' && same(proof, healthProof(token, challenge, port)) ? `http://127.0.0.1:${port}/?token=${token}` : undefined;
   } catch {
     return undefined;
   }

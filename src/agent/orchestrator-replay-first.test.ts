@@ -52,7 +52,7 @@ function harness(cfg: AppConfig, page: ReturnType<typeof fakePage>, turns: LlmCo
     },
     async callTool(_server: string, tool: string, args: Record<string, unknown>) {
       reached.push(tool);
-      if (tool !== 'browser_run_code_unsafe') return { content: '### Result\nDone\n### Page\n- Page URL: ' + BASE + '/', isError: false };
+      if (tool !== 'browser_run_code_unsafe') return { content: '### Result\nDone\n### Page\n- Page URL: ' + BASE + '/\n### Snapshot\n```yaml\n- textbox "Status" [ref=e9]: Confirmed\n```', isError: false };
       try {
         const fn = vm.runInContext(`(${String(args.code)})`, vm.createContext({ page })) as (p: unknown) => Promise<unknown>;
         return { content: `### Result\n${JSON.stringify(await fn(page))}\n`, isError: false };
@@ -85,7 +85,7 @@ describe('replay first, agent on a miss', () => {
     const cfg = await recorded();
     const h = harness(cfg, fakePage({ PurchTable_Status: 'Draft' }), [
       call('playwright__browser_click', { target: 'Confirm' }, 'click'),
-      call('report_step', { index: 3, status: 'passed', observed: 'Status: Confirmed', verified: true }, 'report'),
+      call('report_step', { index: 3, status: 'passed', observed: 'Status: "Confirmed"', verified: true }, 'report'),
       call('finish_test', { outcome: 'passed' }, 'finish'),
     ]);
     const result = await h.run();

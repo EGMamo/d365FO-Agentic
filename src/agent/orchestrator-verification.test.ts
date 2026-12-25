@@ -36,17 +36,67 @@ async function run(turns: LlmCompleteResponse[], over: Partial<AppConfig> = {}, 
   return { result, toolResults, dir };
 }
 
+const snapshot = (id = 'snap') => call('playwright__browser_snapshot', {}, id);
+const shows = (text: string) => async () => ({ content: `### Snapshot\n\`\`\`yaml\n- text: ${text}\n\`\`\``, isError: false });
+const checked = { index: 2, status: 'passed', verified: true, observed: 'The header shows "Saved"' };
+
 describe('assertion discipline', () => {
   it('requires `verified` when a passed step has an expected result, and records nothing until it is given', async () => {
     const { result, toolResults } = await run([
       call('report_step', { index: 1, status: 'passed', observed: 'opened' }),
       call('report_step', { index: 2, status: 'passed', observed: 'saved' }, 'r2'),
-      call('report_step', { index: 2, status: 'passed', observed: 'header shows Saved', verified: true }, 'r3'),
+      call('begin_step', { index: 2 }),
+      snapshot(),
+      call('report_step', checked, 'r3'),
       finish(),
-    ]);
+    ], {}, shows('Saved'));
     assert.match(toolResults[1], /has an expected result[\s\S]*Nothing was recorded/);
     assert.equal(result.outcome, 'passed');
     assert.equal(result.steps.find((s) => s.index === 2)?.verified, true);
+  });
+
+  it('takes a step as verified only with something quoted from a read after its last action', async () => {
+    const report = (observed: string, id: string) => call('report_step', { ...checked, observed }, id);
+    let page = 'Draft';
+    const { result, toolResults } = await run([
+      call('report_step', { index: 1, status: 'passed' }),
+      report('It shows "Saved"', 'a'),
+      call('begin_step', { index: 2 }),
+      snapshot(),
+      report('It is saved', 'b'),
+      report('It shows "Saved"', 'c'),
+      call('playwright__browser_press_key', { key: 'Alt+S' }, 'save'),
+      report('It shows "Draft"', 'd'),
+      snapshot('again'),
+      report('It shows "Saved"', 'e'),
+      finish(),
+    ], {}, async (_s, tool) => {
+      if (tool === 'browser_press_key') { page = 'Saved'; return { content: '### Ran Playwright code\n```js\nawait page.keyboard.press("Alt+S");\n```', isError: false }; }
+      return shows(page)();
+    });
+    assert.match(toolResults[1], /since the last action[\s\S]*Nothing was recorded/);
+    assert.match(toolResults[4], /quote[\s\S]*Nothing was recorded/);
+    assert.match(toolResults[5], /quote[\s\S]*Nothing was recorded/);
+    assert.match(toolResults[7], /since the last action/);
+    assert.equal(result.outcome, 'passed');
+    assert.equal(result.steps.find((s) => s.index === 2)?.observed, 'It shows "Saved"');
+  });
+
+  it('lets the page be read again when a verdict was refused for want of a quote', async () => {
+    const { result, toolResults } = await run([
+      call('begin_step', { index: 1 }),
+      snapshot('first'),
+      call('report_step', { index: 1, status: 'passed' }, 'r1'),
+      snapshot('held'),
+      call('report_step', { ...checked, observed: 'It is saved' }, 'r2'),
+      snapshot('allowed'),
+      call('report_step', checked, 'r3'),
+      finish(),
+    ], {}, shows('Saved'));
+    assert.match(toolResults[3], /already succeeded/);
+    assert.match(toolResults[4], /Nothing was recorded/);
+    assert.match(toolResults[5], /### Snapshot/);
+    assert.equal(result.outcome, 'passed');
   });
 
   it('does not count a pass whose expected result was marked unverified', async () => {
@@ -87,14 +137,27 @@ describe('assertion discipline', () => {
 
   for (const status of ['blocked', 'skipped'] as const) {
     it(`refuses a pass with a ${status} required step`, async () => {
-      const { result } = await run([call('report_step', { index: 1, status }), call('report_step', { index: 2, status: 'passed', verified: true }), finish()]);
+      const { result } = await run([call('report_step', { index: 1, status }), call('begin_step', { index: 2 }), snapshot(), call('report_step', checked, 'r2'), finish()], {}, shows('Saved'));
       assert.equal(result.outcome, 'blocked');
       assert.match(result.errorMessage ?? '', /required step 1/);
     });
   }
 
+  it('does not let a case end as skipped over what its steps say', async () => {
+    const failed = await run([call('report_step', { index: 1, status: 'failed', observed: 'Wrong total' }), finish('skipped')]);
+    assert.equal(failed.result.outcome, 'failed');
+    assert.match(failed.result.errorMessage ?? '', /Step 1 failed: Wrong total/);
+    const open = await run([call('report_step', { index: 1, status: 'passed' }), finish('skipped')]);
+    assert.equal(open.result.outcome, 'blocked');
+    assert.match(open.result.errorMessage ?? '', /skipped/);
+    const said = await run([call('finish_test', { outcome: 'skipped', errorMessage: 'Not needed today' }, 'fin')]);
+    assert.equal(said.result.outcome, 'blocked');
+    assert.match(said.result.errorMessage ?? '', /Not needed today/);
+    assert.equal((await run([finish('skipped')], { AGENT_DRY_RUN: true })).result.outcome, 'skipped', 'a dry run judges nothing');
+  });
+
   it('refuses a pass when a required action without an expected result was never reported', async () => {
-    const { result } = await run([call('report_step', { index: 2, status: 'passed', verified: true }), finish()]);
+    const { result } = await run([call('begin_step', { index: 2 }), snapshot(), call('report_step', checked), finish()], {}, shows('Saved'));
     assert.equal(result.outcome, 'blocked');
     assert.match(result.errorMessage ?? '', /required step 1/);
   });
@@ -104,10 +167,10 @@ describe('assertion discipline', () => {
     const end = finish();
     end.toolCalls.push({ id: 'late', name: 'playwright__browser_click', arguments: { target: 'Save' } });
     const { result } = await run([
-      call('report_step', { index: 1, status: 'passed' }), call('report_step', { index: 2, status: 'passed', verified: true }), end,
-    ], {}, async (_server, tool) => { reached.push(tool); return { content: '', isError: false }; });
+      call('report_step', { index: 1, status: 'passed' }), call('begin_step', { index: 2 }), snapshot(), call('report_step', checked, 'r2'), end,
+    ], {}, async (_server, tool) => { reached.push(tool); return shows('Saved')(); });
     assert.equal(result.outcome, 'passed');
-    assert.deepEqual(reached, []);
+    assert.deepEqual(reached, ['browser_snapshot']);
   });
 });
 
@@ -146,15 +209,18 @@ describe('per-run data bag', () => {
       call('record_value', { key: 'note', value: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz' }, 'b'),
       call('recall_values', {}, 'c'),
       call('report_step', { index: 1, status: 'passed' }, 'd'),
-      call('report_step', { index: 2, status: 'passed', verified: true, observed: 'saved' }, 'e'),
+      call('begin_step', { index: 2 }),
+      snapshot(),
+      call('report_step', checked, 'e'),
       finish(),
     ];
-    const { result, toolResults, dir } = await run(turns);
+    const { result, toolResults, dir } = await run(turns, {}, shows('Saved'));
     assert.deepEqual(JSON.parse(toolResults[2]), { vendor: 'TESTV-1', note: '***' });
     assert.deepEqual(result.data, { vendor: 'TESTV-1', note: '***' });
     await writeReports(dir, [result]);
     const html = await readFile(join(dir, 'report.html'), 'utf8');
     assert.match(html, /vendor = TESTV-1/);
+    assert.match(html, /judged by the AI/i);
   });
 
   it('rejects empty entries and more than 20 keys', async () => {

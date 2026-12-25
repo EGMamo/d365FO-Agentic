@@ -29,7 +29,7 @@ function parseUrl(raw: string): URL | undefined {
   }
 }
 
-function normalizeHost(host: string): string {
+export function normalizeHost(host: string): string {
   return host.toLowerCase().replace(/\.$/, '');
 }
 
@@ -51,6 +51,15 @@ export function classifyEnvironment(baseUrl: string | undefined, declared?: Decl
   if (PRODUCTION_HOST.test(host)) return 'production';
   if (DEV_HOST.test(host)) return 'dev';
   return 'unknown';
+}
+
+/**
+ * The settings that vouch for one address and must be given again for another: that it is a sandbox or dev environment,
+ * and that production is allowed. A `production` type is the strict answer and stays.
+ */
+export function addressBound(key: string, value: string | undefined): boolean {
+  const v = value?.trim().toLowerCase();
+  return (key === 'D365_ENVIRONMENT_TYPE' && Boolean(v) && v !== 'production') || (key === 'AGENT_ALLOW_PRODUCTION' && v === 'true');
 }
 
 type ProductionCfg = Pick<AppConfig, 'D365_BASE_URL'> & Partial<Pick<AppConfig, 'AGENT_ALLOW_PRODUCTION' | 'D365_ENVIRONMENT_TYPE'>>;
@@ -95,7 +104,11 @@ export function hostMatches(host: string, pattern: string): boolean {
   return p.startsWith('*.') ? host === p.slice(2) || host.endsWith(p.slice(1)) : host === p;
 }
 
-/** Host patterns the browser may be told to navigate to. */
+export function isSignInHost(host: string): boolean {
+  return SIGN_IN_HOSTS.some((p) => hostMatches(host, p));
+}
+
+/** Host patterns the browser may be on. The Microsoft sign-in is reached only by way of F&O (see `checkNavigation`). */
 export function allowedHosts(cfg: Pick<AppConfig, 'D365_BASE_URL'> & Partial<Pick<AppConfig, 'AGENT_ALLOWED_HOSTS'>>): string[] {
   const base = hostOf(cfg.D365_BASE_URL);
   return [...(base ? [base] : []), ...SIGN_IN_HOSTS, ...(cfg.AGENT_ALLOWED_HOSTS ?? [])];
@@ -129,10 +142,13 @@ export function checkNavigation(cfg: EnvCfg, rawUrl: string, legalEntity: string
   if (!url) return `'${clip(rawUrl)}' is not a valid URL`;
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return `navigation to ${url.protocol} URLs is not allowed`;
   const host = normalizeHost(url.hostname);
-  if (!allowedHosts(cfg).some((p) => hostMatches(host, p))) {
-    return `navigation to '${host}' is not allowed; only the configured F&O host and Microsoft sign-in pages are permitted`;
+  const base = hostOf(cfg.D365_BASE_URL);
+  if (host !== base && !(cfg.AGENT_ALLOWED_HOSTS ?? []).some((p) => hostMatches(host, p))) {
+    return isSignInHost(host)
+      ? `a sign-in page ('${host}') is not opened directly; open the F&O address, which asks for the sign-in itself`
+      : `navigation to '${host}' is not allowed; only the configured F&O host is permitted`;
   }
-  if (host === hostOf(cfg.D365_BASE_URL)) {
+  if (host === base) {
     const cmp = url.searchParams.get('cmp');
     if (cmp && legalEntity && cmp.toLowerCase() !== legalEntity.toLowerCase()) {
       return `the URL selects company '${cmp}', but this test is restricted to legal entity '${legalEntity}'`;

@@ -1,4 +1,5 @@
 import type { StepCause, StepResult, StepStatus, TestCase } from '../testing/types.js';
+import type { PageEvidence } from './evidence.js';
 import { FORM_OPEN_MESSAGE, type AttemptGuard, type RunStop } from './run-guard.js';
 import { isDescriptive, placeholderKey, type Placeholder } from './preflight.js';
 import { finishRecordingStep, type RecordingState } from '../replay/recording.js';
@@ -54,6 +55,8 @@ export interface VerdictContext {
   placeholders: Map<number, Placeholder[]>;
   verdicts: VerdictState;
   learnings: string[];
+  /** What was read from the page and the data. Left out in a dry run, which reads nothing it could judge. */
+  evidence?: PageEvidence;
 }
 
 /** What a verdict tool tells the model, and whether the attempt ends. */
@@ -61,6 +64,8 @@ export interface VerdictReply {
   content: string;
   errored?: boolean;
   refused?: boolean;
+  /** The verdict needs a quote from a page read, so the next read must not be held as a repeat. */
+  needsRead?: boolean;
   stop?: RunStop;
   done?: boolean;
   outcome?: StepStatus;
@@ -72,7 +77,7 @@ const failed = (error: string): VerdictReply => ({ content: JSON.stringify({ err
 /** report_step: records one step verdict. */
 export function reportStep(args: Record<string, unknown>, ctx: VerdictContext, clean: Clean): VerdictReply {
   const r = recordStep(args, ctx, 'report_step', clean);
-  if ('error' in r) return { content: JSON.stringify({ error: r.error }), errored: true, ...(r.refused ? { refused: true } : {}) };
+  if ('error' in r) return { content: JSON.stringify({ error: r.error }), errored: true, ...(r.refused ? { refused: true } : {}), ...(r.needsRead ? { needsRead: true } : {}) };
   return { content: JSON.stringify(r.reply), ...(r.stop ? { stop: r.stop } : {}) };
 }
 
@@ -84,12 +89,14 @@ export function reportSteps(args: Record<string, unknown>, ctx: VerdictContext, 
   const replies: unknown[] = [];
   let errors = 0;
   let refused = false;
+  let needsRead = false;
   for (const item of list) {
     const entry = item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
     const r = recordStep(entry, ctx, 'report_steps', clean);
     if ('error' in r) {
       errors++;
       if (r.refused) refused = true;
+      if (r.needsRead) needsRead = true;
       replies.push({ index: entry.index ?? null, error: r.error });
       continue;
     }
@@ -97,7 +104,7 @@ export function reportSteps(args: Record<string, unknown>, ctx: VerdictContext, 
     // A sign-in problem ends the attempt: the remaining entries are not recorded.
     if (r.stop) return { content: JSON.stringify({ results: replies }), stop: r.stop };
   }
-  return { content: JSON.stringify({ results: replies }), ...(errors === list.length ? { errored: true, ...(refused ? { refused: true } : {}) } : {}) };
+  return { content: JSON.stringify({ results: replies }), ...(needsRead ? { needsRead: true } : {}), ...(errors === list.length ? { errored: true, ...(refused ? { refused: true } : {}) } : {}) };
 }
 
 /** finish_test: the model's verdict for the case, kept open once when a failure was just recorded as blocked. */
@@ -144,7 +151,7 @@ function recordStep(
   ctx: VerdictContext,
   tool: 'report_step' | 'report_steps',
   clean: Clean,
-): { error: string; refused?: boolean } | { reply: Record<string, unknown>; stop?: RunStop } {
+): { error: string; refused?: boolean; needsRead?: boolean } | { reply: Record<string, unknown>; stop?: RunStop } {
   const validIndexes = ctx.tc.steps.map((s) => s.index);
   const index = typeof args.index === 'string' && /^\d+$/.test(args.index) ? Number(args.index) : args.index;
   if (typeof index !== 'number' || !validIndexes.includes(index)) {
@@ -160,6 +167,10 @@ function recordStep(
   const expected = ctx.tc.steps.find((s) => s.index === index)?.expected;
   if (expected && status === 'passed' && typeof args.verified !== 'boolean') {
     return { error: `Step ${index} has an expected result (${clean(expected, 200)}). Check it against a fresh browser_snapshot, then call ${tool} again with verified=true (quote what you saw in \`observed\`), or verified=false if you could not check it. Nothing was recorded.` };
+  }
+  if (expected && status === 'passed' && args.verified === true) {
+    const problem = ctx.evidence?.check(index, typeof args.observed === 'string' ? args.observed : '');
+    if (problem) return { error: `Step ${index} was not recorded as verified. ${problem}, then call ${tool} again. If the page does not show the expected result, report the step failed, or verified=false if you could not check it. Nothing was recorded.`, needsRead: true };
   }
   const step: StepResult = {
     index,
