@@ -38,6 +38,7 @@ import { LOCAL_TOOLS, PAGE_NOTE_TOOL, PAGE_NOTE_TOOL_NAME } from './local-tools.
 import { finishTest, reportStep, reportSteps, type VerdictContext } from './step-verdicts.js';
 import { LIMITS, MAX_DATA_KEYS } from './text-limits.js';
 import { meterLine } from './usage-meter.js';
+import { PageEvidence, readable } from './evidence.js';
 import { ToolDispatcher, withCancellation, isMutatingBrowserTool } from './tool-dispatch.js';
 
 export { PAGE_NOTE_TOOL_NAME } from './local-tools.js';
@@ -151,7 +152,12 @@ interface DispatchResult {
   recorded?: RecordedRow;
   /** The call was refused. It does not count as a step and a repeat adds no payload. */
   refused?: boolean;
+  /** A verdict was refused for want of a quote: the next page read is not held as a repeat. */
+  needsRead?: boolean;
 }
+
+/** Browser tools that are not form input, but leave the page the step was reading. */
+const PAGE_CHANGING_TOOLS = new Set(['browser_navigate', 'browser_navigate_back', 'browser_tabs']);
 
 /** What a tool call can read and change: the attempt's results so far and its bookkeeping. */
 interface DispatchContext extends VerdictContext {
@@ -677,6 +683,7 @@ export class AgentOrchestrator {
       browser: { changed: Boolean(replay?.changed) },
       verdicts: { preflight: new Set([...preBlocked.map((s) => s.index), ...split.cannotCheck.map((p) => p.step)]), derived: new Map(), converted: [], confirmAsked: false },
       fill: { values: new Map(), seen: [] },
+      ...(this.cfg.AGENT_DRY_RUN ? {} : { evidence: new PageEvidence() }),
       signal,
     };
     return { tc, signal, messages, ctx, holds, outcome: 'blocked', modelVerdict: false, stopped: false };
@@ -720,6 +727,7 @@ export class AgentOrchestrator {
         continue;
       }
       acted = true;
+      if (dispatched.needsRead) holds.needRead();
       holds.ran(call.name, callArgs, dispatched, stepIndex, passedBefore, ctx.steps);
       if (this.cfg.AGENT_VERBOSE) this.log(`← ${dispatched.content}`);
       messages.push({
@@ -945,6 +953,7 @@ export class AgentOrchestrator {
       const autoWait = fno && this.cfg.AGENT_FNO_AUTO_WAIT !== false;
       // Before the call: one that errors or times out may still have filled part of a form.
       if (fno && isMutatingBrowserTool(toolName)) ctx.browser.changed = true;
+      if (fno && (isMutatingBrowserTool(toolName) || PAGE_CHANGING_TOOLS.has(toolName))) this.pageChanged(ctx);
       const { res, text: first } = await this.callWithRetries(server, toolName, args, ctx, fno, autoWait);
       if (fno && this.tools.offSite) {
         const note = this.clean(`${call.name}: the browser is on '${this.tools.offSite}', which this run may not use`, LIMITS.blockNote);
@@ -997,6 +1006,10 @@ export class AgentOrchestrator {
             stop,
           };
         }
+      }
+      if (!res.isError && (fno || isDataQuery(call.name))) {
+        this.sawPage(ctx, fno ? readable(toolName, args, shown) : shown);
+        if (loaded) this.sawPage(ctx, readable('browser_snapshot', {}, loaded));
       }
       if (fno && !res.isError) {
         this.learnFromResult(toolName, args, text, ctx);
@@ -1079,6 +1092,16 @@ export class AgentOrchestrator {
     return { res, text };
   }
 
+  /** Keeps what the page or the data showed, as the AI was shown it, for checking the step it verifies next. */
+  private sawPage(ctx: DispatchContext, text: string): void {
+    ctx.evidence?.read(recordingStep(ctx.recording, ctx.tc, ctx.steps), redactSecrets(this.cfg, text));
+  }
+
+  /** An action was sent to the page: what the step in progress read before it is out of date. */
+  private pageChanged(ctx: DispatchContext): void {
+    ctx.evidence?.changed(recordingStep(ctx.recording, ctx.tc, ctx.steps));
+  }
+
   /** Types the configured user name or password into the sign-in page through the trusted run-code tool. */
   private async enterCredential(args: Record<string, unknown>, ctx: DispatchContext): Promise<DispatchResult> {
     const fail = (error: string): DispatchResult => ({ content: JSON.stringify({ error }), errored: true });
@@ -1157,6 +1180,7 @@ export class AgentOrchestrator {
       if (!value.trim()) return fail('The control returned an empty value. Nothing was captured.');
       if (value.includes('***')) return fail('The value looks secret-shaped and was not stored or added to the recording.');
       ctx.data[name] = value;
+      this.sawPage(ctx, value);
       const step = recordingStep(ctx.recording, ctx.tc, ctx.steps) ?? -1;
       const at = step < 0 ? ctx.recording.setup.length : (ctx.recording.steps.find((s) => s.index === step)?.code.length ?? 0);
       ctx.recording.vars.push({ name, value, expression: captureExpression(control, mode), step, at });
@@ -1189,6 +1213,7 @@ export class AgentOrchestrator {
       const lookupStart = Date.now();
       const result = await this.odata.query({ entity: String(args.entity ?? ''), select: text(args.select), filter: text(args.filter), orderby: text(args.orderby), top, company }, ctx.signal).finally(() => { this.tools.metrics.lookupMs += Date.now() - lookupStart; });
       const answer = redactSecrets(this.cfg, JSON.stringify(result));
+      this.sawPage(ctx, JSON.stringify(result.rows));
       // Remembered so a value the agent later records can be told apart: found in F&O, or chosen another way.
       ctx.fill.seen.push(answer);
       if (ctx.fill.seen.length > 40) ctx.fill.seen.shift();
@@ -1276,6 +1301,7 @@ export class AgentOrchestrator {
         if (mi !== 'DefaultDashboard' && /^dashboard\b/i.test(pageInfo(raw)?.title ?? '')) {
           return this.searchForStepWords(call, page || label, ctx, `There is no menu item ${mi} (F&O opened the dashboard).`);
         }
+        this.sawPage(ctx, readable('browser_snapshot', {}, raw));
         const closed = await this.dismissMismatchedDialog(raw, ctx);
         const seen = closed?.snapshot ?? raw;
         const body = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(seen) : seen;
@@ -1306,9 +1332,11 @@ export class AgentOrchestrator {
     const words = stepSearchWords(active?.action ?? '', page);
     const guide = active ? stepActionLine(active.action) : '';
     const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
-    const note = (detail: string, body = ''): DispatchResult => ({
-      content: redactSecrets(this.cfg, `${lead ? `${lead} ` : ''}No exact caption match. ${detail}${guide ? ` ${guide}` : ''}${body ? `\n${body}` : ''}`),
-    });
+    this.pageChanged(ctx);
+    const note = (detail: string, body = ''): DispatchResult => {
+      this.sawPage(ctx, readable('browser_snapshot', {}, body));
+      return { content: redactSecrets(this.cfg, `${lead ? `${lead} ` : ''}No exact caption match. ${detail}${guide ? ` ${guide}` : ''}${body ? `\n${body}` : ''}`) };
+    };
     try {
       let snap = await this.snapshotText(ctx, timeout);
       if (!this.onFnoHost(snap) && this.cfg.D365_BASE_URL) {
@@ -1355,6 +1383,7 @@ export class AgentOrchestrator {
             let opened = await this.snapshotText(ctx, timeout);
             const loaded = await this.waitPastSplash(opened, ctx.signal);
             if (typeof loaded === 'string') opened = loaded;
+            this.sawPage(ctx, readable('browser_snapshot', {}, opened));
             const body = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(opened) : opened;
             const hint = this.takeHint(ctx);
             return { content: redactSecrets(this.cfg, `Opened "${pick.text}" from the navigation search.\n${body}${hint ? `\n\n${hint}` : ''}`) };
@@ -1415,10 +1444,10 @@ export class AgentOrchestrator {
       } else {
         await this.tools.call('playwright', 'browser_press_key', { key: 'Escape' }, timeout, ctx.signal);
       }
-      return {
-        note: 'Closed the open dialog. Its title does not contain the words of this step. Keep looking.',
-        snapshot: await this.snapshotText(ctx, timeout),
-      };
+      this.pageChanged(ctx);
+      const snapshot = await this.snapshotText(ctx, timeout);
+      this.sawPage(ctx, readable('browser_snapshot', {}, snapshot));
+      return { note: 'Closed the open dialog. Its title does not contain the words of this step. Keep looking.', snapshot };
     } catch {
       ctx.signal?.throwIfAborted();
       return undefined;
