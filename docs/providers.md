@@ -53,7 +53,7 @@ Run **Check setup** (or `node dist/cli/index.js doctor`). It prints the network 
 
 Each process (the desktop app and every run it starts) prepares Node's networking once at start-up:
 
-- **Certificates:** the operating system's certificate store is trusted in addition to Node's bundled list, so a TLS-inspecting proxy's company root works without configuration. `NODE_EXTRA_CA_CERTS=<file.pem>` adds a root that is not in the OS store. `D365FO_SYSTEM_CA=false` turns the OS store off.
+- **Certificates:** the operating system's certificate store is trusted in addition to Node's bundled list, so a TLS-inspecting proxy's company root works without configuration. `NODE_EXTRA_CA_CERTS=<file.pem>` adds a root that is not in the OS store; set it in the real environment, because it is not read from `.env`. `D365FO_SYSTEM_CA=false` turns the OS store off.
 - **Proxy:** `HTTPS_PROXY` / `HTTP_PROXY` route model, Azure DevOps and Microsoft Learn calls; `NO_PROXY` is honoured and the app's own `localhost` services are always direct. The desktop app, which does not inherit a terminal's variables, adopts the operating system's proxy when it is one fixed proxy for both the model endpoint and Azure DevOps. A PAC file that routes hosts differently is not applied automatically: set `HTTPS_PROXY` explicitly if you need it. `D365FO_SYSTEM_PROXY=false` turns the adoption off.
 - The F&O browser (Chromium via Playwright) uses the operating system's proxy and certificates on its own.
 

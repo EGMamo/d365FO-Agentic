@@ -6,6 +6,7 @@ import { AI_KEYS } from '../profiles/ai.js';
 import { agentHome, profilesDir, stateFile } from '../profiles/paths.js';
 import { ID, ID_KEY } from '../profiles/store.js';
 import { isSealed, lockedMessage, rememberHandedOver, UNLOCKED_ENV } from '../profiles/secrets.js';
+import { acceptedFromDotenv } from './setting-names.js';
 import { argvValue } from '../utils/argv.js';
 
 /**
@@ -103,7 +104,26 @@ if (profileSelection.name) {
   loaded = dotenv.config({ path: join(profilesDir(agentHome()), `${profileSelection.name}.env`) }).parsed;
 } else if (profileSelection.source !== 'run') {
   if (profileSelection.missing) console.warn(`[config] profile "${profileSelection.missing}" was not found; using .env`);
-  loaded = dotenv.config().parsed;
+  loaded = workingFolderEnv();
+}
+
+/** Reads `.env` in the working folder. That folder can come from someone else, so only the app's settings are taken. */
+function workingFolderEnv(): Record<string, string> | undefined {
+  let parsed: Record<string, string>;
+  try {
+    parsed = dotenv.parse(readFileSync(resolve('.env'), 'utf8'));
+  } catch {
+    return undefined;
+  }
+  const { accepted, ignored } = acceptedFromDotenv(parsed);
+  if (ignored.length) console.warn(`[config] ignored in .env, because only the app's own settings are read from it: ${ignored.join(', ')}. Set them in the real environment if you need them.`);
+  const ownKey = [...presetKeys].some((key) => ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'].includes(key) && process.env[key]?.trim());
+  if (accepted.ANTHROPIC_BASE_URL && ownKey && !presetKeys.has('ANTHROPIC_BASE_URL')) {
+    delete accepted.ANTHROPIC_BASE_URL;
+    console.warn('[config] ANTHROPIC_BASE_URL in .env was ignored: the key comes from the real environment and is not sent to an address from a file. Set ANTHROPIC_BASE_URL there too.');
+  }
+  for (const [key, value] of Object.entries(accepted)) if (!presetKeys.has(key)) process.env[key] = value;
+  return accepted;
 }
 
 // The shared connection overrides legacy per-profile model fields; genuine process variables still win.
