@@ -71,7 +71,9 @@ describe('Azure DevOps iteration publishing', () => {
 
   it('uses a deterministic worst outcome', () => {
     assert.equal(worstOutcome([row(1, 'passed'), row(2, 'blocked')]), 'blocked');
-    assert.equal(worstOutcome([row(1, 'skipped'), row(2, 'passed')]), 'passed');
+    assert.equal(worstOutcome([row(1, 'skipped'), row(2, 'passed')]), 'skipped', 'a case with a row that did not run has not passed');
+    assert.equal(worstOutcome([row(1, 'skipped'), row(2, 'failed')]), 'failed');
+    assert.equal(worstOutcome([row(1, 'passed'), row(2, 'passed')]), 'passed');
     assert.equal(worstOutcome([row(1, 'skipped'), row(2, 'skipped')]), 'skipped');
   });
 
