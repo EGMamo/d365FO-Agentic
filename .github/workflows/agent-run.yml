@@ -28,6 +28,10 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
+    env:
+      # Anyone can read the logs and artifacts of a public repository. There, only the counts leave the runner.
+      PRIVATE_REPO: ${{ github.event.repository.private == true }}
+      AGENT_VERBOSE: 'false'
     steps:
       - uses: actions/checkout@v4
 
@@ -54,7 +58,13 @@ jobs:
           D365_ENVIRONMENT_TYPE: ${{ vars.D365_ENVIRONMENT_TYPE }}
           D365_USERNAME: ${{ secrets.D365_USERNAME }}
           D365_PASSWORD: ${{ secrets.D365_PASSWORD }}
-        run: node dist/cli/index.js doctor
+        shell: bash
+        run: |
+          if [[ "$PRIVATE_REPO" == 'true' ]]; then node dist/cli/index.js doctor
+          elif ! node dist/cli/index.js doctor > "$RUNNER_TEMP/doctor.log" 2>&1; then
+            echo '::error::doctor found a problem. Its output is not shown in a public repository; run it on your machine or from a private copy.'
+            exit 1
+          fi
 
       - name: Run tests
         shell: bash
@@ -80,10 +90,25 @@ jobs:
           args=(run --local "${TEST_CASES_DIR:-examples/testcases}" --fail-on failed,blocked)
           if [[ "$DRY_RUN" == 'true' ]]; then args+=(--dry-run); fi
           if [[ "$UPLOAD_RESULTS" == 'true' ]]; then args+=(--upload); fi
-          node dist/cli/index.js "${args[@]}"
+          if [[ "$PRIVATE_REPO" == 'true' ]]; then node dist/cli/index.js "${args[@]}"; exit; fi
+          code=0
+          node dist/cli/index.js "${args[@]}" > "$RUNNER_TEMP/run.log" 2>&1 || code=$?
+          node scripts/run-counts.mjs reports | tee "$RUNNER_TEMP/counts.json"
+          exit "$code"
 
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - name: Upload the counts
+        if: always() && github.event.repository.private != true
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-counts
+          path: ${{ runner.temp }}/counts.json
+          if-no-files-found: ignore
+          retention-days: 14
+        continue-on-error: true
+
+      - name: Upload the reports
+        if: always() && github.event.repository.private == true
+        uses: actions/upload-artifact@v4
         with:
           name: agent-reports
           # Traces can hold session cookies and stay on the runner; see docs/d365fo.md.
