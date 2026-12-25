@@ -1,6 +1,7 @@
 import type { AppConfig } from '../config/index.js';
-import { offSiteHost } from '../d365fo/environment.js';
+import { hostOf, isSignInHost, offSiteHost } from '../d365fo/environment.js';
 import { OpenedPages, readForms, readFormsCode } from '../d365fo/opened-pages.js';
+import { foreignSignIn, type SignInState } from '../d365fo/sign-in.js';
 import type { McpTools } from '../mcp/manager.js';
 import { pageInfo, pageUrls, responseText, resultJson } from '../mcp/playwright-response.js';
 
@@ -13,6 +14,9 @@ type ToolResult = { content: unknown; isError: boolean };
 /** Browser tools that still run while the browser is on another host: the ways back, and looking where it is. */
 const OFF_SITE_TOOLS = new Set(['browser_navigate', 'browser_navigate_back', 'browser_tabs', 'browser_snapshot', 'browser_wait_for', 'browser_close', 'browser_start_tracing', 'browser_stop_tracing']);
 
+/** Tools that can open another page than the one `browser_navigate` ended on. */
+const MOVES_THE_PAGE = /click|type|fill|drag|drop|press|handle_dialog|select_option|evaluate|navigate_back|tabs/i;
+
 export class ToolDispatcher {
   /** A browser call was made since the forms in the page were last read. */
   private formsUnread = false;
@@ -22,8 +26,9 @@ export class ToolDispatcher {
    * is told the page every browser call ends on, so no caller has to report it.
    */
   constructor(private cfg: AppConfig, private mcp: McpTools, private runCodeTool: () => string | undefined = () => undefined, readonly opened = new OpenedPages(cfg.D365_BASE_URL)) {}
-  /** The host the browser was last seen on, when this run may not work there. */
+  /** The page the browser was last seen on, when this run may not work there: its host, and why for a sign-in page. */
   offSite?: string;
+  private signIn: SignInState = { approved: false, arrived: false };
   metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
 
   /**
@@ -41,6 +46,8 @@ export class ToolDispatcher {
       this.offSite = await this.liveOffSiteHost(signal) ?? undefined;
       if (this.offSite) return offSiteResult(this.offSite);
     }
+    if (tool === 'browser_navigate') this.signIn.arrived = hostOf(String(args.url ?? '')) === hostOf(this.cfg.D365_BASE_URL);
+    else if (MOVES_THE_PAGE.test(tool)) this.signIn.arrived = false;
     const res = await this.send(server, tool, args, timeoutMs, signal);
     const urls = pageUrls(responseText(res.content));
     if (tool === 'browser_tabs' && !res.isError) {
@@ -49,12 +56,27 @@ export class ToolDispatcher {
       return this.offSite ? offSiteResult(this.offSite) : res;
     }
     if (!urls.length) return res;
-    const claimed = urls.map((url) => offSiteHost(this.cfg, url)).find(Boolean);
+    const claimed = urls.map((url) => this.refusedPage(url)).find(Boolean);
     this.offSite = claimed && (await this.liveOffSiteHost(signal, claimed) ?? undefined);
-    return this.offSite ? offSiteResult(this.offSite) : res;
+    if (this.offSite) return offSiteResult(this.offSite);
+    if (!claimed) this.followSignIn(urls);
+    return res;
   }
 
-  /** The disallowed host the browser is on, null when its page is fine. Without an answer it stays `otherwise`. */
+  /** Why this run may not work on a page: its host, or a Microsoft sign-in F&O did not ask for. */
+  private refusedPage(url: string): string | undefined {
+    return offSiteHost(this.cfg, url) ?? foreignSignIn(this.cfg, url, this.signIn);
+  }
+
+  /** Notes where a sign-in F&O asked for stands. It ends on F&O; a company sign-in page in between keeps it going. */
+  private followSignIn(urls: string[]): void {
+    const base = hostOf(this.cfg.D365_BASE_URL);
+    if (urls.some((url) => hostOf(url) === base)) this.signIn.approved = false;
+    // Accepted on its own merits or as part of the sign-in in progress: `refusedPage` said so.
+    else if (urls.some(isSignInUrl)) this.signIn.approved = true;
+  }
+
+  /** The page the browser is on when this run may not work there, null when its page is fine. Without an answer it stays `otherwise`. */
   private async liveOffSiteHost(signal?: AbortSignal, otherwise = this.offSite): Promise<string | null | undefined> {
     const tool = this.runCodeTool();
     if (!tool || this.cfg.AGENT_DRY_RUN) return otherwise;
@@ -62,7 +84,11 @@ export class ToolDispatcher {
       const res = await this.send('playwright', tool, { code: 'async (page) => page.url()' }, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
       // Only the first section: this call's own result, one line of JSON.
       const url = res.isError ? undefined : /^### Result\n(".*")\s*(?:\n|$)/.exec(responseText(res.content))?.[1];
-      return url ? offSiteHost(this.cfg, String(JSON.parse(url))) ?? null : otherwise;
+      if (!url) return otherwise;
+      const live = String(JSON.parse(url));
+      const refused = this.refusedPage(live);
+      if (!refused) this.followSignIn([live]);
+      return refused ?? null;
     } catch {
       signal?.throwIfAborted();
       return otherwise;
@@ -89,6 +115,7 @@ export class ToolDispatcher {
   startCase(): void {
     this.metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
     this.readFailures = 0;
+    this.signIn = { approved: false, arrived: false };
     this.opened.startCase();
   }
 
@@ -120,10 +147,15 @@ export class ToolDispatcher {
 
 }
 
+function isSignInUrl(url: string): boolean {
+  const host = hostOf(url);
+  return host !== undefined && isSignInHost(host);
+}
+
 function offSiteResult(host: string): ToolResult {
   return {
     isError: true,
-    content: `The browser is on '${host}', which is not the configured F&O host, a Microsoft sign-in page or a host in AGENT_ALLOWED_HOSTS. Nothing is read or done there. Go back to F&O with browser_navigate, browser_navigate_back or browser_tabs. If a sign-in is still redirecting, take a browser_snapshot in a moment.`,
+    content: `The browser is on '${host}', which is not the configured F&O host, its Microsoft sign-in or a host in AGENT_ALLOWED_HOSTS. Nothing is read or done there. Go back to F&O with browser_navigate, browser_navigate_back or browser_tabs. If a sign-in is still redirecting, take a browser_snapshot in a moment.`,
   };
 }
 

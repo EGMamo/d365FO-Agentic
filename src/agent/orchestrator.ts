@@ -9,6 +9,7 @@ import type { LlmProvider } from '../llm/index.js';
 import { withoutProviderContent, type LlmCompleteResponse, type LlmMessage, type LlmTool, type LlmToolCall } from '../llm/types.js';
 import type { McpTools, McpToolDescriptor } from '../mcp/manager.js';
 import { allowedHosts } from '../d365fo/environment.js';
+import { signInReturnHosts } from '../d365fo/sign-in.js';
 import { mergeMenuItems, PageMap, pageKey, type ControlAction } from '../knowledge/page-map.js';
 import { blankPageTitle, formCaption, isFnoLoading, isMissingTarget, isSnapshotRef, navigationSearchRef, openDialog, pageInfo, pageUrls, ranLocators, refFor, refLabels, responseText, resultJson, slimSnapshot, slimToolResult, withoutSnapshot } from '../mcp/playwright-response.js';
 import type { CaseUsage, RunState, StepResult, StepStatus, TestCase, TestResult } from '../testing/types.js';
@@ -24,7 +25,7 @@ import { compactHistory } from './context.js';
 import { Guardrails, modelInputSchema } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
 import { planBudget, type CaseBudget } from './budget.js';
-import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
+import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, consentAsked, destructiveClick, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
 import { appendRecording, recordGap, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
 import { addOpenedToSpec, replayProjectConfig } from '../replay/spec.js';
@@ -983,7 +984,7 @@ export class AgentOrchestrator {
       }
       if (isBrowserScreenshot(toolName) && !res.isError) content += `\n\n${SCREENSHOT_NOTE}`;
       if (fno) {
-        const problem = detectAuthProblem(loaded || text);
+        const problem = consentAsked(loaded || text) ?? detectAuthProblem(loaded || text);
         const authStop = problem && ctx.guard.authStop(problem);
         if (authStop) return { content, errored: true, stop: authStop };
         if (toolName === 'browser_navigate' && typeof args.url === 'string' && detectUnreachable(text, Boolean(res.isError))) {
@@ -1100,7 +1101,7 @@ export class AgentOrchestrator {
       const res = await this.tools.call(
         'playwright',
         runCode,
-        { code: credentialEntryCode(field as 'username' | 'password', secret, args.submit === true) },
+        { code: credentialEntryCode(field as 'username' | 'password', secret, args.submit === true, signInReturnHosts(this.cfg)) },
         this.cfg.AGENT_TOOL_TIMEOUT_MS,
         ctx.signal,
       );
@@ -1447,14 +1448,15 @@ export class AgentOrchestrator {
         return false;
       }
     };
+    const returnTo = signInReturnHosts(this.cfg);
     let snap = text;
     let acted = false;
     // Three steps (username, password, stay signed in), and a page that is still loading shows no field yet.
-    for (let round = 0, idle = 0; round < 8 && idle < 3 && onSignInPage(pageInfo(snap)?.url) && !detectAuthProblem(snap); round++) {
+    for (let round = 0, idle = 0; round < 8 && idle < 3 && onSignInPage(pageInfo(snap)?.url) && !consentAsked(snap) && !detectAuthProblem(snap); round++) {
       const done =
-        (await attempt(credentialEntryCode('password', password, true))) ||
-        (await attempt(credentialEntryCode('username', username, true))) ||
-        (await attempt(staySignedInCode()));
+        (await attempt(credentialEntryCode('password', password, true, returnTo))) ||
+        (await attempt(credentialEntryCode('username', username, true, returnTo))) ||
+        (await attempt(staySignedInCode(returnTo)));
       if (done) acted = true;
       else idle += 1;
       await this.tools.call('playwright', 'browser_wait_for', { time: done ? 3 : 2 }, timeout, ctx.signal);

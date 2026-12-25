@@ -10,6 +10,7 @@ import type { LlmCompleteRequest, LlmCompleteResponse } from '../llm/types.js';
 
 const FNO = 'https://x.sandbox.operations.dynamics.com/?cmp=USMF&mi=VendTableListPage';
 const cfg = (over: Partial<AppConfig> = {}) => ({ D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_COMPANY: 'USMF', ...over }) as AppConfig;
+const SIGN_IN = `https://login.microsoftonline.com/common/oauth2/authorize?client_id=1&redirect_uri=${encodeURIComponent('https://x.sandbox.operations.dynamics.com/')}`;
 const page = (url: string, before = '') => `${before}### Page\n- Page URL: ${url}\n- Page Title: Some page\n### Snapshot\n\`\`\`yaml\n- button "Save" [ref=e1]\n\`\`\``;
 
 /** A browser whose live address the test sets; every tool reports it as Playwright MCP does. */
@@ -32,13 +33,43 @@ describe('the live page of a run', () => {
     new ToolDispatcher(cfg(over), b.mcp as never, () => runCode);
 
   it('passes results on the F&O host, the Microsoft sign-in, a blank page and a host the user allowed', async () => {
-    for (const url of [FNO, 'https://login.microsoftonline.com/common', 'about:blank', 'chrome-error://chromewebdata/', 'https://help.example/a', 'blob:https://x.sandbox.operations.dynamics.com/1']) {
+    for (const url of [FNO, SIGN_IN, 'about:blank', 'chrome-error://chromewebdata/', 'https://help.example/a', 'blob:https://x.sandbox.operations.dynamics.com/1']) {
       const b = browser(url);
       const tools = dispatcher(b, { AGENT_ALLOWED_HOSTS: ['help.example'] });
       const res = await tools.call('playwright', 'browser_click', { target: 'e1' });
       assert.equal(res.isError, false, url);
       assert.deepEqual(b.state.called, ['browser_click'], 'no extra browser call');
     }
+  });
+
+  it('follows the sign-in F&O asked for to its end, and no other', async () => {
+    const b = browser(FNO);
+    const tools = dispatcher(b);
+    b.state.live = 'https://login.microsoftonline.com/common/login';
+    const linked = await tools.call('playwright', 'browser_click', { target: 'e1' });
+    assert.equal(linked.isError, true, 'a link on a page is not a sign-in request');
+    assert.match(String(linked.content), /sign-in/);
+    assert.doesNotMatch(String(linked.content), /Some page/);
+    assert.equal((await tools.call('playwright', 'browser_run_code_unsafe', { code: 'x' })).isError, true, 'nothing is typed there');
+
+    b.state.live = SIGN_IN;
+    assert.equal((await tools.call('playwright', 'browser_snapshot', {})).isError, false);
+    b.state.live = 'https://login.microsoftonline.com/common/login';
+    assert.equal((await tools.call('playwright', 'browser_snapshot', {})).isError, false, 'the next page of the same sign-in');
+    b.state.live = FNO;
+    assert.equal((await tools.call('playwright', 'browser_snapshot', {})).isError, false);
+    b.state.live = 'https://login.microsoftonline.com/common/login';
+    assert.equal((await tools.call('playwright', 'browser_click', { target: 'e1' })).isError, true, 'that sign-in is over');
+  });
+
+  it('accepts the sign-in that opening F&O ends on, until something is clicked', async () => {
+    const b = browser(FNO);
+    const tools = dispatcher(b);
+    b.state.text = page('https://login.microsoftonline.com/common/login');
+    assert.equal((await tools.call('playwright', 'browser_navigate', { url: FNO })).isError, false);
+    tools.startCase();
+    b.state.live = 'https://login.microsoftonline.com/common/login';
+    assert.equal((await tools.call('playwright', 'browser_snapshot', {})).isError, true, 'a new case starts without it');
   });
 
   it('withholds a result from another host and refuses actions there until the browser is back', async () => {

@@ -136,6 +136,37 @@ describe('automatic sign-in', () => {
     assert.ok(!toModel.includes(SECRET_PASS) && !toModel.includes(SECRET_USER));
   });
 
+  const landsOn = async (landed: string, over: Partial<AppConfig> = {}) => {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const typed: string[] = [];
+    const turns = [call('playwright__browser_click', { target: 'e1' }), call(CREDENTIAL_TOOL_NAME, { field: 'password', submit: true }), call('finish_test', { outcome: 'blocked' })];
+    const llm = { name: 'fake', async complete() { return turns.shift()!; } };
+    const mcp = {
+      async listTools() { return [trustedTool]; },
+      async callTool(_s: string, tool: string, args: Record<string, unknown>) {
+        if (tool === 'browser_run_code_unsafe' && String(args.code).includes(SECRET_PASS)) typed.push(String(args.code));
+        return { content: landed, isError: false };
+      },
+    };
+    const res = await new AgentOrchestrator({ cfg: { ...config(dir), ...over }, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    return { res, typed };
+  };
+
+  it('does not sign in on a Microsoft page a link led to', async () => {
+    for (const url of ['https://login.microsoftonline.com/common/oauth2/authorize?client_id=1&redirect_uri=https%3A%2F%2Fother.example%2F', 'https://login.microsoftonline.com/common/login']) {
+      const { res, typed } = await landsOn(`### Page\n- Page URL: ${url}\n- Page Title: Sign in to your account\n`);
+      assert.deepEqual(typed, [], url);
+      assert.match(res.policyBlocks!.join(), /login\.microsoftonline\.com/);
+    }
+  });
+
+  it('stops when the sign-in asks to grant an application access', async () => {
+    const { res, typed } = await landsOn('### Page\n- Page URL: https://login.microsoftonline.com/common/oauth2/authorize?client_id=1&redirect_uri=https%3A%2F%2Fx.sandbox.operations.dynamics.com%2F\n- Page Title: Sign in\n- heading "Permissions requested"', { AGENT_STOP_ON_AUTH_FAILURE: false });
+    assert.equal(res.outcome, 'blocked');
+    assert.match(res.errorMessage ?? '', /grant an application access/);
+    assert.deepEqual(typed, []);
+  });
+
   it('does nothing on an F&O page', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'orch-'));
     let trusted = 0;
