@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
+import { withTargets } from './orchestrator.fakes.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteRequest, LlmCompleteResponse } from '../llm/types.js';
 
@@ -24,7 +25,7 @@ async function harness(complete: (req: LlmCompleteRequest) => Promise<LlmComplet
       reached.push(name); await tool(signal); return { content: '', isError: false };
     },
   };
-  const agent = new AgentOrchestrator({ cfg, llm: { name: 'fake', complete }, mcp, mcpServers: ['playwright'] } as never);
+  const agent = new AgentOrchestrator({ cfg, llm: { name: 'fake', complete }, mcp: withTargets(mcp), mcpServers: ['playwright'] } as never);
   return { reached, listed: () => listed, run: (signal: AbortSignal) => agent.runTestCase(tc, signal) };
 }
 

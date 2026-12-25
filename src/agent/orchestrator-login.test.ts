@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
+import { withTargets } from './orchestrator.fakes.js';
 import { baseSystemPrompt } from './prompts.js';
 import type { AppConfig } from '../config/index.js';
 import { CREDENTIAL_TOOL_NAME, browserTypeArgs } from '../d365fo/login.js';
@@ -49,7 +50,7 @@ describe('D365 login credentials', () => {
       typed.push(args);
       return { content: 'untrusted tool echo ' + SECRET_PASS, isError: false };
     } };
-    const res = await new AgentOrchestrator({ cfg: config(dir), llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    const res = await new AgentOrchestrator({ cfg: config(dir), llm, mcp: withTargets(mcp), mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.equal(res.outcome, 'passed');
     assert.ok(toolsSeen.includes(CREDENTIAL_TOOL_NAME));
     assert.ok(!toolsSeen.includes('playwright__browser_run_code_unsafe'));
@@ -70,7 +71,7 @@ describe('D365 login credentials', () => {
     let reached = false;
     const llm = { name: 'fake', async complete(req: LlmCompleteRequest) { sent.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift()!; } };
     const mcp = { async listTools() { return []; }, async callTool() { reached = true; return { content: '', isError: false }; } };
-    await new AgentOrchestrator({ cfg: config(dir), llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    await new AgentOrchestrator({ cfg: config(dir), llm, mcp: withTargets(mcp), mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.equal(reached, false);
     assert.match(sent.join('\n'), /Credential entry refused.*trusted authentication checks/);
   });
@@ -81,7 +82,7 @@ describe('D365 login credentials', () => {
     const sent: string[] = [];
     const llm = { name: 'fake', async complete(req: LlmCompleteRequest) { sent.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift()!; } };
     const mcp = { async listTools() { return [trustedTool]; }, async callTool() { return { content: `Credential entry refused: ${SECRET_PASS} text-from-the-browser`, isError: true }; } };
-    await new AgentOrchestrator({ cfg: config(dir), llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    await new AgentOrchestrator({ cfg: config(dir), llm, mcp: withTargets(mcp), mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.match(sent.join('\n'), /typing it failed/);
     assert.ok(!sent.join('\n').includes('text-from-the-browser'), 'the raw error is not passed on');
     assert.ok(!sent.join('\n').includes(SECRET_PASS));
@@ -124,7 +125,7 @@ describe('automatic sign-in', () => {
         return { content: '', isError: false };
       },
     };
-    const res = await new AgentOrchestrator({ cfg: config(dir), llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    const res = await new AgentOrchestrator({ cfg: config(dir), llm, mcp: withTargets(mcp), mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.equal(res.outcome, 'passed');
     // The navigation is still recorded although the sign-in replaced its result: replay needs it.
     assert.match(await readFile(res.specFile!, 'utf8'), /await page\.goto\('\.\/\?cmp=USMF&mi=PurchTableListPage'\);/);
@@ -139,7 +140,7 @@ describe('automatic sign-in', () => {
   const landsOn = async (landed: string, over: Partial<AppConfig> = {}) => {
     const dir = await mkdtemp(join(tmpdir(), 'orch-'));
     const typed: string[] = [];
-    const turns = [call('playwright__browser_click', { target: 'e1' }), call(CREDENTIAL_TOOL_NAME, { field: 'password', submit: true }), call('finish_test', { outcome: 'blocked' })];
+    const turns = [call('playwright__browser_click', { target: 'Link' }), call(CREDENTIAL_TOOL_NAME, { field: 'password', submit: true }), call('finish_test', { outcome: 'blocked' })];
     const llm = { name: 'fake', async complete() { return turns.shift()!; } };
     const mcp = {
       async listTools() { return [trustedTool]; },
@@ -148,7 +149,7 @@ describe('automatic sign-in', () => {
         return { content: landed, isError: false };
       },
     };
-    const res = await new AgentOrchestrator({ cfg: { ...config(dir), ...over }, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    const res = await new AgentOrchestrator({ cfg: { ...config(dir), ...over }, llm, mcp: withTargets(mcp), mcpServers: ['playwright'] } as never).runTestCase(tc);
     return { res, typed };
   };
 
@@ -176,7 +177,7 @@ describe('automatic sign-in', () => {
       async listTools() { return [trustedTool]; },
       async callTool(_s: string, tool: string, args: Record<string, unknown>) { if (tool === 'browser_run_code_unsafe' && !readsForms(args)) trusted += 1; return { content: fnoPage, isError: false }; },
     };
-    await new AgentOrchestrator({ cfg: config(dir), llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc);
+    await new AgentOrchestrator({ cfg: config(dir), llm, mcp: withTargets(mcp), mcpServers: ['playwright'] } as never).runTestCase(tc);
     assert.equal(trusted, 0);
   });
 });

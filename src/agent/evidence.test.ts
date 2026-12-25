@@ -49,6 +49,8 @@ describe('page evidence', () => {
     for (const gone of ['Contoso 41', '9912', 'Form42', 'e33', '881']) assert.ok(!out.includes(gone), gone);
     for (const kept of ['Contoso 55', 'Suppliers 77']) assert.ok(out.includes(kept), kept);
     assert.equal(readable('browser_find', { text: 'INV-9' }, 'No matches found for "INV-9"').trim(), '');
+    assert.ok(!readable('browser_find', { regex: 'a|INV-9' }, 'Found 1 match for /a|INV-9/:\n- text: a').includes('INV-9'));
+    assert.equal(readable('browser_click', {}, '### Snapshot\n- [Snapshot](out/page-2026-12-25.yml)'), '');
     assert.equal(readable('browser_console_messages', {}, 'INV-9'), '');
     assert.equal(readable('browser_wait_for', { textGone: 'INV-9' }, '### Result\nWaited for INV-9').trim(), '');
   });

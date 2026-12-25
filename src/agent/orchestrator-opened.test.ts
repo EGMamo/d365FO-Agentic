@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
+import { withTargets } from './orchestrator.fakes.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import { fakePage } from '../replay/replay-first.fakes.js';
@@ -48,7 +49,7 @@ async function browser(opens: Record<string, string>, over: Partial<AppConfig> =
   };
   const turns: LlmCompleteResponse[] = [];
   const llm = { name: 'fake', async complete() { return turns.shift() ?? call('finish_test', { outcome: 'blocked' }, 'fallback'); } };
-  const orchestrator = new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never);
+  const orchestrator = new AgentOrchestrator({ cfg, llm, mcp: withTargets(mcp), mcpServers: ['playwright'] } as never);
   return { cfg, run: (t: LlmCompleteResponse[], testCase = tc): Promise<TestResult> => { turns.splice(0, turns.length, ...t); return orchestrator.runTestCase(testCase); } };
 }
 
@@ -141,7 +142,7 @@ describe('menu items a case opens', () => {
       },
     };
     const llm = { name: 'fake', async complete() { return call('finish_test', { outcome: 'blocked' }); } };
-    return { ...await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(tc), replayDir: cfg.AGENT_REPLAY_DIR! };
+    return { ...await new AgentOrchestrator({ cfg, llm, mcp: withTargets(mcp), mcpServers: ['playwright'] } as never).runTestCase(tc), replayDir: cfg.AGENT_REPLAY_DIR! };
   }
 
   it('lists every form a replayed step went through, not only the one it ended on', async () => {

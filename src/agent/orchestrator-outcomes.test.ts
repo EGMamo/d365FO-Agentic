@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator, rollupOutcome } from './orchestrator.js';
+import { withTargets } from './orchestrator.fakes.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteRequest, LlmCompleteResponse, LlmMessage } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -60,7 +61,7 @@ async function run({ turns = [], cfg: over = {}, testCase = supplier, classify, 
   };
   const browser: Array<[string, Record<string, unknown>]> = [];
   const mcp = { async listTools() { return []; }, async callTool(_s: string, tool: string, args: Record<string, unknown>) { browser.push([tool, args]); return { content: 'page', isError: false }; } };
-  const result = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(testCase, signal);
+  const result = await new AgentOrchestrator({ cfg, llm, mcp: withTargets(mcp), mcpServers: ['playwright'] } as never).runTestCase(testCase, signal);
   return { result, toolResults, prompts, browser, classifyCalls };
 }
 
