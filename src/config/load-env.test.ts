@@ -75,3 +75,21 @@ test('both saved-result commands use permanent IDs even across renames and name 
   for (const argv of commands) assert.equal(selectProfile(env, argv).name, 'B');
   assert.equal(selectProfile(env, ['run']).name, 'B', 'other commands keep using the profile picked in the app');
 });
+
+test('a file does not say what kind of environment an address from outside it is', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'kind-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await new ProfileStore(home).write('UAT', [{ key: 'D365_BASE_URL', value: 'https://uat.operations.dynamics.com' }, { key: 'D365_ENVIRONMENT_TYPE', value: 'sandbox' }, { key: 'AGENT_ALLOW_PRODUCTION', value: 'true' }], 'create');
+  const source = `import {loadConfig} from ${JSON.stringify(new URL('./index.js', import.meta.url).href)}; const c=loadConfig();console.log(JSON.stringify([c.D365_ENVIRONMENT_TYPE ?? null, c.AGENT_ALLOW_PRODUCTION]));`;
+  const run = (over: NodeJS.ProcessEnv) => {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
+      encoding: 'utf8', env: { ...environmentForChild(), D365FO_AGENT_HOME: home, D365FO_PROFILE: 'UAT', D365_BASE_URL: undefined, D365_ENVIRONMENT_TYPE: undefined, AGENT_ALLOW_PRODUCTION: undefined, ...over },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout.trim().split('\n').at(-1)!);
+  };
+  assert.deepEqual(run({}), ['sandbox', true]);
+  assert.deepEqual(run({ D365_BASE_URL: 'https://uat.operations.dynamics.com/' }), ['sandbox', true], 'the same host');
+  assert.deepEqual(run({ D365_BASE_URL: 'https://live.operations.dynamics.com' }), [null, false]);
+  assert.deepEqual(run({ D365_BASE_URL: 'https://live.operations.dynamics.com', D365_ENVIRONMENT_TYPE: 'sandbox' }), ['sandbox', false], 'both from outside');
+});

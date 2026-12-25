@@ -3,6 +3,7 @@ import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'no
 import { join } from 'node:path';
 import dotenv from 'dotenv';
 import { SECRET_NAME } from '../config/dotenv-check.js';
+import { addressBound, hostOf } from '../d365fo/environment.js';
 import { ProfileError } from './errors.js';
 import { profilesDir, stateFile } from './paths.js';
 import { isSealed, SecretBox } from './secrets.js';
@@ -191,8 +192,11 @@ export class ProfileStore {
     return order.map((key) => ({ key, value: parsed[key] }));
   }
 
-  /** Creates or replaces a profile. A secret sent back as MASK keeps the value already stored. */
-  async write(name: string, entries: unknown, mode: 'create' | 'replace'): Promise<void> {
+  /**
+   * Creates or replaces a profile. A secret sent back as MASK keeps the value already stored. When the F&O address
+   * moves to another host, settings that were only confirmed for the old one are cleared; returns which.
+   */
+  async write(name: string, entries: unknown, mode: 'create' | 'replace'): Promise<{ cleared: string[] }> {
     validateName(name);
     const checked = checkEntries(entries);
     const existing = await this.find(name);
@@ -201,13 +205,17 @@ export class ProfileStore {
     const stored = existing ?? name;
     const old = existing ? new Map((await this.stored(stored)).map((e) => [e.key, e.value])) : new Map<string, string>();
     const id = old.get(ID_KEY) && ID.test(old.get(ID_KEY)!) ? old.get(ID_KEY)! : newId();
+    const oldHost = hostOf(old.get('D365_BASE_URL'));
+    const moved = oldHost !== undefined && oldHost !== hostOf(checked.find((e) => e.key === 'D365_BASE_URL')?.value);
+    const cleared = moved ? checked.filter((e) => addressBound(e.key, e.value) && e.value === old.get(e.key)).map((e) => e.key) : [];
     const final = [
-      ...checked.filter((e) => e.key !== ID_KEY),
+      ...checked.filter((e) => e.key !== ID_KEY && !cleared.includes(e.key)),
       { key: ID_KEY, value: id },
     ]
       .map((e) => (e.value === MASK && isSecretKey(e.key) ? { key: e.key, value: old.get(e.key) ?? '' } : e))
       .filter((e) => !(isSecretKey(e.key) && e.value === MASK));
     await this.save(stored, await this.sealed(final));
+    return { cleared };
   }
 
   async delete(name: string): Promise<void> {

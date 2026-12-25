@@ -17,13 +17,18 @@ export function createSettingsPage({ state, run, showTab, refreshState, useEnvir
     const form = values(root);
     const keys = new Set(form.map((e) => e.key));
     const entries = [...previous.filter((e) => !keys.has(e.key)), ...form];
-    await api(path, 'PUT', { entries });
+    const cleared = (await api(path, 'PUT', { entries })).cleared || [];
     fields.forEach((field, i) => {
+      if (cleared.includes(form[i].key)) {
+        if (field.value === form[i].value) field.value = '';
+        form[i].value = '';
+        return;
+      }
       if (field.type !== 'password' || !form[i].value) return;
       if (field.value === form[i].value) field.value = state.secretMask;
       form[i].value = state.secretMask;
     });
-    return { entries, snapshot: JSON.stringify(form) };
+    return { entries: entries.map((e) => (cleared.includes(e.key) ? { ...e, value: '' } : e)), snapshot: JSON.stringify(form), cleared };
   }
 
   function groupFields(group, map, advanced = false) {
@@ -385,11 +390,13 @@ export function createSettingsPage({ state, run, showTab, refreshState, useEnvir
   async function saveProfile() {
     if (!settings.editing) throw new Error('Choose an environment first.');
     const name = settings.editing;
+    let cleared = [];
     try {
       const saved = await saveFields('profileFields', '/api/profiles/' + encodeURIComponent(name), settings.entries);
       if (settings.editing !== name) return;
       settings.entries = saved.entries;
       settings.snapshot = saved.snapshot;
+      cleared = saved.cleared;
     } catch (e) {
       if (settings.editing === name) $('profileStatus').textContent = 'Not saved';
       throw e;
@@ -399,7 +406,8 @@ export function createSettingsPage({ state, run, showTab, refreshState, useEnvir
     await refreshState().catch(() => undefined);
     if (state.active === name) resetDevops();
     renderEnvGrid();
-    toast('Environment saved.');
+    if (cleared.length) toast(`Environment saved. The address changed, so set ${cleared.map((key) => spec(key).label).join(' and ')} again for the new one.`, true);
+    else toast('Environment saved.');
   }
   const saveProfileIfDirty = async () => {
     if (profileDirty()) await saveProfile();

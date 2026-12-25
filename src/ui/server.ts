@@ -1113,8 +1113,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         }
         if (!m[2] && method === 'GET') return send(res, 200, { name, id: await store.idOf(name), entries: await store.read(name) });
         if (!m[2] && method === 'PUT') {
-          await store.write(name, (await readJson(req)).entries, 'replace');
-          return send(res, 200, { name });
+          const { cleared } = await store.write(name, (await readJson(req)).entries, 'replace');
+          return send(res, 200, { name, cleared });
         }
         if (!m[2] && method === 'PATCH') {
           const to = String((await readJson(req)).name ?? '');
