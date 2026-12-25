@@ -258,6 +258,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
               s.observed ? el('div', {}, s.observed) : null,
               s.errorMessage ? el('div', { class: 'bad' }, s.errorMessage) : null,
               s.status === 'passed' && s.verified === false ? el('div', { class: 'help' }, 'Expected result not verified.') : null,
+              s.status === 'passed' && s.verified && r.executionMode !== 'replay' ? el('div', { class: 'help' }, 'Expected result judged by the AI from the text it quotes.') : null,
               !s.observed && !s.errorMessage ? el('div', { class: 'muted' }, s.status) : null,
             ),
           ),

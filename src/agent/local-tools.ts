@@ -14,7 +14,7 @@ const STEP_VERDICT_PROPERTIES = {
   verified: {
     type: 'boolean',
     description:
-      'Required when status is "passed" and the step has an expected result. true only if you checked the expected result against a fresh page snapshot (quote what you saw in `observed`); false if you could not check it.',
+      'Required when status is "passed" and the step has an expected result. true only if you checked the expected result against a fresh page snapshot (copy the text or value that shows it into `observed` in double quotes, exactly as shown); false if you could not check it.',
   },
   independent: {
     type: 'boolean',

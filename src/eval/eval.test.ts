@@ -136,7 +136,7 @@ describe('recording', () => {
     const cfg = baseCfg(dir);
     const turns = passingTurns();
     const llm = { name: 'x', async complete() { return turns.shift() ?? call('finish_test', { outcome: 'blocked' }); } };
-    const mcp = { async listTools() { return []; }, async callTool() { return { content: [{ type: 'text', text: 'page' }], isError: false }; } };
+    const mcp = { async listTools() { return []; }, async callTool() { return { content: [{ type: 'text', text: 'Order SO-55120 saved' }], isError: false }; } };
     const out = join(dir, 'captures');
     const log = console.log;
     console.log = () => undefined;
@@ -246,7 +246,7 @@ describe('scrubbing', () => {
   });
 
   it('starts the replayed time budget after tool discovery, as the run did', async () => {
-    const turns = [call('playwright__browser_snapshot', {}, 'a'), call('report_step', { index: 1, status: 'passed', verified: true }, 'b'), call('finish_test', { outcome: 'passed' }, 'c')];
+    const turns = [call('playwright__browser_snapshot', {}, 'a'), call('report_step', { index: 1, status: 'passed', verified: true, observed: 'It shows "Saved"' }, 'b'), call('finish_test', { outcome: 'passed' }, 'c')];
     let now = 0;
     const recorder = new EvalRecorder(() => now);
     const llm = recorder.llm({ name: 'x', async complete() { now += 1000; return turns.shift() ?? call('finish_test', { outcome: 'blocked' }); } });
@@ -380,7 +380,7 @@ describe('replay', () => {
 
   it('with a model, serves the closest recorded page and fails only on a false pass', async () => {
     const f = await fixture();
-    const turns = [call('playwright__browser_snapshot', { depth: 2 }, 'a'), call('report_step', { index: 1, status: 'passed', verified: true }, 'b'), call('finish_test', { outcome: 'passed' }, 'c')];
+    const turns = [call('playwright__browser_snapshot', { depth: 2 }, 'a'), call('report_step', { index: 1, status: 'passed', verified: true, observed: 'It shows "Saved"' }, 'b'), call('finish_test', { outcome: 'passed' }, 'c')];
     const llm = { name: 'model', async complete() { return turns.shift() ?? call('finish_test', { outcome: 'blocked' }); } };
     const r = await replayFixture(f, { llm, llmConfig: { LLM_MODEL: 'claude-opus-5-5' } });
     assert.equal(r.verdict?.outcome, 'passed');
