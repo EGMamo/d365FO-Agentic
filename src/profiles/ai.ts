@@ -67,6 +67,11 @@ export class AiSettings {
     return Object.entries(dotenv.parse(await readFile(aiFile(this.home), 'utf8'))).map(([key, value]) => ({ key, value }));
   }
 
+  /** The encrypted values of the connection, for handing them to a command (see SecretBox.unlocked). */
+  async sealedValues(): Promise<string[]> {
+    return (await this.stored()).map((e) => e.value).filter(isSealed);
+  }
+
   /** Encrypts a key or token still saved as plain text, and unlocks the saved ones. Returns the problems. */
   async protectAll(): Promise<string[]> {
     const problems: string[] = [];

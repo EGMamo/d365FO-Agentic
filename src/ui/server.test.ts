@@ -1118,6 +1118,33 @@ describe('secrets saved with the operating system protection', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('hands a command only the secrets of its own environment and of the AI connection', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'd365ui-own-'));
+    // Prints the encrypted-form hand-over as the app gave it: every secret in it is masked by its value's name here.
+    await writeFile(join(dir, 'cli.mjs'), "console.log(Object.values(JSON.parse(process.env.D365FO_UNLOCKED_SECRETS ?? '{}')).map((v) => Buffer.from(v).toString('hex')).sort().join(','));");
+    const secretCipher = {
+      encrypt: async (plain: string) => Buffer.from([...plain].reverse().join(''), 'utf8'),
+      decrypt: async (data: Buffer) => [...data.toString('utf8')].reverse().join(''),
+    };
+    const home = join(dir, 'home');
+    await mkdir(join(home, 'odata'), { recursive: true });
+    await mkdir(join(home, 'profiles'), { recursive: true });
+    await writeFile(join(home, 'profiles', 'One.env'), 'D365_PASSWORD=password-one\nPROFILE_ID=aaaaaaaa01\n');
+    await writeFile(join(home, 'profiles', 'Two.env'), 'D365_PASSWORD=password-two\nPROFILE_ID=aaaaaaaa02\n');
+    await writeFile(join(home, 'odata', 'aaaaaaaa01.json'), JSON.stringify({ refreshToken: 'refresh-one' }));
+    await writeFile(join(home, 'odata', 'aaaaaaaa02.json'), JSON.stringify({ refreshToken: 'refresh-two' }));
+    await writeFile(join(home, 'ai.env'), 'LLM_PROVIDER=anthropic\nANTHROPIC_API_KEY=shared-key\n');
+    const ui = await startUiServer({ home, port: 0, cliPath: join(dir, 'cli.mjs'), root: dir, childEnv: () => ({ PATH: process.env.PATH }), secretCipher });
+    try {
+      const res = await fetch(`http://127.0.0.1:${ui.port}/api/profiles/One/check`, { method: 'POST', headers: { cookie: `d365fo_ui=${ui.token}`, 'x-requested-with': 'd365fo-ui' } });
+      const { output } = (await res.json()) as { output: string };
+      assert.deepEqual(output.split(',').map((v) => Buffer.from(v, 'hex').toString()).sort(), ['password-one', 'refresh-one', 'shared-key']);
+    } finally {
+      await ui.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('secrets this computer cannot unlock', () => {

@@ -47,6 +47,16 @@ export async function protectStoredSecrets(home: string, secrets: SecretBox): Pr
   return problems;
 }
 
+/** The encrypted data-access sign-in of one profile, for handing it to a command run for that profile. */
+export async function sealedSignIn(home: string, profileId: string): Promise<string[]> {
+  try {
+    const { refreshToken } = JSON.parse(await readFile(join(home, 'odata', `${profileId}.json`), 'utf8')) as { refreshToken?: unknown };
+    return typeof refreshToken === 'string' && isSealed(refreshToken) ? [refreshToken] : [];
+  } catch {
+    return [];
+  }
+}
+
 async function filesIn(dir: string, extension: string): Promise<string[]> {
   try {
     return (await readdir(dir, { withFileTypes: true })).filter((e) => e.isFile() && e.name.endsWith(extension)).map((e) => join(dir, e.name));

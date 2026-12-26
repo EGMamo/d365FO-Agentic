@@ -167,13 +167,41 @@ export const TOKEN_PATTERNS = [
   /\bsk-[A-Za-z0-9_-]{20,}/g,
 ];
 
-/** Replaces any configured secret, and anything shaped like an access token, in `text` with `***`. */
+/** URL-encoded forms, or none for text no address can hold. */
+function addressForms(text: string): string[] {
+  try {
+    const encoded = encodeURIComponent(text);
+    return [encoded, encoded.replace(/%20/g, '+'), new URLSearchParams({ v: text }).toString().slice(2)];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The ways a secret can be written in what a tool returns, longest first: as it is, in JSON (also JSON inside JSON), in
+ * the script Playwright prints, as a page snapshot's YAML quotes it, in HTML and in an address.
+ */
+export function secretForms(secret: string): string[] {
+  const json = JSON.stringify(secret).slice(1, -1);
+  const html = secret.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const quoted = html.replace(/"/g, '&quot;');
+  const plain = [
+    secret,
+    json,
+    JSON.stringify(json).slice(1, -1),
+    json.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`),
+    json.replace(/\\"/g, '"').replace(/'/g, "\\'"),
+    html, quoted, quoted.replace(/'/g, '&#39;'), quoted.replace(/'/g, '&apos;'),
+    ...addressForms(secret),
+  ];
+  return [...new Set([...plain, ...plain.map((form) => form.replace(/'/g, "''"))])].sort((a, b) => b.length - a.length);
+}
+
+/** Replaces any configured secret, however it is written, and anything shaped like an access token, in `text` with `***`. */
 export function redactSecrets(cfg: Partial<Record<(typeof SECRET_KEYS)[number], string | undefined>>, text: string): string {
   let out = text;
-  for (const key of SECRET_KEYS) {
-    const secret = cfg[key];
-    if (secret) out = out.split(secret).join('***');
-  }
+  const forms = SECRET_KEYS.flatMap((key) => (cfg[key] ? secretForms(cfg[key]) : [])).sort((a, b) => b.length - a.length);
+  for (const form of forms) out = out.split(form).join('***');
   for (const pattern of TOKEN_PATTERNS) out = out.replace(pattern, '***');
   return out;
 }
