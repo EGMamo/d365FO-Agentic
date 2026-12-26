@@ -101,7 +101,7 @@ interface RunOptions {
   mcp: McpTools;
   mcpServers: string[];
   /** Reads F&O data for `d365_odata_query`. Built from the configuration when not given; tests pass a fake. */
-  odata?: Pick<ODataClient, 'query'> & Partial<Pick<ODataClient, 'signedInUser'>>;
+  odata?: Pick<ODataClient, 'query'>;
   /** Writes the standalone recordings. Shared when one run uses several orchestrators, so data rows add up. */
   recordings?: RecordingWriter;
   /** Which menu items are opened in the browser. Shared when several orchestrators drive the same browser. */
@@ -208,9 +208,7 @@ export class AgentOrchestrator {
   private mcp: McpTools;
   private mcpServers: string[];
   private guardrails: Guardrails;
-  /** The F&O user ID of the signed-in user, looked up once when a case has an approval to take over. */
-  private userId?: Promise<string | undefined>;
-  private odata?: Pick<ODataClient, 'query'> & Partial<Pick<ODataClient, 'signedInUser'>>;
+  private odata?: Pick<ODataClient, 'query'>;
   private reportedHiddenTools = false;
   private menuItems?: MenuItem[];
   private pageMap?: PageMap;
@@ -1127,7 +1125,7 @@ export class AgentOrchestrator {
         }
         const hint = opts.noHint ? undefined : this.takeHint(ctx);
         if (hint) content += `\n\n${redactSecrets(this.cfg, hint)}`;
-        const takeOver = opts.noHint ? undefined : await this.takeOverNote(loaded || text, ctx);
+        const takeOver = opts.noHint ? undefined : this.takeOverNote(loaded || text, ctx);
         if (takeOver) content += `\n\n${takeOver}`;
       }
       // F&O's MCP data tools are a convenience: their errors never count toward the run's consecutive-error limit.
@@ -1747,14 +1745,12 @@ export class AgentOrchestrator {
   }
 
   /** Said once per step, on a page that offers to reassign work, when the run takes over approvals. */
-  private async takeOverNote(page: string, ctx: DispatchContext): Promise<string | undefined> {
+  private takeOverNote(page: string, ctx: DispatchContext): string | undefined {
     if (!this.cfg.AGENT_REASSIGN_APPROVALS) return undefined;
     const said = `reassign:${recordingStep(ctx.recording, ctx.tc, ctx.steps) ?? ''}`;
     if (ctx.page.hinted.has(said) || !offersReassign(page)) return undefined;
     ctx.page.hinted.add(said);
-    this.userId ??= (async () => (this.odataEnabled() ? (this.odata ??= new ODataClient(this.cfg)).signedInUser?.() : undefined))().catch(() => undefined);
-    const id = await this.userId;
-    return id ? `${PENDING_APPROVAL_NOTE} The signed-in user has the user ID ${this.clean(id, 40)}; pages can show another name for the same user.` : PENDING_APPROVAL_NOTE;
+    return PENDING_APPROVAL_NOTE;
   }
 
   /** The learned hint for the current form, once per form per attempt. */

@@ -13,7 +13,7 @@ describe('buildODataUrl', () => {
     for (const filter of ["A eq 1) or (B eq 2", "A eq 1)", "(A eq 1", "A eq 'x", "A eq 'it''s') or (B eq 'y'"]) {
       assert.throws(() => buildODataUrl(ORIGIN, { entity: 'VendorsV2', filter, company: 'USMF' }), /brackets and quotes/, filter);
     }
-    assert.match(buildODataUrl(ORIGIN, { entity: 'VendorsV2', filter: "(A eq ')' or B eq 'it''s (') and contains(C,'x')", company: 'USMF' }), /dataAreaId/);
+    assert.match(buildODataUrl(ORIGIN, { entity: 'VendorsV2', filter: "(A eq ')' or B eq 'it''s (') and contains(C,'x@y')", company: 'USMF' }), /dataAreaId/);
   });
 
   it('builds a read-only query under /data with encoded options', () => {
@@ -79,21 +79,6 @@ describe('ODataClient', () => {
     await assert.rejects(client.query({ entity: 'Vendors' }), /no data entity named 'Vendors'[\s\S]*case-sensitive/);
     reply(400, { error: { message: "Could not find a property named 'Foo' on type 'VendorV2'." } });
     await assert.rejects(client.query({ entity: 'VendorsV2', filter: 'Foo eq 1' }), /answered 400: Could not find a property named 'Foo'/);
-  });
-
-  it('finds the user ID of the signed-in account, and none when it is unsure', async () => {
-    const token = `h.${Buffer.from(JSON.stringify({ upn: "jo.o'neil@contoso.com" })).toString('base64url')}.s`;
-    const as = (mode: ODataTokenSource['mode']) => new ODataClient(cfg, { mode, token: async () => token });
-    let rows: unknown[] = [{ UserID: 'Jo.1' }];
-    let url = '';
-    globalThis.fetch = (async (u: string) => { url = u; return json({ value: rows }); }) as typeof fetch;
-    assert.equal(await as('browser').signedInUser(), 'Jo.1');
-    assert.match(decodeURIComponent(url), /\/SystemUsers\?[\s\S]*\$filter=Alias eq 'jo\.o''neil@contoso\.com'/);
-    assert.equal(await as('azure-cli').signedInUser(), undefined);
-    rows = [{ UserID: 'Jo.1' }, { UserID: 'Jo.2' }];
-    assert.equal(await as('browser').signedInUser(), undefined);
-    globalThis.fetch = (async () => json({}, 403)) as typeof fetch;
-    assert.equal(await as('browser').signedInUser(), undefined);
   });
 
   it('reads an entity without a company field unfiltered, and says so', async () => {

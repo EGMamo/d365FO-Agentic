@@ -169,22 +169,6 @@ export class ODataClient {
     return { entity: q.entity, count: rows.length, rows, ...(note ? { note } : {}) };
   }
 
-  /**
-   * The F&O user ID of the account that reads the data, when that is the account the tests sign in with. The Azure CLI
-   * can be signed in as someone else, so it gives none. Never throws: a run goes on without it.
-   */
-  async signedInUser(signal?: AbortSignal): Promise<string | undefined> {
-    if (this.source.mode === 'azure-cli') return undefined;
-    try {
-      const account = tokenAccount(await this.source.token(signal));
-      if (!account) return undefined;
-      const { rows } = await this.query({ entity: 'SystemUsers', select: 'UserID', filter: `Alias eq '${account.replace(/'/g, "''")}'`, top: 2 }, signal);
-      return rows.length === 1 && typeof rows[0].UserID === 'string' && rows[0].UserID ? rows[0].UserID : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
   /** Whether the sign-in works: gets a token and reads one row. For the setup check. */
   async check(signal?: AbortSignal): Promise<{ ok: boolean; detail: string }> {
     try {

@@ -133,7 +133,7 @@ const REASSIGN_APPROVAL =
 
 /** Shown with a page that offers to reassign work, when the run may take over approvals. */
 export const PENDING_APPROVAL_NOTE =
-  'Note: this page can reassign work. If it shows a work item of the document this case submitted that is pending with someone else, waiting does not change that. Report the step that submitted the document if you have not, and when the case needs the approval, reassign that work item to the signed-in user as the instructions for this run say. Leave every other work item alone.';
+  'Note: this page can reassign work. If it shows a work item of the document this case submitted that is pending with someone else, waiting does not change that. Report the step that submitted the document if you have not, and when the case needs the approval, reassign that work item to the signed-in user as the instructions for this run say. Their user ID is the one the workflow history records for the submission; it can differ from the name shown beside it. Leave every other work item alone.';
 
 function priorValueLines(tc: TestCase, named: boolean, heading: string): string[] {
   const values = (tc.priorValues ?? []).filter((v) => v.named === named);

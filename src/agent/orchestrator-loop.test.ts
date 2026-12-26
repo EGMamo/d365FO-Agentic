@@ -671,7 +671,7 @@ describe('unrelated dialog', () => {
 describe('what a browser call tells the model', () => {
   const snapshot = (...lines: string[]) => ['### Page', '- Page URL: https://x/?cmp=USMF&mi=Form', '- Page Title: Open record -- App', '### Snapshot', '```yaml', ...lines, '```'].join('\n');
   /** Runs the calls one per turn against a fake browser; returns what the model was sent, what the browser was asked, and the result. */
-  async function run(calls: Array<[string, Record<string, unknown>]>, answer: (tool: string, args: Record<string, unknown>) => { content: string; isError: boolean } | undefined, over: Partial<AppConfig> = {}, action = 'Check the balance', odata?: unknown) {
+  async function run(calls: Array<[string, Record<string, unknown>]>, answer: (tool: string, args: Record<string, unknown>) => { content: string; isError: boolean } | undefined, over: Partial<AppConfig> = {}, action = 'Check the balance') {
     const dir = await mkdtemp(join(tmpdir(), 'orch-'));
     const asked: Array<{ tool: string; args: Record<string, unknown> }> = [];
     const turns: LlmCompleteResponse[] = [
@@ -686,7 +686,7 @@ describe('what a browser call tells the model', () => {
       async callTool(_s: string, tool: string, args: Record<string, unknown> = {}) { asked.push({ tool, args }); return answer(tool, args) ?? { content: 'ok', isError: false }; },
     };
     const step: TestCase = { id: 'T1', source: 'local', title: 'A case', steps: [{ index: 1, action }] };
-    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'], odata } as never).runTestCase(step);
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(step);
     return { seen, asked, res };
   }
   const main = snapshot('- main [ref=e1]:', '  - button "Show" [ref=e2]');
@@ -750,18 +750,6 @@ describe('what a browser call tells the model', () => {
     assert.equal(await notes('Reassign" [disabled] [ref=e5]', { AGENT_REASSIGN_APPROVALS: true }), 0);
     assert.equal(await notes('Assign" [ref=e5]', { AGENT_REASSIGN_APPROVALS: true }), 0);
     assert.equal(await notes('Reassign" [ref=e5]', {}), 0);
-  });
-
-  it('names the signed-in user with that note, looked up once, and goes on without when it is unknown', async () => {
-    let looks = 0;
-    const reads: Array<[string, Record<string, unknown>]> = [['playwright__browser_snapshot', {}]];
-    const seen = async (signedInUser: () => Promise<string | undefined>, AGENT_ODATA = true) => (await run(reads, () => ({ content: snapshot('- button "Reassign" [ref=e5]'), isError: false }), { AGENT_REASSIGN_APPROVALS: true, AGENT_ODATA }, undefined, { signedInUser })).seen.join('\n');
-    assert.match(await seen(async () => { looks++; return 'Jo.1'; }), /can reassign work[\s\S]*user ID Jo\.1;/);
-    assert.equal(looks, 1);
-    for (const text of [await seen(async () => undefined), await seen(async () => { throw new Error('down'); }), await seen(async () => 'Jo.1', false)]) {
-      assert.match(text, /can reassign work/);
-      assert.doesNotMatch(text, /has the user ID/);
-    }
   });
 
   it('warns before a repeated call ends the case, and names the step left without a verdict', async () => {
