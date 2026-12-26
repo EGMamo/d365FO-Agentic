@@ -10,8 +10,10 @@ export type FailureCategory =
   | 'assertion'
   /** Sign-in needed MFA or was refused. */
   | 'sign_in'
-  /** A page, menu item or record named in the test case does not exist here, or the user lacks access. */
+  /** A page, menu item or record named in the test case does not exist here. */
   | 'not_found'
+  /** The signed-in user lacks a permission the case needs. */
+  | 'no_access'
   /** Tool calls were refused by the guardrails. */
   | 'guardrail'
   /** The test or a tool call ran out of time. */
@@ -30,7 +32,8 @@ export type FailureCategory =
 export const FAILURE_CATEGORY_HINTS: Record<FailureCategory, string> = {
   assertion: 'Possible product defect: check the observed vs expected values.',
   sign_in: 'Fix the test account sign-in (MFA, password, or D365_STORAGE_STATE).',
-  not_found: 'Update the test case or environment: a page, menu item, record or permission is missing.',
+  not_found: 'Update the test case or environment: a page, menu item or record is missing.',
+  no_access: 'Give the test account the permission or assignment the case needs, or run it as a user who has it.',
   guardrail: 'The run was refused by policy: check the allowed hosts, tools and legal entity.',
   timeout: 'The environment was slow or the case is long: raise the time limits or split the case.',
   budget: 'The token or turn budget was spent: split the case, or raise AGENT_MAX_TOKENS_PER_TEST / AGENT_MAX_STEPS.',
@@ -48,8 +51,8 @@ export const FAILURE_CATEGORY_HINTS: Record<FailureCategory, string> = {
 export const HINT_RELATED_FAILURES: ReadonlySet<FailureCategory> = new Set(['not_found', 'timeout', 'agent', 'unverified']);
 
 /**
- * Whether a result that did not pass should count against the hints it was given. A `not_found` that is really
- * a missing permission (`no_access` on every step that stopped the case) is the environment's doing, not theirs.
+ * Whether a result that did not pass should count against the hints it was given. Results saved before `no_access` was
+ * a category have it under `not_found`: a missing permission is the environment's doing, not theirs.
  */
 export function hintsMayBeAtFault(category: FailureCategory | undefined, steps: Array<Pick<StepResult, 'status' | 'cause'>>): boolean {
   if (!category || !HINT_RELATED_FAILURES.has(category)) return false;
@@ -71,12 +74,14 @@ export function classifyFailure(result: Classifiable): FailureCategory | undefin
   // that may quote the page. So a failed case is judged by the step causes alone, never by matching its message.
   if (result.outcome === 'failed') {
     if (causes.has('sign_in')) return 'sign_in';
-    if (causes.has('not_found') || causes.has('no_access')) return 'not_found';
+    if (causes.has('not_found')) return 'not_found';
+    if (causes.has('no_access')) return 'no_access';
     return 'assertion';
   }
   if (causes.has('sign_in') || /\bsign-in\b|multi-factor|\bmfa\b/.test(msg)) return 'sign_in';
   if (msg.includes('refused by the guardrails') || msg.includes('blocked by policy')) return 'guardrail';
-  if (causes.has('not_found') || causes.has('no_access') || msg.includes('could not be found or opened')) return 'not_found';
+  if (causes.has('not_found') || msg.includes('could not be found or opened')) return 'not_found';
+  if (causes.has('no_access')) return 'no_access';
   if (causes.has('missing_data')) return 'blocked';
   if (msg.includes('agent_max_tokens_per_test') || msg.includes('(agent_max_steps)')) return 'budget';
   if (msg.includes('agent_test_timeout_ms') || msg.includes('timed out')) return 'timeout';

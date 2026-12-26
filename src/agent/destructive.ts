@@ -134,7 +134,7 @@ const LEAVES = /navigate|tabs/;
 /** Reads the page, or only what a locator points at. */
 export type Look = (target?: string) => Promise<{ text: string; isError: boolean }>;
 
-const UNREADABLE = 'what this would press could not be checked on the page. Take a browser_snapshot and use the ref of a named control';
+export const UNREADABLE = 'what this would press could not be checked on the page. Take a browser_snapshot and use the ref of a named control';
 
 export class DestructiveGuard {
   private controls = new Map<string, Control>();

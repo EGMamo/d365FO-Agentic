@@ -668,6 +668,96 @@ describe('unrelated dialog', () => {
   });
 });
 
+describe('what a browser call tells the model', () => {
+  const snapshot = (...lines: string[]) => ['### Page', '- Page URL: https://x/?cmp=USMF&mi=Form', '- Page Title: Open record -- App', '### Snapshot', '```yaml', ...lines, '```'].join('\n');
+  /** Runs the calls one per turn against a fake browser; returns what the model was sent, what the browser was asked, and the result. */
+  async function run(calls: Array<[string, Record<string, unknown>]>, answer: (tool: string, args: Record<string, unknown>) => { content: string; isError: boolean } | undefined) {
+    const dir = await mkdtemp(join(tmpdir(), 'orch-'));
+    const asked: Array<{ tool: string; args: Record<string, unknown> }> = [];
+    const turns: LlmCompleteResponse[] = [
+      ...calls.map(([name, args], i) => ({ text: '', stopReason: 'tool_use' as const, toolCalls: [{ id: `c${i}`, name, arguments: args }] })),
+      { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
+    ];
+    let seen: string[] = [];
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, AGENT_FNO_AUTO_WAIT: false, PW_TRACE: 'off' } as AppConfig;
+    const llm = { name: 'fake', async complete(req: { messages: LlmMessage[] }) { seen = req.messages.filter((m) => m.role === 'tool').map((m) => m.content); return turns.shift()!; } };
+    const mcp = {
+      async listTools() { return []; },
+      async callTool(_s: string, tool: string, args: Record<string, unknown> = {}) { asked.push({ tool, args }); return answer(tool, args) ?? { content: 'ok', isError: false }; },
+    };
+    const step: TestCase = { id: 'T1', source: 'local', title: 'A case', steps: [{ index: 1, action: 'Check the balance' }] };
+    const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(step);
+    return { seen, asked, res };
+  }
+  const main = snapshot('- main [ref=e1]:', '  - button "Show" [ref=e2]');
+  const dialog = snapshot('- dialog "Other title" [ref=e3]:', '  - button "Close" [ref=e4]');
+  const closing = (asked: Array<{ tool: string; args: Record<string, unknown> }>) => asked.filter((c) => c.args.target === 'e4' || c.args.key === 'Escape');
+
+  it('leaves open a dialog that came up after the agent pressed something, also on later reads', async () => {
+    let open = false;
+    const { asked, seen } = await run([['playwright__browser_snapshot', {}], ['playwright__browser_click', { target: 'e2', element: 'Show' }], ['playwright__browser_find', { text: 'balance' }]], (tool) => {
+      if (tool === 'browser_click') open = true;
+      return { content: open ? dialog : main, isError: false };
+    });
+    assert.deepEqual(closing(asked), []);
+    assert.doesNotMatch(seen.join('\n'), /words of this step/);
+  });
+
+  it('leaves open a dialog whose title the result does not show', async () => {
+    const { asked } = await run([['playwright__browser_snapshot', {}]], () => ({ content: snapshot('- dialog [ref=e3]:', '  - text: Balance'), isError: false }));
+    assert.deepEqual(closing(asked), []);
+  });
+
+  it('closes a dialog that comes with a newly opened page, and says so when it stays open', async () => {
+    const { asked, seen } = await run([['playwright__browser_click', { target: 'e2', element: 'Show' }], ['playwright__browser_navigate', { url: 'https://x/?cmp=USMF&mi=Form' }]], (tool) => ({ content: tool === 'browser_click' ? main : dialog, isError: false }));
+    assert.equal(closing(asked).length, 1);
+    assert.match(seen.join('\n'), /is still open/);
+  });
+
+  it('gives the browser error for a target it cannot read, as a failed call and not as a policy refusal', async () => {
+    const { asked, seen, res } = await run([['playwright__browser_click', { target: 'role=button[exact=true]', element: 'Show' }]], (tool, args) => (tool === 'browser_snapshot' && args.target ? { content: 'Error: Unknown attribute "exact"', isError: true } : { content: main, isError: false }));
+    assert.equal(asked.some((c) => c.tool === 'browser_click'), false);
+    assert.match(seen[0], /Nothing was done[\s\S]*Unknown attribute/);
+    assert.doesNotMatch(seen[0], /destructive actions are off|Blocked by policy/);
+    assert.deepEqual(res.policyBlocks ?? [], []);
+  });
+
+  it('does not compare the value of a hidden control', async () => {
+    const target = 'input[aria-label="Amount"] >> nth=1';
+    const verify = (shown: string) => run([['playwright__browser_verify_value', { type: 'textbox', element: 'Amount', target, value: '1' }]], (tool, args) => (tool === 'browser_snapshot' && args.target ? { content: shown, isError: false } : { content: main, isError: false }));
+    const hidden = await verify(snapshot(''));
+    assert.equal(hidden.asked.some((c) => c.tool === 'browser_verify_value'), false);
+    assert.match(hidden.seen[0], /not visible/);
+    const visible = await verify(snapshot('- textbox "Amount" [ref=e7]: "1"'));
+    assert.equal(visible.asked.some((c) => c.tool === 'browser_verify_value'), true);
+  });
+
+  it('passes on what F&O said in the dialog it opened instead of the page', async () => {
+    let page = main;
+    const { seen } = await run([['d365_open_menu_item', { menuItem: 'SomeForm' }]], (tool) => {
+      if (tool === 'browser_navigate') page = snapshot('- dialog "Errors" [ref=e3]:', '  - text: The form does not exist.', '  - button "Close" [ref=e4]').replace('Open record -- App', '-- Finance and Operations');
+      if (tool === 'browser_click') page = snapshot('- main [ref=e1]').replace('Open record -- App', '-- Finance and Operations');
+      return { content: page, isError: false };
+    });
+    assert.match(seen[0], /F&O said: "Errors The form does not exist\."/);
+  });
+
+  it('finds a control again when its ref came with an opened page', async () => {
+    let opened = false;
+    let gone = false;
+    const clicked: unknown[] = [];
+    const { seen } = await run([['d365_open_menu_item', { menuItem: 'SomeForm' }], ['playwright__browser_click', { target: 'e2', element: 'Show' }]], (tool, args) => {
+      if (tool === 'browser_navigate') { opened = true; return { content: 'ok', isError: false }; }
+      if (tool === 'browser_click') {
+        clicked.push(args.target);
+        if (args.target !== 'e9') { gone = true; return { content: 'Error: Ref e2 not found in the current page snapshot.', isError: true }; }
+      }
+      return { content: !opened ? snapshot('- main [ref=e1]') : gone ? main.replace('e2', 'e9') : main, isError: false };
+    });
+    assert.deepEqual(clicked, ['e2', 'e9'], seen.join('\n'));
+  });
+});
+
 describe('screenshots', () => {
   it('count as an observation, like a snapshot or a find', () => {
     assert.equal(isObservation('playwright__browser_take_screenshot'), true);

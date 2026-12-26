@@ -7,7 +7,18 @@ import { METER_PREFIX } from './usage-meter.js';
 
 const LINE_WORD = /\blines?\b/i;
 const LINE_VERB = /\b(add|adding|added|create|creating|insert|enter|edit|editing|update|change|remove|delete|modify)\b/i;
-const OPEN_VERB = /\b(open|navigate|go to)\b/i;
+const NAVIGATE_VERB = /\b(navigate|go to)\b/i;
+/**
+ * "Open" as an instruction: at the start of a sentence or clause, before an article, or before a caption after a joining
+ * word. In "another open transaction" or "posted and open lines" it only describes a record.
+ */
+const OPEN_INSTRUCTION = /(?:^|[.;:!?\n)\]]|\s-|\bthen,?|\bplease)\s*(?:\d+\s*)?[Oo]pen\b|\b[Oo]pen\s+(?:the|a|an|this|that|its|each)\b|(?:,|\band|\bto|\bor)\s+[Oo]pen\s+["'\u2018\u201cA-Z]/;
+
+/** Where the step's instruction to open something starts, or -1 when "open" is not an instruction in it. */
+function openInstruction(action: string): number {
+  const found = OPEN_INSTRUCTION.exec(action);
+  return found ? found.index + found[0].search(/open\b/i) : -1;
+}
 
 /** A step that adds, edits, or removes a line. The words decide it; the form does not. */
 export function isLineStep(action: string): boolean {
@@ -16,7 +27,7 @@ export function isLineStep(action: string): boolean {
 
 /** A step that names a page, a menu path, or a caption to open. */
 export function namesForm(action: string): boolean {
-  return />/.test(action) || OPEN_VERB.test(action);
+  return />/.test(action) || NAVIGATE_VERB.test(action) || openInstruction(action) >= 0;
 }
 
 /**
@@ -27,7 +38,7 @@ export function stepActionLine(action: string, opts?: { recordOpen?: boolean; ha
   const text = action.replace(/\s+/g, ' ').trim();
   if (!text) return '';
   if (isLineStep(text) && opts?.recordOpen) return 'Add the line on the open record. Do not create a new header.';
-  if (namesForm(text)) return `Open the form this step names: ${text}`;
+  if (namesForm(action)) return `Open the form this step names: ${text}`;
   if (opts?.hasRecorded && /@[A-Za-z]/.test(text)) return 'Use the value this case created. Do not look one up.';
   return '';
 }
@@ -46,7 +57,9 @@ export function stepSearchWords(action: string, asked = ''): string {
   }
   const want = asked.replace(/\s+/g, ' ').trim();
   if (want && text.toLowerCase().includes(want.toLowerCase())) return want.slice(0, 80);
-  const open = /(?:open|go to)\s+(?:the\s+)?([^.]{3,80})/i.exec(text);
+  const starts = [openInstruction(action), action.search(/\bgo to\b/i)].filter((at) => at >= 0);
+  const asks = starts.length ? action.slice(Math.min(...starts)).replace(/\s+/g, ' ') : '';
+  const open = /^(?:open|go to)\s+(?:the\s+)?([^.]{3,80})/i.exec(asks);
   const phrase = open?.[1]?.split('>').pop()?.replace(/[,;].*$/, '').trim();
   if (phrase) return phrase.slice(0, 80);
   if (want) return want.slice(0, 80);
