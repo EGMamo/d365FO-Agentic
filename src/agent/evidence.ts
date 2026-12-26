@@ -49,9 +49,10 @@ export class PageEvidence {
     this.changes.set(step ?? 0, this.lastChange);
   }
 
-  /** Why `observed` does not show that the result of step `step` was read, or undefined when it does. */
+  /** Why `observed` does not show that the result of step `step` was read, in it or in a later step, or undefined when it does. */
   check(step: number, observed: string): string | undefined {
-    const own = this.pieces.filter((p) => p.step === step && p.at > (this.changes.get(step) ?? 0));
+    // What a later step read counts too: a condition often shows only once the document has moved on.
+    const own = this.pieces.filter((p) => p.step >= step && p.at > (this.changes.get(step) ?? 0));
     // A step that read nothing itself can be checked on the page as it still is.
     const usable = own.length ? own : this.pieces.filter((p) => p.at > this.lastChange);
     if (!usable.length) return 'Nothing was read from the page or from F&O data since the last action, so there is nothing to verify it against. Take a browser_snapshot (or read the record)';

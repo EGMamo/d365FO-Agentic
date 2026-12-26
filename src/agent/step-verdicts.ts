@@ -2,6 +2,7 @@ import type { StepCause, StepResult, StepStatus, TestCase } from '../testing/typ
 import type { PageEvidence } from './evidence.js';
 import { FORM_OPEN_MESSAGE, type AttemptGuard, type RunStop } from './run-guard.js';
 import { isDescriptive, placeholderKey, type Placeholder } from './preflight.js';
+import { unverifiedSteps } from '../core/verdict.js';
 import { finishRecordingStep, type RecordingState } from '../replay/recording.js';
 import { LIMITS, type Clean } from './text-limits.js';
 
@@ -43,7 +44,7 @@ export interface VerdictState {
   confirmAsked: boolean;
   /** Steps whose last report was refused, so they still have no verdict from it. */
   refused: Set<number>;
-  /** finish_test was held once for the steps without a verdict. */
+  /** finish_test was held once for the steps without a verdict or not verified. */
   unreportedAsked: boolean;
 }
 
@@ -131,13 +132,21 @@ export function finishTest(args: Record<string, unknown>, ctx: VerdictContext, c
     };
   }
   const open = unreported(ctx, outcome);
-  if (open.length && !ctx.verdicts.unreportedAsked) {
+  // One passed step left unverified keeps the whole case from passing, though a later step may have shown its result.
+  const unchecked = ctx.evidence && (outcome === 'passed' || ctx.steps.every((s) => s.status === 'passed'))
+    ? unverifiedSteps(ctx.tc, ctx.steps).filter((i) => ctx.steps.find((s) => s.index === i)?.status === 'passed')
+    : [];
+  if ((open.length || unchecked.length) && !ctx.verdicts.unreportedAsked) {
     ctx.verdicts.unreportedAsked = true;
     return {
       content: JSON.stringify({
         ok: false,
         testStillOpen: true,
-        note: `Step ${open.join(', ')} ${open.length > 1 ? 'have' : 'has'} no verdict yet${open.some((i) => ctx.verdicts.refused.has(i)) ? ' (a refused report records nothing)' : ''}. Report what really happened in each, as passed only if it was done and checked. Then call finish_test again.`,
+        note: [
+          open.length ? `Step ${open.join(', ')} ${open.length > 1 ? 'have' : 'has'} no verdict yet${open.some((i) => ctx.verdicts.refused.has(i)) ? ' (a refused report records nothing)' : ''}. Report what really happened in each, as passed only if it was done and checked.` : '',
+          unchecked.length ? `Step ${unchecked.join(', ')} passed without its expected result being verified, so the case cannot count as passed. If something read since then, or a read you can still make, shows the whole expected result, report the step again with verified=true and quote it. If not, leave the step as it is.` : '',
+          'Then call finish_test again.',
+        ].filter(Boolean).join(' '),
       }),
       needsRead: true,
     };

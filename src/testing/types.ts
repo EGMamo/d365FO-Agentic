@@ -50,10 +50,10 @@ export interface TestCase {
     carried?: Array<{ name: string; from: string }>;
   };
   /**
-   * Values that earlier cases of this run recorded and passed, for steps that name those cases
-   * ("the purchase order number assigned in TC-S2P-083"). Shown to the agent; nothing is substituted.
+   * Values that earlier cases of this run recorded when they passed. `named`: the case names that earlier case by its
+   * code ("the purchase order number assigned in TC-S2P-083"). Shown to the agent; nothing is substituted.
    */
-  priorValues?: Array<{ from: string; name: string; value: string }>;
+  priorValues?: Array<{ from: string; name: string; value: string; named: boolean }>;
 }
 
 export type StepStatus = 'passed' | 'failed' | 'skipped' | 'blocked';

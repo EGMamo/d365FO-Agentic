@@ -103,7 +103,7 @@ describe('assertion discipline', () => {
     const { result } = await run([
       call('report_step', { index: 1, status: 'passed' }),
       call('report_step', { index: 2, status: 'passed', observed: 'could not read the banner', verified: false }, 'r2'),
-      finish(),
+      finish(), finish(),
     ]);
     assert.equal(result.outcome, 'blocked');
     assert.match(result.errorMessage ?? '', /step 2 has an expected result that was not verified/);

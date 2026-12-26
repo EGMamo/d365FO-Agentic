@@ -123,6 +123,11 @@ const REASSIGN_APPROVAL =
 export const PENDING_APPROVAL_NOTE =
   'Note: this page can reassign work. If it shows a work item of the document this case submitted that is pending with someone else, waiting does not change that. Report the step that submitted the document if you have not, and when the case needs the approval, reassign that work item to the signed-in user as the instructions for this run say. Leave every other work item alone.';
 
+function priorValueLines(tc: TestCase, named: boolean, heading: string): string[] {
+  const values = (tc.priorValues ?? []).filter((v) => v.named === named);
+  return values.length ? [heading, ...values.map((v) => `- ${v.from}: ${v.name} = ${v.value}`), ''] : [];
+}
+
 /** The four rules, stated once, for every case. */
 export function caseActionRules(): string {
   return [
@@ -228,13 +233,8 @@ export function testCaseUserPrompt(
     'Steps:',
     ...tc.steps.map((s) => `${s.index}. ${s.action}${s.expected ? ` — Expected: ${s.expected}` : ''}`),
     '',
-    ...(tc.priorValues?.length
-      ? [
-          'Values recorded by earlier cases of this run (use them where a step names that case):',
-          ...tc.priorValues.map((v) => `- ${v.from}: ${v.name} = ${v.value}`),
-          '',
-        ]
-      : []),
+    ...priorValueLines(tc, true, 'Values recorded by earlier cases of this run (use them where a step names that case):'),
+    ...priorValueLines(tc, false, 'Values other earlier cases of this run recorded, newest first. Use one only where this case means what that earlier case made, in whatever words it says so, and say in observed which case it came from. Otherwise ignore them:'),
     ...(tc.parameters
       ? [
           `Parameter values from Azure DevOps are already filled into the steps (data row ${tc.parameters.row} of ${tc.parameters.rows || 1}).${tc.parameters.unresolved.length ? ` These have no value: ${tc.parameters.unresolved.map((n) => `@${n}`).join(', ')}.` : ''}`,

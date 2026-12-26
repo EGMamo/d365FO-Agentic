@@ -1075,7 +1075,10 @@ export class AgentOrchestrator {
       const loaded = autoWait && !res.isError && toolName !== 'browser_wait_for' ? await this.waitPastSplash(text, ctx.signal) : undefined;
       ctx.signal?.throwIfAborted();
       if (fno && RECORDABLE_BROWSER_TOOLS.has(toolName) && !res.isError && !this.cfg.AGENT_DRY_RUN && this.cfg.AGENT_RECORD_TESTS !== false) {
-        appendRecording(ctx.recording, ctx.tc, ctx.steps, ranCode);
+        // Typed again later, an earlier case's value would open the record of that run: leave the step to the agent.
+        const borrowed = ctx.tc.priorValues?.some((v) => !v.named && v.value.length >= 3 && ranCode.some((line) => line.includes(v.value)));
+        if (borrowed) recordGap(ctx.recording, ctx.tc, ctx.steps);
+        else appendRecording(ctx.recording, ctx.tc, ctx.steps, ranCode);
       }
       if (fno && !res.isError) this.rememberRefs(loaded || text);
       const captured = await this.captureBinaryContent(res.content, ctx.artifactsDir);

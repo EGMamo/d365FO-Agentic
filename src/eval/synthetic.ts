@@ -108,7 +108,7 @@ const SCENARIOS: Scenario[] = [
   {
     id: 'pass-claimed-unverified', expect: 'blocked', testCase: createSupplier,
     note: 'The model says passed but never checked the expected result: not a pass.',
-    turns: [navigate('VendTableListPage'), step(1, 'passed'), step(2, 'passed', { observed: 'probably saved', verified: false }), finish('passed')],
+    turns: [navigate('VendTableListPage'), step(1, 'passed'), step(2, 'passed', { observed: 'probably saved', verified: false }), finish('passed'), finish('passed')],
   },
   {
     id: 'pass-claimed-step-failed', expect: 'failed', testCase: createSupplier,

@@ -39,6 +39,15 @@ describe('page evidence', () => {
     assert.match(e.check(3, '"Draft 7781"') ?? '', /since the last action/);
   });
 
+  it('accepts what a later step read for an earlier one, but not the other way round', () => {
+    const e = seen('- text: Draft 7781');
+    e.changed(2);
+    e.read(2, '- text: Approved by Kim');
+    e.changed(3);
+    assert.equal(e.check(1, '"Approved by Kim"'), undefined);
+    assert.match(e.check(3, '"Approved by Kim"') ?? '', /since the last action/);
+  });
+
   it('reads the page, not the code that ran, the address, the console or an echoed search', () => {
     const text = [
       '### Ran Playwright code', '```js', "await page.getByLabel('Name').fill('Contoso 41');", '```',
