@@ -60,7 +60,7 @@ describe('case action rules', () => {
     for (const describes of ['Pre-requisites: a paid record and another open transaction exist', 'Filter the posted and open lines', 'Check that no open, unpaid items are left']) {
       assert.equal(stepActionLine(describes), '', describes);
     }
-    for (const asks of ['Sign in. Open Some page', 'Select a record and open the details', 'Find the record, then open it', '1. Open Some page', 'Sign in\nOpen Some page', 'Go to Some page']) {
+    for (const asks of ['Sign in. Open Some page', 'Select a record and open the details', 'Find the record, then open it', '1. Open Some page', 'Search for it and open @Created', 'As @User, open @Created', 'Search for it and open 00042', 'Sign in\nOpen Some page', 'Go to Some page']) {
       assert.match(stepActionLine(asks), /^Open the form/, asks);
     }
     assert.equal(stepSearchWords('Check one open record. Open the page named here, then stop'), 'page named here');

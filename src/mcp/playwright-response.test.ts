@@ -164,14 +164,25 @@ describe('Playwright MCP response parsing', () => {
       '  - heading "Words on the dialog" [level=1] [ref=e2]',
       '  - generic "Form: X" [ref=e3]: It does not exist.',
       '  - text: "Try: again"',
+      '  - listbox [ref=e4]:',
+      '    - option "No object." [ref=e5]',
       '```',
     ].join('\n');
-    assert.deepEqual(openDialog(heading), { title: 'Words on the dialog', message: 'Words on the dialog Form: X It does not exist. Try: again' });
+    assert.deepEqual(openDialog(heading), { title: 'Words on the dialog', message: 'Words on the dialog Form: X It does not exist. Try: again No object.' });
     assert.equal(openDialog('- main [ref=e1]'), undefined);
   });
 });
 
 describe('open dialog in a tool result', () => {
+  it('keeps the end of a dialog that is too long, and the notes after the page', () => {
+    const slim = slimToolResult(['### Page', '- Page Title: Behind', '### Snapshot', '```yaml', '- dialog [ref=d1]:', ...Array.from({ length: 400 }, (_v, i) => `  - textbox "Field ${i}" [ref=t${i}]`), '  - button "OK" [ref=ok]', '```', '', 'A hint about this page.'].join('\n'));
+    assert.match(slim, /button "OK"/);
+    assert.match(slim, /truncated \d+ characters/);
+    assert.match(slim, /A hint about this page\./);
+    assert.match(slim, /Page Title: Behind/);
+    assert.ok(slim.length < MODEL_TOOL_RESULT_LIMIT + 50);
+  });
+
   it('shows a row far down a long dialog, without the help under its column headers', () => {
     const headers = Array.from({ length: 13 }, (_v, i) => [
       `    - columnheader "Column ${i}" [ref=h${i}]:`, '      - text: "::"', `      - generic "Column ${i} ${'help '.repeat(40)}" [ref=g${i}]: Column ${i}`,

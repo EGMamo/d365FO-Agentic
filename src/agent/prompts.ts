@@ -9,10 +9,10 @@ const LINE_WORD = /\blines?\b/i;
 const LINE_VERB = /\b(add|adding|added|create|creating|insert|enter|edit|editing|update|change|remove|delete|modify)\b/i;
 const NAVIGATE_VERB = /\b(navigate|go to)\b/i;
 /**
- * "Open" as an instruction: at the start of a sentence or clause, before an article, or before a caption after a joining
- * word. In "another open transaction" or "posted and open lines" it only describes a record.
+ * "Open" as an instruction: at the start of a sentence or clause, before an article, or, after a joining word, before a
+ * caption, a number or a `@Name`. In "another open transaction" or "posted and open lines" it only describes a record.
  */
-const OPEN_INSTRUCTION = /(?:^|[.;:!?\n)\]]|\s-|\bthen,?|\bplease)\s*(?:\d+\s*)?[Oo]pen\b|\b[Oo]pen\s+(?:the|a|an|this|that|its|each)\b|(?:,|\band|\bto|\bor)\s+[Oo]pen\s+["'\u2018\u201cA-Z]/;
+const OPEN_INSTRUCTION = /(?:^|[.;:!?\n)\]]|\s-|\bthen,?|\bplease)\s*(?:\d+\s*)?[Oo]pen\b|\b[Oo]pen\s+(?:the|a|an|this|that|its|each)\b|(?:,|\band|\bto|\bor)\s+[Oo]pen\s+[^a-z\s]/;
 
 /** Where the step's instruction to open something starts, or -1 when "open" is not an instruction in it. */
 function openInstruction(action: string): number {

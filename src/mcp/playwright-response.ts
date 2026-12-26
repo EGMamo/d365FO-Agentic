@@ -201,7 +201,7 @@ export function openDialog(snapshot: string): OpenDialog | undefined {
         const heading = /^\s*- heading "([^"]+)"/i.exec(line);
         if (heading) title = heading[1].trim();
       }
-      const words = /^\s*- (?:text|paragraph|generic|heading|alert|status|listitem)\b(?: "((?:[^"\\]|\\.)*)")?[^:]*(?::\s*(.+))?$/.exec(line);
+      const words = /^\s*- (?:text|paragraph|generic|heading|alert|status|listitem|option)\b(?: "((?:[^"\\]|\\.)*)")?[^:]*(?::\s*(.+))?$/.exec(line);
       for (const part of [words?.[1], words?.[2]]) if (part?.trim()) said.add(part.trim().replace(/^"([\s\S]*)"$/, '$1'));
       const button = /^\s*- button "([^"]+)"[^\n]*\[ref=([^\]]+)\]/i.exec(line);
       if (button && /^close$/i.test(button[1].trim())) closeRef = button[2];
@@ -370,12 +370,19 @@ function keepFormSurface(text: string, limit: number): string {
 /** Room an open dialog leaves for the notes and the title of the page behind it. */
 const DIALOG_LEAVES = 600;
 
+/** How much of a dialog that is too long is kept from its end, where its OK and Cancel are. */
+const DIALOG_END = 300;
+
 /** Shrinks a tool result to the open form, then caps it, so a later turn does not resend the whole page. */
 export function slimToolResult(text: string, limit = MODEL_TOOL_RESULT_LIMIT): string {
   const tree = slimTree(text);
-  const dialog = openDialogLines(tree, Math.max(limit - DIALOG_LEAVES, Math.floor(limit / 2)));
-  const body = keepFormSurface(tree, limit);
-  return capToolContent(dialog ? `Open dialog (the form to work in now):\n${dialog}\n\nRest of the page:\n${body}` : body, limit);
+  // The app writes its notes and page hints after the snapshot, where a long dialog would push them past the cap.
+  const fence = tree.lastIndexOf('\n```');
+  const notes = fence < 0 ? '' : capToolContent(tree.slice(fence + 4).trim(), Math.floor(limit / 4));
+  const dialog = openDialogLines(tree, Math.max(limit - DIALOG_LEAVES - notes.length, Math.floor(limit / 2)));
+  if (!dialog) return capToolContent(keepFormSurface(tree, limit), limit);
+  const page = keepFormSurface(fence < 0 ? tree : tree.slice(0, fence), limit);
+  return capToolContent(`Open dialog (the form to work in now):\n${dialog}${notes ? `\n\n${notes}` : ''}\n\nRest of the page:\n${page}`, limit);
 }
 
 /** The last open dialog of a snapshot, without empty wrappers. F&O puts it at the end of the page, past any cap. */
@@ -393,7 +400,12 @@ function openDialogLines(text: string, limit: number): string | undefined {
     if (EMPTY_WRAPPER.test(line)) continue;
     kept.push(line);
   }
-  return capToolContent(kept.join('\n'), limit);
+  const shown = kept.join('\n');
+  if (shown.length <= limit) return shown;
+  const at = shown.indexOf('\n', shown.length - DIALOG_END);
+  if (at < 0) return capToolContent(shown, limit);
+  const end = shown.slice(at + 1);
+  return `${capToolContent(shown.slice(0, -end.length), limit - end.length)}\n${end}`;
 }
 
 export function slimSnapshot(text: string): string {
