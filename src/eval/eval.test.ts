@@ -495,6 +495,17 @@ describe('judging step by step', () => {
     assert.equal(check.request.signal, undefined);
   });
 
+  it('keeps a recorded model error in its place, so later answers still meet their own request', async () => {
+    const f = await fixtureOf();
+    // The call that sizes the budget failed, and the run went on with the default budget.
+    f.config.AGENT_AUTO_BUDGET = true;
+    f.events.unshift({ type: 'model', error: { name: 'Error', message: 'overloaded', status: 529 } });
+    const { checks, problems } = await stepChecks(f);
+    assert.deepEqual(problems, []);
+    const asked = checks[0].request.messages.flatMap((m) => m.toolCalls ?? []).map((c) => c.name);
+    assert.deepEqual(asked, ['playwright__browser_snapshot'], 'the reading before the report is there, and the failed call is not');
+  });
+
   it('uses only confirmed steps, and names one that was never reported', async () => {
     const f = await fixtureOf();
     f.testCase.steps.push({ index: 2, action: 'Post it', expected: 'Posted' });
@@ -514,6 +525,7 @@ describe('judging step by step', () => {
     const judge = (res: LlmCompleteResponse) => judgeStep(check, { name: 'x', complete: async () => res });
     assert.deepEqual(await judge(call('report_step', { index: 1, status: 'failed', observed: 'Draft' })), { status: 'failed', verified: false, observed: 'Draft' });
     assert.equal((await judge(call('report_steps', { steps: [{ index: 1, status: 'blocked' }] }))).status, 'blocked');
+    assert.equal((await judge(call('report_step', { index: 1, status: ' Pass ' }))).status, 'passed', 'the wordings the agent accepts count');
     assert.deepEqual(await judge(call('report_step', { index: 2, status: 'passed' })), {});
     assert.deepEqual(await judge(call('playwright__browser_snapshot', {})), {});
   });

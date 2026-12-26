@@ -1,8 +1,9 @@
+import { normalizeStepStatus } from '../agent/step-verdicts.js';
 import type { AppConfig } from '../config/index.js';
 import { withoutProviderContent, type LlmCompleteRequest, type LlmCompleteResponse, type LlmProvider } from '../llm/types.js';
 import type { StepStatus } from '../testing/types.js';
-import { isOutcome, type Fixture } from './fixture.js';
-import { replayFixture } from './replay.js';
+import type { Fixture } from './fixture.js';
+import { rebuild, replayFixture } from './replay.js';
 
 /**
  * One step of a recorded run, judged on its own. The model gets what the agent had read when it first reported the
@@ -47,13 +48,16 @@ const ask = (step: number) =>
 /** Replays the recorded answers, free, and keeps the request that led to each confirmed step's first report. */
 export async function stepChecks(f: Fixture, llmConfig: Partial<AppConfig> = {}): Promise<{ checks: StepCheck[]; problems: string[] }> {
   const wanted = new Map(confirmedSteps(f));
-  const answers = f.events.flatMap((e) => (e.type === 'model' && e.response ? [e.response] : []));
+  const answers = f.events.flatMap((e) => (e.type === 'model' ? [e] : []));
   const found = new Map<number, StepCheck>();
   let next = 0;
   const recorded: LlmProvider = {
     name: 'recording',
     async complete(req) {
-      const res = answers[next++];
+      const answer = answers[next++];
+      // A failed call keeps its place: the run carried on after it, and skipping it would shift every later answer.
+      if (answer?.error) throw rebuild(answer.error);
+      const res = answer?.response;
       if (!res) throw new Error('Replay: no recorded model answer is left.');
       for (const [step, expected] of wanted) {
         if (found.has(step) || !reportOf(res, step)) continue;
@@ -72,6 +76,7 @@ export async function stepChecks(f: Fixture, llmConfig: Partial<AppConfig> = {})
 
 export async function judgeStep(check: StepCheck, llm: LlmProvider): Promise<StepAnswer> {
   const r = reportOf(await llm.complete(check.request), check.step);
-  if (!r || !isOutcome(r.status)) return {};
-  return { status: r.status, verified: r.verified === true, ...(typeof r.observed === 'string' ? { observed: r.observed } : {}) };
+  const status = normalizeStepStatus(r?.status);
+  if (!r || !status) return {};
+  return { status, verified: r.verified === true, ...(typeof r.observed === 'string' ? { observed: r.observed } : {}) };
 }
