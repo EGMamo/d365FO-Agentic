@@ -271,6 +271,17 @@ describe('context compaction in the run loop', () => {
     assert.ok(!off.requests.at(-1)!.messages.some(stubbed), 'AGENT_CONTEXT_KEEP_RECENT=0 disables it');
   });
 
+  it('waits for a collapse to pay off only when results are really read from the cache', async () => {
+    const collapsed = async (cacheReadTokens: number) => {
+      const turns = snapshots(8).map((t) => ({ ...t, usage: { inputTokens: 10, outputTokens: 10, cacheReadTokens } }));
+      const h = harness(turns, { AGENT_MAX_REPEATED_CALLS: 0, AGENT_CONTEXT_KEEP_RECENT: 3, LLM_MODEL: 'claude-sonnet-5-6' }, [], page);
+      await h.run();
+      return h.requests.at(-1)!.messages.some(stubbed);
+    };
+    assert.equal(await collapsed(0), true, 'caching off or not offered: a due batch is collapsed at once');
+    assert.equal(await collapsed(5000), false);
+  });
+
   it('does not change a conversation that has one snapshot', async () => {
     const h = harness(snapshots(1), { AGENT_MAX_REPEATED_CALLS: 0 }, [], page);
     await h.run();

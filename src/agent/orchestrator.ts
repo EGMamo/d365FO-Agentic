@@ -460,7 +460,9 @@ export class AgentOrchestrator {
       for (let iter = 0; iter < maxTurns && !a.stopped && !signal?.aborted; iter++) {
         turns = iter + 1;
         ctx.verdicts.converted = [];
-        const compacted = compactHistory(messages, this.cfg.AGENT_CONTEXT_KEEP_RECENT ?? DEFAULT_CONTEXT_KEEP_RECENT, price);
+        // Waiting only pays when old results are really read from the cache; it can be off, or a gateway may not have one.
+        const cachePrice = usage.cacheReadTokens > 0 ? price : undefined;
+        const compacted = compactHistory(messages, this.cfg.AGENT_CONTEXT_KEEP_RECENT ?? DEFAULT_CONTEXT_KEEP_RECENT, cachePrice);
         if (this.cfg.AGENT_VERBOSE && compacted > 0) this.log(`context: collapsed ${compacted} older tool result(s)`);
         const overBudget = guard.checkBudgets();
         if (overBudget) {
