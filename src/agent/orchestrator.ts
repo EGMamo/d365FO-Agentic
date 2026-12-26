@@ -991,7 +991,7 @@ export class AgentOrchestrator {
    */
   private async destructiveCall(toolName: string, args: Record<string, unknown>, ctx: DispatchContext): Promise<string | undefined> {
     const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
-    const refused = { destructive: !ctx.guard.allowDestructive, reassign: !this.cfg.AGENT_REASSIGN_APPROVALS && !asksToReassign(active?.action ?? '') };
+    const refused = { destructive: !ctx.guard.allowDestructive, reassign: !asksToReassign(active?.action ?? '') };
     if (!refused.destructive && !refused.reassign) return undefined;
     let unread = '';
     const look = async (target?: string): Promise<{ text: string; isError: boolean }> => {
@@ -1011,6 +1011,11 @@ export class AgentOrchestrator {
     if (!why) return undefined;
     if (this.tools.offSite) return `the browser is on '${this.tools.offSite}', which this run may not use. Go back to F&O with browser_navigate, browser_navigate_back or browser_tabs`;
     if (why === UNREADABLE && unread) throw new UncheckedTarget(`Nothing was done: ${UNREADABLE}. The browser said: ${unread}`);
+    if (why.endsWith(HANDS_OVER) && this.cfg.AGENT_REASSIGN_APPROVALS) {
+      // A replay runs saved code without this check, also in a run that does not take over approvals: leave the step to the agent.
+      if (this.cfg.AGENT_RECORD_TESTS !== false && !this.cfg.AGENT_DRY_RUN) recordGap(ctx.recording, ctx.tc, ctx.steps);
+      return undefined;
+    }
     if (why.endsWith(HANDS_OVER)) return `${why}; reassigning work is off (set AGENT_REASSIGN_APPROVALS=true to allow it)`;
     return `${why}; destructive actions are off (set AGENT_ALLOW_DESTRUCTIVE=true to allow them)`;
   }

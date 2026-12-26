@@ -226,9 +226,9 @@ export class DestructiveGuard {
 
   private async checkClick(args: Record<string, unknown>, look?: Look): Promise<string | undefined> {
     const said = [args.element, args.text, args.name, args.target].filter((v): v is string => typeof v === 'string' && v !== '').join(' ');
-    if (this.refused.reassign && REASSIGN.test(spaced(said))) return `clicking "${said.slice(0, 80)}" ${HANDS_OVER}`;
     const word = this.refused.destructive ? destructiveWord(said) : undefined;
     if (word) return `clicking "${said.slice(0, 80)}" looks destructive ("${word}")`;
+    if (this.refused.reassign && REASSIGN.test(spaced(said))) return `clicking "${said.slice(0, 80)}" ${HANDS_OVER}`;
     const why = look && (await this.checkTarget(args, look));
     // Looking at a target alone leaves the browser without the refs of the rest of the page: read it all again.
     if (why && !this.current) await look();

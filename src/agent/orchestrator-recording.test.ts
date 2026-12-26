@@ -14,13 +14,13 @@ const tc: TestCase = { id: '123', source: 'devops', title: 'Record safely', step
 const call = (name: string, args: Record<string, unknown>, id = name): LlmCompleteResponse => ({ text: '', stopReason: 'tool_use', toolCalls: [{ id, name, arguments: args }] });
 const codeResult = (code: string, isError = false): { content: unknown; isError: boolean } => ({ content: `### Ran Playwright code\n\`\`\`js\n${code}\n\`\`\`\n### Page\n- Page URL: https://x.sandbox.operations.dynamics.com/`, isError });
 
-async function harness(turns: LlmCompleteResponse[], testCase = tc, clicked?: { content: unknown; isError: boolean }) {
+async function harness(turns: LlmCompleteResponse[], testCase = tc, clicked?: { content: unknown; isError: boolean }, over: Partial<AppConfig> = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'orch-record-'));
   const reached: Array<{ tool: string; args: Record<string, unknown> }> = [];
   const cfg = {
     REPORT_DIR: dir, AGENT_REPLAY_DIR: path.join(dir, 'replay'), AGENT_RECORD_TESTS: true,
     AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, AGENT_FNO_AUTO_WAIT: false, AGENT_LEARN_PAGES: false,
-    D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_COMPANY: 'USMF', PW_BROWSER: 'chromium', PW_HEADLESS: true,
+    D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_COMPANY: 'USMF', PW_BROWSER: 'chromium', PW_HEADLESS: true, ...over,
   } as AppConfig;
   const mcp = {
     async listTools() {
@@ -79,6 +79,15 @@ describe('safe standalone recording and capture', () => {
     assert.doesNotMatch(spec, /console\.log|getByTestId\('A'\)/);
     assert.match(spec, /could not be recorded/);
     assert.match(spec, /test\.skip\(true, 'Incomplete recording/);
+  });
+
+  it('leaves a step that took over an approval to the agent when the case is replayed', async () => {
+    const { result } = await harness([
+      call('playwright__browser_click', { target: 'getByRole("button", { name: "Reassign" })' }),
+      call('report_step', { index: 1, status: 'passed' }),
+      call('finish_test', { outcome: 'passed' }),
+    ], tc, codeResult("await page.getByRole('button', { name: 'Reassign' }).click();"), { AGENT_REASSIGN_APPROVALS: true });
+    assert.match(await readFile(result.specFile!, 'utf8'), /could not be recorded/);
   });
 
   it('reads code only from the code section of the result itself, not from page text in it', async () => {
