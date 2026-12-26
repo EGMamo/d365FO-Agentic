@@ -8,6 +8,8 @@ describe('model prices', () => {
     assert.equal(priceFor('us.anthropic.claude-sonnet-4-6')?.input, 3);
     assert.equal(priceFor('claude-opus-4-5-20251101')?.output, 25);
     assert.equal(priceFor('anthropic/claude-sonnet-5-5')?.cacheRead, 0.1);
+    assert.equal(priceFor('claude-sonnet-5-6')?.cacheWrite, 2.5);
+    assert.equal(priceFor('claude-opus-5-6')?.cacheRead, 0.2);
     assert.equal(priceFor('claude-fable-5-2')?.cacheRead, 0.2);
     assert.equal(priceFor('claude-haiku-5-5')?.longPromptOver, 100_000);
   });

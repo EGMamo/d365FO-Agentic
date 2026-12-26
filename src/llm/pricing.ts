@@ -3,7 +3,7 @@ import type { LlmCompleteResponse } from './types.js';
 
 /**
  * What a model call costs, in US dollars, from the tokens it reports. An estimate: it uses Anthropic's list prices
- * (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-20), or the prices set in LLM_PRICE for a
+ * (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-26), or the prices set in LLM_PRICE for a
  * company gateway or a negotiated rate. Cloud platforms and US-only inference can cost more, and a gateway may bill
  * its own way, so the Results page calls it an estimate and says which prices it used.
  */
@@ -33,10 +33,10 @@ const LIST: Array<{ family: string; versions: number[]; price: Price; longPrompt
   { family: 'mythos', versions: [5.1], price: p(10, 50, 0.25) },
   { family: 'fable', versions: [5], price: p(10, 50, 1) },
   { family: 'mythos', versions: [5], price: p(10, 50, 1) },
-  { family: 'opus', versions: [5.5], price: p(4, 20, 0.2) },
+  { family: 'opus', versions: [5.5, 5.6], price: p(4, 20, 0.2) },
   { family: 'opus', versions: [4.5, 4.6, 4.7, 4.8, 5], price: p(5, 25, 0.5) },
   { family: 'opus', versions: [4, 4.1], price: p(15, 75, 1.5) },
-  { family: 'sonnet', versions: [5.5], price: p(2, 10, 0.1) },
+  { family: 'sonnet', versions: [5.5, 5.6], price: p(2, 10, 0.1) },
   { family: 'sonnet', versions: [5], price: p(2, 10, 0.2) },
   { family: 'sonnet', versions: [4, 4.5, 4.6], price: p(3, 15, 0.3) },
   { family: 'haiku', versions: [5.5], price: p(0.1, 0.5, 0.01), longPromptOver: 100_000, longPrompt: p(0.5, 2.5, 0.05) },

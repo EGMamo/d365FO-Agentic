@@ -191,6 +191,7 @@ const envSchema = z.object({
     .default('true')
     .transform((v) => v.toLowerCase() !== 'false'),
   // Keep the latest N bulky tool results (page snapshots) verbatim and collapse older ones (0 disables).
+  // With a known price, a batch also waits until collapsing it costs less than resending it from the prompt cache.
   AGENT_CONTEXT_KEEP_RECENT: z.coerce.number().int().min(0).default(3),
   // Before a case runs, look for unresolved placeholders (TBC, TBD, {{...}}) that stand for existing data or setup.
   // block: end such a case blocked at once, without opening the browser. partial: run only the other steps. off: no check.

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { compactHistory } from './context.js';
+import { priceFor, type ModelPrice } from '../llm/pricing.js';
 import type { LlmMessage } from '../llm/types.js';
 
 const big = (label: string) => `{"rows":"${label}","pad":"${'x'.repeat(900)}"}`;
@@ -160,5 +161,62 @@ describe('compactHistory and the model\'s kept reasoning', () => {
     assert.ok(compactHistory(msgs, 2) > 0);
     assert.ok(msgs.every((m) => m.providerContent === undefined));
     assert.deepEqual(msgs[1].toolCalls?.map((c) => c.id), ['c1'], 'the turn itself is kept');
+  });
+});
+
+describe('compactHistory with a price', () => {
+  const cached: ModelPrice = { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, source: 'configured' };
+  const flat: ModelPrice = { input: 2, output: 10, cacheRead: 2, cacheWrite: 2, source: 'configured' };
+
+  /** Input cost of a run of `turns` page snapshots: the shared prefix is read from the cache, the rest is written. */
+  function run(turns: number, price: ModelPrice, use?: ModelPrice) {
+    const msgs: LlmMessage[] = [{ role: 'user', content: 'Run the test' }];
+    let sent: string[] = [];
+    let cost = 0;
+    let collapses = 0;
+    let peak = 0;
+    for (let i = 1; i <= turns; i++) {
+      if (compactHistory(msgs, 3, use)) collapses++;
+      const now = msgs.map((m) => JSON.stringify(m));
+      const hit = sent.every((m, n) => m === now[n]);
+      const size = (list: string[]) => list.reduce((n, m) => n + m.length, 0);
+      const read = hit ? size(sent) : 0;
+      cost += read * price.cacheRead + (size(now) - read) * price.cacheWrite;
+      peak = Math.max(peak, size(now));
+      sent = now;
+      msgs.push({ role: 'assistant', content: 'Next. '.repeat(100), toolCalls: [{ id: `c${i}`, name: 'playwright__browser_click', arguments: {} }] });
+      msgs.push(tool('playwright__browser_click', page(`snapshot ${i}`).padEnd(8000, 'x'), `c${i}`));
+    }
+    return { cost, collapses, peak };
+  }
+
+  it('holds a due batch back while resending it is cheaper than rewriting the history', () => {
+    const msgs = snapshots(5);
+    assert.equal(compactHistory(msgs, 3, cached), 0);
+    assert.ok(!msgs.some(isStub));
+    assert.equal(compactHistory(msgs, 3, flat), 4, 'nothing to protect when cached input costs the same');
+  });
+
+  it('makes long runs cheaper than collapsing every due batch, and costs short ones little', () => {
+    for (const turns of [20, 60, 120]) {
+      const most = turns < 40 ? 1.05 : 0.85;
+      const eager = run(turns, cached);
+      const priced = run(turns, cached, cached);
+      assert.ok(priced.cost < eager.cost * most, `${turns} turns: ${Math.round(priced.cost)} vs ${Math.round(eager.cost)}`);
+      assert.ok(priced.collapses < eager.collapses);
+    }
+  });
+
+  it('still collapses in a long run, and never lets the history pass the size limit by more than a turn', () => {
+    const long = run(150, cached, cached);
+    assert.ok(long.collapses > 1);
+    assert.ok(long.peak < 450_000, `peak ${long.peak}`);
+  });
+
+  it('keeps a model with a cheaper short-prompt tier inside that tier', () => {
+    const haiku = priceFor('claude-haiku-5-5')!;
+    const msgs = snapshots(3).map((m) => (m.role === 'tool' ? { ...m, content: m.content.padEnd(80_000, 'x') } : m));
+    assert.equal(compactHistory(msgs, 1, cached), 0);
+    assert.ok(compactHistory(msgs, 1, haiku) > 0);
   });
 });
