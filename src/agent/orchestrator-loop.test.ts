@@ -759,6 +759,17 @@ describe('what a browser call tells the model', () => {
     assert.equal(await sent(click, { AGENT_REASSIGN_APPROVALS: true }), true);
     assert.equal(await sent(click, {}, 'Reassign the work item to a colleague'), true);
     assert.equal(await sent(click, {}, undefined, 'Assigned to'), true);
+    const taking = { AGENT_REASSIGN_APPROVALS: true };
+    for (const call of [
+      ['playwright__browser_click', { target: 'e5', element: 'Reassign' }],
+      ['playwright__browser_click', { target: 'getByRole("button").nth(0)', element: 'Reassign' }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      const { asked, seen } = await run([call], () => ({ content: snapshot('- button "Delete" [ref=e5]'), isError: false }), taking);
+      assert.equal(asked.some((c) => c.tool === 'browser_click'), false, 'what the AI calls a control does not allow deleting');
+      assert.match(seen[0], /AGENT_ALLOW_DESTRUCTIVE/);
+    }
+    const both = await run([['playwright__browser_click', { target: 'e4' }]], () => ({ content: snapshot('- toolbar [ref=e4]:', '  - button "Reassign" [ref=e5]', '  - button "Delete" [ref=e6]'), isError: false }), taking);
+    assert.equal(both.asked.some((c) => c.tool === 'browser_click'), false, 'a wrapper that holds both buttons');
   });
 
   it('finds a control again when its ref came with an opened page', async () => {

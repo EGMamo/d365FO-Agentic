@@ -114,8 +114,11 @@ function control(node: Node): Control {
   const pressed = below.filter((n) => PRESSED.has(n.role));
   const suspect = (label: string): Control | undefined => {
     const word = destructiveWord(label);
-    if (word) return { destructive: `"${label.slice(0, 80)}" looks destructive ("${word}")` };
-    return REASSIGN.test(spaced(label)) ? { reassign: `"${label.slice(0, 80)}" ${HANDS_OVER}` } : undefined;
+    const found: Control = {
+      ...(word ? { destructive: `"${label.slice(0, 80)}" looks destructive ("${word}")` } : {}),
+      ...(REASSIGN.test(spaced(label)) ? { reassign: `"${label.slice(0, 80)}" ${HANDS_OVER}` } : {}),
+    };
+    return found.destructive || found.reassign ? found : undefined;
   };
   if (DATA.has(node.role)) return {};
   if (CELL.has(node.role)) return (pressed.length === 1 && suspect(words([pressed[0], ...inside(pressed[0])]))) || {};
@@ -125,7 +128,8 @@ function control(node: Node): Control {
   if (question) return { destructive: `"${label.slice(0, 80)}" answers "${question}", which looks destructive` };
   if (label.length <= CAPTION_LENGTH || CLICKABLE.has(node.role)) return suspect(CLICKABLE.has(node.role) && node.name ? node.name : label) ?? {};
   // A click on a wrapper lands on whatever is in the middle of it.
-  return pressed.map((n) => suspect(words([n, ...inside(n)]))).find(Boolean) ?? {};
+  const within = pressed.map((n) => suspect(words([n, ...inside(n)])));
+  return { destructive: within.find((c) => c?.destructive)?.destructive, reassign: within.find((c) => c?.reassign)?.reassign };
 }
 
 /** The question of the dialog a control is in, when that is about deleting. */
@@ -203,6 +207,15 @@ export class DestructiveGuard {
 
   /** Why a browser call is refused because it would destroy data, or hand work to another user. Without `look` only the call's own words are checked. */
   async check(tool: string, args: Record<string, unknown>, look?: Look, refused: Refused = { destructive: true, reassign: false }): Promise<string | undefined> {
+    // One read of the page serves both checks.
+    const reads = new Map<string | undefined, Promise<{ text: string; isError: boolean }>>();
+    const once = look && ((target?: string) => reads.get(target) ?? reads.set(target, look(target)).get(target)!);
+    // Deleting is judged first and on its own: a run that allows handing work over must still refuse it.
+    const why = refused.destructive ? await this.checkOne(tool, args, once, { destructive: true, reassign: false }) : undefined;
+    return why ?? (refused.reassign ? await this.checkOne(tool, args, once, { destructive: false, reassign: true }) : undefined);
+  }
+
+  private async checkOne(tool: string, args: Record<string, unknown>, look: Look | undefined, refused: Refused): Promise<string | undefined> {
     this.refused = refused;
     try {
       if (tool === 'browser_click') return await this.checkClick(args, look);
