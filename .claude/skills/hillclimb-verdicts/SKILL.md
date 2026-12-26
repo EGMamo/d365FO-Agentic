@@ -11,7 +11,7 @@ This is the `claude-api` skill's hillclimb guide fitted to this repo. If that sk
 
 ## Before the first round
 
-1. **Have real recordings.** Scrubbed real runs in `evals/private/`, each with a verdict a person confirmed, mixing passed, failed and blocked. Aim for 20 or more test cases. 10 is the least worth starting with: half are held back, and a change must then fix 3 of 5 to count. If there are none, stop and say so: `docs/eval.md` explains `run --capture` and `eval-scrub`. Only the owner can make them, because they need the sandbox.
+1. **Have real recordings.** Scrubbed real runs in `evals/private/`, each with a verdict a person confirmed, mixing passed, failed and blocked. Aim for 20 or more test cases, also when judging by step: steps of one case are not independent, so `compare` averages them into one. Few cases should fail in real life, so add copies of a passed recording with one expected result changed to something the recorded page contradicts, and list that step in `expected.steps` as failed. 10 is the least worth starting with: half are held back, and a change must then fix 3 of 5 to count. If there are none, stop and say so: `docs/eval.md` explains `run --capture` and `eval-scrub`. Only the owner can make them, because they need the sandbox.
 2. **Never score on `evals/fixtures/synthetic-*`.** Their verdicts follow from scripted answers. `failure-behind-block`, `independent-failure` and `blocked-hides-failure` show the model the same case and pages but expect different verdicts, and `pass-missing-step` counts a competent run as a false pass. They check code, through `npm run eval`.
 3. **Get a yes to the cost.** Every `run` spends model credits. Show the owner the `plan` output, the number of rounds and a dollar limit, and wait. No average exists before the first runs, so propose a small limit for the baseline, then use the estimate `plan` prints. The limit is checked between runs, so the last run can go slightly over. "Get going" without a limit is not a yes to a cost they have not seen.
 4. **Check the key is readable.** `plan` says whether it is. A key saved encrypted by the desktop app cannot be read from a terminal; the owner sets `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the environment. Never ask for it in chat.
@@ -19,7 +19,9 @@ This is the `claude-api` skill's hillclimb guide fitted to this repo. If that sk
 
 ## What a score can and cannot show
 
-The model drives the case again, but the pages are recorded. A browser call that was not recorded gets the closest recorded answer, or "not in the recording". An OData query that differs at all from the recorded one gets an error.
+By default (`--by step`) each step is judged on its own: the model gets the current prompt and tools with the pages the recorded run had read when it first reported that step, and gives the verdict. It never navigates, so the score is about judging. Only steps with a confirmed verdict count: every step of a case confirmed as passed, or the steps a fixture lists in `expected.steps` (`[[4, "failed"]]`). It cannot show whether the agent looks at the right page or stops too early.
+
+With `--by case` the model drives the whole case again on the recorded pages. Use it only to look at a behaviour: in a first trial two of three runs got a page from another moment and were blocked by that, one of them scored as right. A browser call that was not recorded gets the closest recorded answer, or "not in the recording". An OData query that differs at all from the recorded one gets an error.
 
 | Lever | Where | Measured here? |
 |---|---|---|
@@ -54,7 +56,7 @@ node $R compare --flow verify-rule --variant v1                  # add --against
 2. **Name one behaviour** that costs the most train cases, and quote the lines that show it. Describe the behaviour in the fix, not the case: no vendor, form or message from a fixture goes into the prompt.
 3. **Fix it in one patch.** Save it as `change.patch`, with the reason in `change.md`, in the variant's folder.
 4. **Follow the `compare` result:** KEEP only when the test side gains more than the noise and false passes did not rise on any case. Otherwise revert. A higher score with one new false pass is a worse agent, because a false pass hides a defect.
-5. **Check the run was fair.** If "off the recording" rose, the model left the recorded path and its verdict says little. Look at those train cases before believing a change in either direction.
+5. **Check the run was fair.** With `--by case`, if "off the recording" rose, the model left the recorded path and its verdict says little. Look at those train cases before believing a change in either direction.
 
 Runs marked NOT SCORED are outages. The app ends such a case as blocked, which could match the expected verdict by luck, so the script keeps them out of the score and tries them again.
 

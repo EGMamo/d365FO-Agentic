@@ -70,7 +70,12 @@ export interface Fixture extends Recording {
   /** Made by the generator in scripts, not captured from a real environment. */
   synthetic?: boolean;
   /** The verdict a person confirmed is right for this run. */
-  expected: { outcome: StepStatus; note?: string };
+  expected: {
+    outcome: StepStatus;
+    note?: string;
+    /** The steps whose right verdict is confirmed, for judging step by step. Without it: every step of a passed case. */
+    steps?: Array<[number, StepStatus]>;
+  };
 }
 
 /** Settings that change what the agent does. Everything else (keys, paths, endpoints, accounts) is left out. */
@@ -157,6 +162,8 @@ export function fixtureProblem(v: unknown): string | undefined {
   if (!f.testCase || !Array.isArray(f.testCase.steps)) return 'testCase is missing';
   if (!Array.isArray(f.events)) return 'events are missing';
   if (!f.expected || !isOutcome(f.expected.outcome)) return 'expected.outcome must be passed, failed, skipped or blocked';
+  const steps: unknown = f.expected.steps;
+  if (steps !== undefined && !(Array.isArray(steps) && steps.every((s) => Array.isArray(s) && f.testCase!.steps.some((t) => t.index === s[0]) && isOutcome(s[1])))) return 'expected.steps must list [step index, verdict] pairs of this case';
   if (!f.observed || !isOutcome(f.observed.outcome)) return 'observed.outcome is missing';
   return undefined;
 }

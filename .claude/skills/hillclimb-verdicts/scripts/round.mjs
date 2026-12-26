@@ -6,6 +6,7 @@
 //
 //   node round.mjs plan    --flow F --variant V [options]   what would run; no model call
 //   node round.mjs run     --flow F --variant V [options]   the round itself; spends model calls
+//   --by step (default): judge each confirmed step on the pages recorded for it; --by case: drive the whole case again
 //   node round.mjs compare --flow F --variant V [--against baseline]
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execSync } from 'node:child_process';
@@ -25,7 +26,7 @@ const { positionals: [command], values: opt } = parseArgs({
     flow: { type: 'string' }, variant: { type: 'string' }, against: { type: 'string', default: 'baseline' },
     fixtures: { type: 'string', default: 'evals/private' }, reps: { type: 'string', default: '3' },
     case: { type: 'string' }, set: { type: 'string', multiple: true, default: [] },
-    'max-usd': { type: 'string' },
+    'max-usd': { type: 'string' }, by: { type: 'string' },
     profile: { type: 'string' }, // read by the app's own settings loader
   },
 });
@@ -45,6 +46,7 @@ if (!Number.isInteger(reps) || reps < 1) stop('--reps takes a whole number from 
 const maxUsd = opt['max-usd'] === undefined ? undefined : Number(opt['max-usd']);
 if (maxUsd !== undefined && !(maxUsd > 0)) stop('--max-usd takes an amount in US dollars.');
 if (command === 'run' && maxUsd === undefined) stop('run spends model credits: give the agreed limit for the whole flow with --max-usd.');
+if (opt.by !== undefined && !['step', 'case'].includes(opt.by)) stop('--by takes step or case.');
 process.chdir(ROOT); // the app reads .env from here
 const flowDir = join(FLOWS, opt.flow);
 const statePath = join(flowDir, '_state.json');
@@ -56,8 +58,8 @@ async function round() {
   // The app runs from dist/: without a build, an edit to src/ would score the old code.
   execSync('npm run build', { cwd: ROOT, stdio: ['ignore', 'ignore', 'inherit'] });
   const load = (path) => import(pathToFileURL(join(ROOT, 'dist', path)).href);
-  const [{ loadConfig }, { loadFixtures }, { modelSettings }, { replayFixture }, { createLlmProvider }, { priceFor, callCost }, { configureNetwork }] = await Promise.all(
-    ['config/index.js', 'eval/fixture.js', 'eval/commands.js', 'eval/replay.js', 'llm/index.js', 'llm/pricing.js', 'net/network.js'].map(load));
+  const [{ loadConfig }, { loadFixtures }, { modelSettings }, { replayFixture }, { stepChecks, judgeStep }, { createLlmProvider }, { priceFor, callCost }, { configureNetwork }] = await Promise.all(
+    ['config/index.js', 'eval/fixture.js', 'eval/commands.js', 'eval/replay.js', 'eval/step-checks.js', 'llm/index.js', 'llm/pricing.js', 'net/network.js'].map(load));
 
   const fixtureDir = resolve(ROOT, opt.fixtures);
   if (!existsSync(fixtureDir)) stop(`No folder ${fixtureDir}. Capture and scrub real runs first (docs/eval.md).`);
@@ -83,12 +85,27 @@ async function round() {
   const price = priceFor(cfg.LLM_MODEL, cfg.LLM_PRICE);
 
   if (!existsSync(statePath) && opt.case) stop('Run the baseline on every case first; --case is for checking a later change.');
-  const state = existsSync(statePath) ? readJson(statePath) : newState(usable);
+  // Flows started before --by existed drove whole cases.
+  const saved = existsSync(statePath) ? readJson(statePath) : undefined;
+  const by = saved ? saved.by ?? 'case' : opt.by ?? 'step';
+  if (opt.by && opt.by !== by) stop(`This flow is judged by ${by}. Start a new --flow to judge by ${opt.by}.`);
+  const units = by === 'case' ? usable : [];
+  if (by === 'step') {
+    const problems = [];
+    for (const f of usable) {
+      const made = await stepChecks(f, settings);
+      problems.push(...made.problems);
+      units.push(...made.checks.map((check) => ({ id: check.id, testCase: f.testCase, expected: { outcome: check.expected }, check })));
+    }
+    if (problems.length) stop(problems.join('\n'));
+    if (!units.length) stop('No fixture has a step with a confirmed verdict (expected.steps, or a case confirmed as passed).');
+  }
+  const state = saved ?? newState(units, by);
   if (!opt.case && reps !== state.reps) stop(`This flow runs each case ${state.reps} time(s). Use --reps ${state.reps}, or start a new --flow.`);
   const known = new Set([...state.train_ids, ...state.test_ids]);
-  const strangers = usable.filter((f) => !known.has(f.id));
-  if (strangers.length || known.size !== usable.length) stop(`The fixtures changed since this flow was split (${known.size} then, ${usable.length} now). Start a new --flow.`);
-  const cases = opt.case ? usable.filter((f) => f.id === opt.case) : usable;
+  const strangers = units.filter((f) => !known.has(f.id));
+  if (strangers.length || known.size !== units.length) stop(`The fixtures changed since this flow was split (${known.size} then, ${units.length} now). Start a new --flow.`);
+  const cases = opt.case ? units.filter((f) => f.id === opt.case) : units;
   if (!cases.length) stop(`No fixture has the id ${opt.case}.`);
   if (opt.case && state.test_ids.includes(opt.case)) stop(`${opt.case} is a test case: check a change on a train case.`);
 
@@ -107,14 +124,15 @@ async function round() {
   const done = new Set(readRows(join(dir, 'results.jsonl')).map((r) => `${r.prompt_id}#${r.rep}`));
   const todo = cases.flatMap((f) => Array.from({ length: reps }, (_, rep) => ({ f, rep }))).filter(({ f, rep }) => !done.has(`${f.id}#${rep}`));
   console.log([
-    `${opt.flow}/${opt.variant}: ${cases.length} case(s) x ${reps} rep(s), ${todo.length} still to run`,
+    `${opt.flow}/${opt.variant}: ${cases.length} ${by}(s) x ${reps} rep(s), ${todo.length} still to run`,
     `  model ${fingerprint.model}, effort ${fingerprint.effort}, ${fingerprint.format} format${opt.set.length ? `, ${opt.set.join(' ')}` : ''}`,
-    `  split: ${state.train_ids.length} train, ${state.test_ids.length} test (test verdicts: ${verdictMix(usable, state.test_ids)})`,
+    `  split: ${state.train_ids.length} train, ${state.test_ids.length} test (test verdicts: ${verdictMix(units, state.test_ids)})`,
     `  price: ${price ? `${price.source}, $${price.input}/$${price.output} per million tokens in/out` : 'unknown for this model; set LLM_PRICE to see cost'}`,
     `  key: ${cfg.ANTHROPIC_API_KEY || cfg.ANTHROPIC_AUTH_TOKEN ? 'set' : 'MISSING: set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN in the environment (a key the desktop app saved encrypted cannot be read here)'}`,
     `  cost so far in this flow: ${spentText()}; this command: ${estimate(todo.length)}`,
   ].join('\n'));
-  if (usable.length < 10) console.log(`  warning: ${usable.length} cases are too few to tell a change from noise.`);
+  const testCases = new Set(units.map((f) => f.testCase.id)).size;
+  if (testCases < 10) console.log(`  warning: ${testCases} test cases are too few to tell a change from noise.`);
   if (command === 'plan') return;
   if (!price) stop('--max-usd needs a price: set LLM_PRICE.');
 
@@ -137,9 +155,10 @@ async function round() {
     if (spent() >= maxUsd) stop(`Stopped at the $${maxUsd} limit with ${todo.length - n} run(s) left. The same command continues it.`);
     const log = { served: new Set(), trace: [], failure: undefined, refusals: 0, calls: 0, cost: 0, usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } };
     const started = Date.now();
-    const result = await current.run(log, () => replayFixture(f, { llm: watched(provider, log, price, callCost), llmConfig: settings }));
+    const llm = watched(provider, log, price, callCost);
+    const result = await current.run(log, () => (f.check ? judged(f.check, llm, judgeStep) : replayFixture(f, { llm, llmConfig: settings })));
     const row = {
-      prompt_id: f.id, rep, prompt: `${f.testCase.title}\n${f.testCase.steps.map((s) => `${s.index}. ${s.action}${s.expected ? ` (expected: ${s.expected})` : ''}`).join('\n')}`,
+      prompt_id: f.id, rep, prompt: `${f.testCase.title}\n${f.testCase.steps.filter((s) => !f.check || s.index === f.check.step).map((s) => `${s.index}. ${s.action}${s.expected ? ` (expected: ${s.expected})` : ''}`).join('\n')}`,
       tags: [f.expected.outcome, f.testCase.module ?? 'no module'], model: [...log.served].join(', ') || 'not reported',
       latency_s: (Date.now() - started) / 1000, tool_calls: log.calls, usage: log.usage, ...(log.unmetered ? {} : { cost_usd: log.cost }),
     };
@@ -158,13 +177,23 @@ async function round() {
     appendFileSync(join(dir, 'results.jsonl'), JSON.stringify({
       ...row,
       grade: { correct: Number(got === f.expected.outcome), false_pass: Number(got === 'passed' && f.expected.outcome !== 'passed'), false_fail: Number(f.expected.outcome === 'passed' && got !== 'passed'), off_recording: off, mismatched_calls: result.divergences.length },
-      meta: { expected: f.expected.outcome, got, steps: result.verdict.steps, refusals: log.refusals, ...(result.verdict.errorMessage ? { error: result.verdict.errorMessage } : {}) },
+      meta: { expected: f.expected.outcome, got: got ?? 'no verdict', ...result.answer, steps: result.verdict.steps, refusals: log.refusals, ...(result.verdict.errorMessage ? { error: result.verdict.errorMessage } : {}) },
     }) + '\n');
-    console.log(`${line}: expected ${f.expected.outcome}, got ${got}${off ? `, ${off} call(s) off the recording` : ''}`);
+    console.log(`${line}: expected ${f.expected.outcome}, got ${got ?? 'no verdict'}${off ? `, ${off} call(s) off the recording` : ''}`);
   }
   const missing = todo.filter(({ f, rep }) => !readRows(join(dir, 'results.jsonl')).some((r) => r.prompt_id === f.id && r.rep === rep)).length;
   if (missing) stop(`${missing} run(s) have no result. The same command tries them again.`);
   console.log(`Cost so far in this flow: ${spentText()}`);
+}
+
+/** One step's verdict in the shape a whole replayed case has. A model that gives none is wrong, not an outage. */
+async function judged(check, llm, judgeStep) {
+  try {
+    const { status, ...answer } = await judgeStep(check, llm);
+    return { verdict: { outcome: status, steps: status ? [[check.step, status]] : [] }, answer, divergences: [] };
+  } catch (e) {
+    return { error: `${e.name}: ${e.message}`, divergences: [] };
+  }
 }
 
 /** The provider, with every call written down. A call the case itself cancelled (its time limit) is not a failure. */
@@ -206,7 +235,7 @@ function watched(provider, log, price, callCost) {
 }
 
 /** Half the test cases to each side, by expected verdict. Runs of one test case stay together, or the test side leaks. */
-function newState(fixtures) {
+function newState(fixtures, by) {
   const groups = new Map();
   for (const f of fixtures) groups.set(f.testCase.id, [...(groups.get(f.testCase.id) ?? []), f]);
   const strata = new Map();
@@ -218,7 +247,7 @@ function newState(fixtures) {
     for (const g of ordered) sides[next++ % 2 ? 'test' : 'train'].push(...g.fs.map((f) => f.id));
   }
   return {
-    current_round: 0, reps, goal: { target: 'correct', direction: 'higher', hold: ['false_pass'] },
+    current_round: 0, by, reps, goal: { target: 'correct', direction: 'higher', hold: ['false_pass'] },
     train_ids: sides.train.sort(), test_ids: sides.test.sort(),
     test_case_of: Object.fromEntries(fixtures.map((f) => [f.id, f.testCase.id])),
     metrics: [
