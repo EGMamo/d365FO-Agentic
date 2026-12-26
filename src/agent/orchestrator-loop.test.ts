@@ -61,7 +61,7 @@ describe('repeated tool call guard', () => {
     const res = await build(dir, { AGENT_MAX_REPEATED_CALLS: 3 }, () => nav(String(n++)), called).runTestCase(tc);
     assert.equal(res.outcome, 'blocked');
     assert.equal(called.length, 3);
-    assert.match(res.errorMessage ?? '', /browser_navigate.*4 times in a row/);
+    assert.match(res.errorMessage ?? '', /browser_navigate.*5 times in a row/);
   });
 
   it('does not trigger when calls differ, and 0 disables it', async () => {
@@ -740,6 +740,28 @@ describe('what a browser call tells the model', () => {
       return { content: page, isError: false };
     });
     assert.match(seen[0], /F&O said: "Errors The form does not exist\."/);
+  });
+
+  it('says once that waiting does not approve a document, on a page that can reassign it', async () => {
+    const page = (button: string) => () => ({ content: snapshot(`- button "${button}`), isError: false });
+    const reads: Array<[string, Record<string, unknown>]> = [['playwright__browser_snapshot', {}], ['playwright__browser_wait_for', { time: 1 }]];
+    const notes = async (button: string, over: Partial<AppConfig>) => (await run(reads, page(button), over)).seen.join('\n').split('can reassign work').length - 1;
+    assert.equal(await notes('Reassign" [ref=e5]', { AGENT_REASSIGN_APPROVALS: true }), 1);
+    assert.equal(await notes('Reassign" [disabled] [ref=e5]', { AGENT_REASSIGN_APPROVALS: true }), 0);
+    assert.equal(await notes('Assign" [ref=e5]', { AGENT_REASSIGN_APPROVALS: true }), 0);
+    assert.equal(await notes('Reassign" [ref=e5]', {}), 0);
+  });
+
+  it('warns before a repeated call ends the case, and names the step left without a verdict', async () => {
+    const wait: [string, Record<string, unknown>] = ['playwright__browser_wait_for', { time: 30 }];
+    const { asked, seen, res } = await run([['playwright__browser_click', { target: 'e2' }], ...Array(5).fill(wait)], () => ({ content: main, isError: false }), { AGENT_MAX_REPEATED_CALLS: 3 });
+    assert.equal(asked.filter((c) => c.tool === 'browser_wait_for' && c.args.time === 30).length, 3, JSON.stringify(asked));
+    assert.match(seen.at(-1) ?? '', /once more ends the test/);
+    assert.equal(res.outcome, 'blocked');
+    assert.match(res.errorMessage ?? '', /5 times in a row[\s\S]*Step 1 was in progress and has no verdict/);
+    const recovered = await run([...Array(4).fill(wait), ['report_step', { index: 1, status: 'blocked', observed: 'Waiting', errorMessage: 'Pending', cause: 'other' }]], () => ({ content: main, isError: false }), { AGENT_MAX_REPEATED_CALLS: 3 });
+    assert.doesNotMatch(recovered.res.errorMessage ?? '', /in a row/);
+    assert.equal(recovered.res.steps[0]?.status, 'blocked');
   });
 
   it('reassigns work to another user only when the run or the step asks for it', async () => {

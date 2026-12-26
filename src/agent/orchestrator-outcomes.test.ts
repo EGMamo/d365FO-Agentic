@@ -154,7 +154,7 @@ describe('failures that follow a blocked step', () => {
   });
 
   it('does not override a stop the run imposed', async () => {
-    const { result } = await run({ cfg: { ...off, AGENT_MAX_REPEATED_CALLS: 1 }, testCase: plain, turns: [step(1, 'failed'), step(2, 'passed'), step(2, 'passed', {}, 'r2b')] });
+    const { result } = await run({ cfg: { ...off, AGENT_MAX_REPEATED_CALLS: 1 }, testCase: plain, turns: [step(1, 'failed'), step(2, 'passed'), step(2, 'passed', {}, 'r2b'), step(2, 'passed', {}, 'r2c')] });
     assert.equal(result.outcome, 'blocked');
     assert.match(result.errorMessage ?? '', /^Agent stopped/);
   });

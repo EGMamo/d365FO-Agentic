@@ -47,6 +47,7 @@ interface Node {
   text: string;
   ref?: string;
   active: boolean;
+  disabled: boolean;
   parent?: Node;
   children: Node[];
 }
@@ -95,6 +96,7 @@ function parseTree(yaml: string): Node[] {
       text: m ? unquote((m[4] ?? '').replace(/^"(.*)"$/, '$1')) : '',
       ref: /\[ref=([^\]]+)\]/.exec(m ? m[3] : body)?.[1],
       active: / \[active\]/.test(m ? m[3] : ''),
+      disabled: / \[disabled\]/.test(m ? m[3] : ''),
       parent: last,
       children: [],
     };
@@ -130,6 +132,11 @@ function control(node: Node): Control {
   // A click on a wrapper lands on whatever is in the middle of it.
   const within = pressed.map((n) => suspect(words([n, ...inside(n)])));
   return { destructive: within.find((c) => c?.destructive)?.destructive, reassign: within.find((c) => c?.reassign)?.reassign };
+}
+
+/** Whether a page shows an enabled button that hands work to another user. */
+export function offersReassign(page: string): boolean {
+  return parseTree(page).some((n) => PRESSED.has(n.role) && !n.disabled && REASSIGN.test(spaced(words([n, ...inside(n)]))));
 }
 
 /** The question of the dialog a control is in, when that is about deleting. */

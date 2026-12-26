@@ -20,14 +20,14 @@ import type { OpenedPages } from '../d365fo/opened-pages.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, type RecordedRow } from './query-match.js';
-import { asksToReassign, baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { PENDING_APPROVAL_NOTE, asksToReassign, baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails, modelInputSchema } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
 import { planBudget, type CaseBudget } from './budget.js';
 import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, consentAsked, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
-import { HANDS_OVER, UNREADABLE } from './destructive.js';
+import { HANDS_OVER, UNREADABLE, offersReassign } from './destructive.js';
 import { appendRecording, recordGap, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
 import { addOpenedToSpec, replayProjectConfig } from '../replay/spec.js';
 import { loadReplayPlan, readStepResult, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
@@ -737,9 +737,13 @@ export class AgentOrchestrator {
     for (const call of calls) {
       signal?.throwIfAborted();
       const repeated = holds.repeat(call);
+      if (repeated && 'hold' in repeated) {
+        refuse(call, repeated.hold.signature, repeated.hold.content);
+        continue;
+      }
       if (repeated) {
         a.outcome = 'blocked';
-        a.error = repeated;
+        a.error = repeated.stop;
         a.stopped = true;
         break;
       }
@@ -806,6 +810,14 @@ export class AgentOrchestrator {
     if (interrupted) {
       outcome = 'blocked';
       overallError = INTERRUPTED_MESSAGE;
+    }
+
+    // A run limit ended the attempt in the middle of a step: say which, since F&O may already have saved what it did.
+    if (a.stopped && !a.modelVerdict && !interrupted && overallError && ctx.browser.changed) {
+      const open = recordingStep(recording, tc, steps);
+      if (open !== undefined && !steps.some((s) => s.index === open)) {
+        overallError = `${overallError} Step ${open} was in progress and has no verdict; what it did in F&O may have been saved.`;
+      }
     }
 
     // The model's failed, blocked or skipped verdict must agree with its step verdicts: "failed" means a step failed.
@@ -1107,6 +1119,8 @@ export class AgentOrchestrator {
         }
         const hint = opts.noHint ? undefined : this.takeHint(ctx);
         if (hint) content += `\n\n${redactSecrets(this.cfg, hint)}`;
+        const takeOver = opts.noHint ? undefined : this.takeOverNote(loaded || text, ctx);
+        if (takeOver) content += `\n\n${takeOver}`;
       }
       // F&O's MCP data tools are a convenience: their errors never count toward the run's consecutive-error limit.
       if (!res.isError && isDataQuery(call.name)) {
@@ -1706,6 +1720,15 @@ export class AgentOrchestrator {
     } else if (locators[0]) {
       this.pageMap.learnControl(formKey, typeof args.element === 'string' ? args.element : '', locators[0], action);
     }
+  }
+
+  /** Said once per step, on a page that offers to reassign work, when the run takes over approvals. */
+  private takeOverNote(page: string, ctx: DispatchContext): string | undefined {
+    if (!this.cfg.AGENT_REASSIGN_APPROVALS) return undefined;
+    const said = `reassign:${recordingStep(ctx.recording, ctx.tc, ctx.steps) ?? ''}`;
+    if (ctx.page.hinted.has(said) || !offersReassign(page)) return undefined;
+    ctx.page.hinted.add(said);
+    return PENDING_APPROVAL_NOTE;
   }
 
   /** The learned hint for the current form, once per form per attempt. */
