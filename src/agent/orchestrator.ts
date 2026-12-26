@@ -188,6 +188,8 @@ interface Attempt {
   stopped: boolean;
 }
 
+const TRACE_NOT_PAUSED = 'the browser did not confirm that its trace is off, and a trace would record the password. Run again, or set PW_TRACE=off.';
+
 export class AgentOrchestrator {
   private cfg: AppConfig;
   private llm: LlmProvider;
@@ -200,8 +202,11 @@ export class AgentOrchestrator {
   private pageMap?: PageMap;
   /** MCP tool lists do not change during a run; listing them once saves a round trip per attempt. */
   private toolCache = new Map<string, McpToolDescriptor[]>();
-  /** The attempt's Playwright trace: on, paused while the app signs in, or unsafe (could not be paused; deleted at the end). */
-  private trace?: { before: Set<string>; state: 'on' | 'paused' | 'unsafe' };
+  /**
+   * The attempt's Playwright trace: on, paused while the app signs in, or unsafe (could not be paused, so no credential
+   * is typed; deleted at the end). `answered`: the browser answered the last start. Without an answer it may still begin.
+   */
+  private trace?: { before: Set<string>; state: 'on' | 'paused' | 'unsafe'; answered: boolean };
   /** The control each snapshot ref named, so an action on a ref F&O re-rendered can find the control again. */
   private seenRefs = new Map<string, string>();
   /** The model use of the case in progress, so a case stopped part-way still reports what it spent. */
@@ -420,7 +425,7 @@ export class AgentOrchestrator {
       return await this.attempt(tc, signal, preflight, budget, replay);
     } finally {
       // The attempt ended without finishing (the model became unavailable, or the run was stopped): nothing will
-      // collect its trace, and after a failed pause it may hold the password, so it is deleted here.
+      // collect its trace, which can hold the browser's session, so it is deleted here.
       const left = this.trace;
       this.trace = undefined;
       if (left) await discardTrace(this.cfg, left.before).catch((e: Error) => console.warn(`[agent] could not delete the Playwright trace: ${e.message}`));
@@ -434,8 +439,7 @@ export class AgentOrchestrator {
     await mkdir(artifactsDir, { recursive: true });
     signal?.throwIfAborted();
     const tools = await this.attemptTools(signal);
-    const traceBefore = await this.startTrace(signal);
-    this.trace = traceBefore ? { before: traceBefore, state: 'on' } : undefined;
+    await this.startTrace(signal);
     const a = this.newAttempt(tc, artifactsDir, signal, preflight, budget, replay);
     const { messages, ctx } = a;
     const guard = ctx.guard;
@@ -535,7 +539,7 @@ export class AgentOrchestrator {
       a.outcome = 'blocked';
       a.error = this.clean(`Transient orchestration failure: ${(e as Error).message}`, LIMITS.error);
     }
-    return this.finishAttempt(a, startedAt, usage, traceBefore);
+    return this.finishAttempt(a, startedAt, usage);
   }
 
   /**
@@ -602,52 +606,68 @@ export class AgentOrchestrator {
     ];
   }
 
-  /** Starts a Playwright trace when tracing is on. Returns the trace files there were before, or undefined for no trace. */
-  private async startTrace(signal?: AbortSignal): Promise<Set<string> | undefined> {
-    if (!tracingEnabled(this.cfg) || !this.mcpServers.includes('playwright')) return undefined;
+  /** Starts the attempt's Playwright trace when tracing is on. */
+  private async startTrace(signal?: AbortSignal): Promise<void> {
+    if (!tracingEnabled(this.cfg) || !this.mcpServers.includes('playwright')) return;
+    let before: Set<string>;
     try {
-      const before = await withCancellation(signal, () => snapshotFiles(traceOutputDir(this.cfg)));
-      await this.tools.call('playwright', 'browser_start_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
-      return before;
+      before = await withCancellation(signal, () => snapshotFiles(traceOutputDir(this.cfg)));
     } catch (e) {
       signal?.throwIfAborted();
       console.warn(`[agent] could not start a Playwright trace (${(e as Error).message}); continuing without one`);
-      return undefined;
+      return;
+    }
+    // Set before the call: a start that fails or gets no answer may still have begun, and is treated as recording.
+    this.trace = { before, state: 'on', answered: false };
+    await this.beginTracing(this.trace, signal);
+  }
+
+  private async beginTracing(trace: { state: string; answered: boolean }, signal?: AbortSignal): Promise<void> {
+    trace.state = 'on';
+    trace.answered = false;
+    try {
+      const res = await this.tools.call('playwright', 'browser_start_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
+      trace.answered = true;
+      if (res.isError) console.warn(`[agent] the browser reported a problem starting the Playwright trace: ${mcpErrorText(res.content).slice(0, 200)}`);
+    } catch (e) {
+      signal?.throwIfAborted();
+      console.warn(`[agent] could not confirm that the Playwright trace started (${(e as Error).message})`);
     }
   }
 
   /**
    * Stops the trace and deletes what it wrote so far, before the app types the test account's user name or password.
    * A trace records script arguments and request bodies, so the password would otherwise be in a file that is kept for
-   * a failed case. When the trace cannot be stopped it is marked unsafe and deleted at the end of the attempt.
+   * a failed case. Returns false when the browser did not confirm that nothing is recorded: then nothing may be typed.
    */
-  private async pauseTraceForSignIn(signal?: AbortSignal): Promise<void> {
+  private async pauseTraceForSignIn(signal?: AbortSignal): Promise<boolean> {
     const trace = this.trace;
-    if (!trace || trace.state !== 'on') return;
+    if (!trace || trace.state === 'paused') return true;
     try {
       // The tool reports a failure in its result instead of throwing, and tracing may then still be on.
       const stopped = await this.tools.call('playwright', 'browser_stop_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
-      if (stopped.isError) throw new Error(mcpErrorText(stopped.content).slice(0, 200) || 'the browser reported an error');
-      await withCancellation(signal, () => discardTrace(this.cfg, trace.before));
-      trace.state = 'paused';
+      const problem = stopped.isError ? mcpErrorText(stopped.content).slice(0, 200) || 'the browser reported an error' : undefined;
+      // "Not started" settles it only when the start was answered; one still on its way could begin after this.
+      if (problem && !(trace.answered && /tracing is not started/i.test(problem))) throw new Error(problem);
     } catch (e) {
       signal?.throwIfAborted();
       trace.state = 'unsafe';
-      console.warn(`[agent] could not pause the Playwright trace for sign-in (${(e as Error).message}); this attempt's trace will be deleted`);
+      console.warn(`[agent] could not pause the Playwright trace for sign-in (${(e as Error).message}), so no user name or password is typed and this attempt's trace will be deleted`);
+      return false;
     }
+    trace.state = 'paused';
+    await withCancellation(signal, () => discardTrace(this.cfg, trace.before)).catch((e: Error) => {
+      signal?.throwIfAborted();
+      console.warn(`[agent] could not delete the Playwright trace from before the sign-in: ${e.message}`);
+    });
+    return true;
   }
 
   /** Starts the trace again once the browser has left the Microsoft sign-in page. */
   private async resumeTraceAfterSignIn(urls: string[], signal?: AbortSignal): Promise<void> {
     const trace = this.trace;
     if (!trace || trace.state !== 'paused' || !urls.length || urls.some(onSignInPage)) return;
-    try {
-      await this.tools.call('playwright', 'browser_start_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
-      trace.state = 'on';
-    } catch (e) {
-      signal?.throwIfAborted();
-      console.warn(`[agent] could not restart the Playwright trace after sign-in (${(e as Error).message}); continuing without one`);
-    }
+    await this.beginTracing(trace, signal);
   }
 
   /** The state of a new attempt: the first prompt, the steps already settled (by preflight or replay), and the limits. */
@@ -763,7 +783,7 @@ export class AgentOrchestrator {
    * Settles the attempt's verdict (an interruption, the model's verdict against its step verdicts, the verified-steps
    * check), leaves the browser clean, and saves the trace and the standalone recording.
    */
-  private async finishAttempt(a: Attempt, startedAt: Date, usage: CaseUsage, traceBefore?: Set<string>): Promise<AttemptResult> {
+  private async finishAttempt(a: Attempt, startedAt: Date, usage: CaseUsage): Promise<AttemptResult> {
     const { tc, signal, ctx } = a;
     const { steps, artifacts, learnings, data, recording } = ctx;
     this.tools.opened.stop();
@@ -809,18 +829,18 @@ export class AgentOrchestrator {
 
     const trace = this.trace;
     this.trace = undefined;
-    if (traceBefore && trace?.state === 'unsafe') {
-      // Tracing could not be stopped before the password was typed, so the files may hold it. They are deleted
-      // whether or not the trace stops now, and also when the run was stopped.
+    if (trace?.state === 'unsafe') {
+      // Tracing could not be stopped for a sign-in. The files are deleted whether or not it stops now, and also when
+      // the run was stopped.
       if (!signal?.aborted) {
         await this.tools.call('playwright', 'browser_stop_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal).catch(() => undefined);
       }
-      await discardTrace(this.cfg, traceBefore).catch((e: Error) => console.warn(`[agent] could not delete the Playwright trace: ${e.message}`));
-    } else if (traceBefore && !signal?.aborted) {
+      await discardTrace(this.cfg, trace.before).catch((e: Error) => console.warn(`[agent] could not delete the Playwright trace: ${e.message}`));
+    } else if (trace && !signal?.aborted) {
       try {
         // Paused for a sign-in that never finished: nothing is being traced, and what was written is already gone.
-        if (trace?.state !== 'paused') await this.tools.call('playwright', 'browser_stop_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
-        artifacts.push(...(await withCancellation(signal, () => finishTrace(this.cfg, traceBefore, outcome))));
+        if (trace.state !== 'paused') await this.tools.call('playwright', 'browser_stop_tracing', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, signal);
+        artifacts.push(...(await withCancellation(signal, () => finishTrace(this.cfg, trace.before, outcome))));
       } catch (e) {
         console.warn(`[agent] could not finish the Playwright trace: ${(e as Error).message}`);
       }
@@ -1148,7 +1168,9 @@ export class AgentOrchestrator {
       return fail('Credential entry refused: this browser does not support trusted authentication checks. Sign in with a saved browser session.');
     }
     try {
-      await this.pauseTraceForSignIn(ctx.signal);
+      if (!(await this.pauseTraceForSignIn(ctx.signal))) {
+        return fail(`Credential entry refused: ${TRACE_NOT_PAUSED} Mark the step BLOCKED.`);
+      }
       const res = await this.tools.call(
         'playwright',
         runCode,
@@ -1496,7 +1518,10 @@ export class AgentOrchestrator {
     const runCode = trustedRunCodeTool(this.toolCache.get('playwright'));
     if (!username || !password || !runCode) return undefined;
     const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
-    await this.pauseTraceForSignIn(ctx.signal);
+    if (!(await this.pauseTraceForSignIn(ctx.signal))) {
+      this.log(`did not sign in: ${TRACE_NOT_PAUSED}`);
+      return undefined;
+    }
     const attempt = async (code: string): Promise<boolean> => {
       try {
         return !(await this.tools.call('playwright', runCode, { code }, timeout, ctx.signal)).isError;
