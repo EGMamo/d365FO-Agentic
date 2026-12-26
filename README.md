@@ -64,7 +64,7 @@ To run the browser checks, use `npx playwright install chromium` once and then `
 
 Playwright is pinned to the exact `1.64.0-alpha` build that the bundled `@playwright/mcp` (see `desktop/package.json` → `bundle.playwrightMcp`) depends on, so the whole stack runs one Playwright. Bump both together, or `npm audit`/install will resolve two conflicting copies.
 
-`ui` serves the same Chat/Tests/Results/Settings pages for development. Browser-only Chat refuses live model-initiated runs and uploads because there is no native desktop approver; use the page buttons for those operations. See [docs/architecture.md](docs/architecture.md) and [docs/chat.md](docs/chat.md).
+`ui` serves the same Chat/Tests/Results/Settings pages for development. Browser-only Chat refuses model-initiated live runs, uploads, stops and environment switches because there is no native desktop approver; use the page buttons for those operations. See [docs/architecture.md](docs/architecture.md) and [docs/chat.md](docs/chat.md).
 
 Internal CLI examples:
 
