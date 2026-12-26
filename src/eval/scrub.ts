@@ -43,18 +43,24 @@ const GUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
 const BLOB = /^[A-Za-z0-9+/=\s]{2000,}$/;
 const EXAMPLE_EMAIL = /@example\.(com|org)$/i;
 
-/** The organization name of an Azure DevOps URL (dev.azure.com/<org> or <org>.visualstudio.com), with or without https://. */
-function azdoOrg(url: string | undefined): string | undefined {
+/**
+ * The names in an Azure DevOps URL, with or without https://: the organization (dev.azure.com/<org> or
+ * <org>.visualstudio.com), or for an own server its collection and the server itself.
+ */
+function azdoNames(url: string | undefined): { org?: string; server?: string } {
   const s = url?.trim();
-  if (!s) return undefined;
+  if (!s) return {};
   try {
     const u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`);
-    if (/\.visualstudio\.com$/i.test(u.hostname)) return u.hostname.split('.')[0];
-    return u.pathname.split('/').filter(Boolean)[0];
+    if (/\.visualstudio\.com$/i.test(u.hostname)) return { org: u.hostname.split('.')[0] };
+    const path = u.pathname.split('/').filter(Boolean).map((part) => decodeURIComponent(part));
+    return u.hostname.toLowerCase() === 'dev.azure.com' ? { org: path[0] } : { org: path.at(-1), server: u.hostname };
   } catch {
-    return undefined;
+    return {};
   }
 }
+/** First parts of a server's address that say what it is, not whose it is. */
+const GENERIC_SERVER = /^(?:www|tfs|ado|azdo|devops|azuredevops|azure-devops|\d+)$/i;
 
 class Replacer {
   terms: Term[] = [];
@@ -177,7 +183,11 @@ export function scrubCapture(capture: Capture, opts: ScrubOptions): { fixture: F
   add(host?.split('.')[0], 'fno-env', 'F&O environment name', 4);
   add(ctx.username, 'tester@example.com', 'user name');
   add(ctx.company, 'CO01', 'company code', 3);
-  add(azdoOrg(ctx.azdoOrgUrl), 'example-org', 'Azure DevOps organization', 3);
+  const azdo = azdoNames(ctx.azdoOrgUrl);
+  add(azdo.server, 'devops.example.com', 'Azure DevOps server', 2);
+  const machine = azdo.server?.split('.')[0];
+  if (machine && !GENERIC_SERVER.test(machine)) add(machine, 'devops-server', 'Azure DevOps server', 3);
+  add(azdo.org, 'example-org', 'Azure DevOps organization', 3);
   add(ctx.azdoProject, 'Example Project', 'Azure DevOps project', 3);
   // `*.contoso.com` allows every host under contoso.com: replace the domain, so `*.` and the hosts under it still match.
   (ctx.allowedHosts ?? []).forEach((h, i) => add(h.replace(/^\*\./, ''), `allowed-${i + 1}.example.com`, 'allowed host'));

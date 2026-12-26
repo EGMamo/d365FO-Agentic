@@ -246,6 +246,7 @@ async function main() {
   const { environmentForChild } = await lib('config/load-env.js');
   const childEnv = () => ({ ...environmentForChild(), ELECTRON_RUN_AS_NODE: '1' });
   ui = await startUiServer({
+    removeOldTraces: true,
     home,
     root,
     childEnv,

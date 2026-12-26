@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { describe, it, test } from 'node:test';
 import { writeReports } from './reporters.js';
+import { checkResults } from './results-file.js';
 import type { TestResult } from '../testing/types.js';
 
 const base: TestResult = { testCaseId: '1', title: 't', outcome: 'failed', runState: 'failed', startedAt: '', finishedAt: '', durationMs: 0, steps: [], artifacts: [], errorMessage: 'Total was 10' };
@@ -69,4 +70,31 @@ test('the HTML report lists the menu items a case opened', async () => {
   assert.match((await readFile((await writeReports(dir, [{ ...base, forms: ['PurchTable', 'PurchCreateOrder'] }])).html, 'utf8')), /Forms and dialogs opened:<br>PurchTable<br>PurchCreateOrder/);
   await writeReports(dir, [{ ...base, menuItems: ['PurchTableListPage', '<b>x</b>'] }]);
   assert.deepEqual(JSON.parse(await readFile(paths.json, 'utf8'))[0].menuItems, ['PurchTableListPage', '<b>x</b>']);
+});
+
+it('escapes every value of a results file, numbers included', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'reports-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bad = '"><script>x</script>' as never;
+  const row = { ...base, outcome: bad, attemptCount: bad, iteration: { row: bad, count: 2 }, replay: { outcome: 'failed' as const, step: bad },
+    steps: [{ index: bad, status: 'passed' as const, verified: false, durationMs: 1 }] };
+  assert.doesNotMatch(await readFile((await writeReports(dir, [row])).html, 'utf8'), /<script>/);
+});
+
+describe('checkResults', () => {
+  const row = { testCaseId: '1', title: 'Case', outcome: 'passed', startedAt: 'x', finishedAt: 'x', durationMs: 1, runState: 'completed', steps: [{ index: 1, status: 'passed', durationMs: 1 }], artifacts: [] };
+  it('accepts what a run writes', () => {
+    assert.deepEqual(checkResults([row, { ...row, attemptCount: 2, iteration: { row: 1, count: 2 }, replay: { outcome: 'passed' }, data: { id: '1' }, menuItems: ['A'] }]).length, 2);
+    assert.deepEqual(checkResults([]), []);
+  });
+  it('names the row and the field that is not what a run writes', () => {
+    for (const [change, field] of [
+      [{ outcome: '<b>' }, 'outcome'], [{ steps: {} }, 'steps'], [{ steps: [{ index: '1', status: 'passed' }] }, 'steps'], [{ steps: [{ index: 1, status: 'x' }] }, 'steps'],
+      [{ artifacts: [1] }, 'artifacts'], [{ durationMs: '1' }, 'durationMs'], [{ title: {} }, 'title'], [{ attemptCount: '<b>' }, 'attemptCount'],
+      [{ iteration: { row: '<b>', count: 1 } }, 'iteration'], [{ replay: { outcome: 'failed', step: '<b>' } }, 'replay'], [{ policyBlocks: 'x' }, 'policyBlocks'],
+      [{ data: { a: {} } }, 'data'], [{ runId: 3 }, 'runId'], [{ usage: 'x' }, 'usage'],
+    ] as const) assert.throws(() => checkResults([row, { ...row, ...change }]), new RegExp(`result 2.*${field}`), field);
+    assert.throws(() => checkResults({}), /array/);
+    assert.throws(() => checkResults([null]), /result 1/);
+  });
 });

@@ -1,8 +1,9 @@
 import { createHash, randomInt } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, mkdir, open, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, open, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
-import { basename, join, relative, resolve, sep } from 'node:path';
+import path, { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isTraceFile } from '../mcp/playwright-trace.js';
 import type { TestResult } from '../testing/types.js';
 import { REPORT_FILES, runId, RunHistory, totals, type RunMeta } from '../ui/history.js';
 import { atomicWrite } from '../utils/atomic.js';
@@ -156,17 +157,52 @@ export class RunArchive {
   }
 }
 
-/** A legacy result cannot establish the provenance of a mutable attachment. */
+/** Whether `file` names something inside `dir`, by its path alone: no file is opened, so no server is contacted. */
+export function insideFolder(dir: string, file: string, p: Pick<typeof path, 'resolve' | 'relative' | 'isAbsolute'> = path): boolean {
+  const rel = p.relative(p.resolve(dir), p.resolve(dir, file));
+  return rel !== '' && !/^\.\.(?:[\\/]|$)/.test(rel) && !p.isAbsolute(rel);
+}
+
+const OUTSIDE = "Evidence is named outside the run's own folder. Upload stopped.";
+
+/** Refuses a link on the way from `dir` to `file`: a received run folder could lead to another computer that way. */
+async function refuseLinks(dir: string, file: string): Promise<void> {
+  let at = resolve(dir);
+  for (const part of relative(at, resolve(file)).split(sep)) {
+    at = join(at, part);
+    if ((await lstat(at)).isSymbolicLink()) throw new Error(OUTSIDE);
+  }
+}
+
+/**
+ * A legacy result cannot establish the provenance of a mutable attachment. A browser recording that is gone (the app
+ * deletes those of earlier versions) is left out of the row; any other missing file stops the upload.
+ */
 export async function verifyEvidence(dir: string, rows: TestResult[]) {
-  const root = await realpath(dir);
   const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as { id: string; resultsHash: string; evidence: Evidence[] };
+  const files = new Set(rows.flatMap(r => r.artifacts));
+  if ([...files].some(file => !insideFolder(dir, file)) || manifest.evidence.some(e => isAbsolute(e.path) || !insideFolder(dir, e.path))) {
+    throw new Error(OUTSIDE);
+  }
   if (manifest.resultsHash !== await digest(join(dir, 'results.json')) || rows.some(r => r.runId !== manifest.id)) {
     throw new Error('Saved results have changed. Review the original run before uploading.');
   }
-  for (const file of new Set(rows.flatMap(r => r.artifacts))) {
+  const gone = new Set<string>();
+  for (const file of files) {
     const entry = manifest.evidence.find(e => resolve(dir, e.path) === resolve(file));
-    if (!entry || !(await realpath(file)).startsWith(root + sep) || await digest(file) !== entry.sha256) {
-      throw new Error('Evidence is missing or changed. Upload stopped.');
+    if (!entry) throw new Error('Evidence is missing or changed. Upload stopped.');
+    let sha256: string | undefined;
+    try {
+      await refuseLinks(dir, file);
+      sha256 = await digest(file);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      if (isTraceFile(file)) {
+        gone.add(file);
+        continue;
+      }
     }
+    if (sha256 !== entry.sha256) throw new Error('Evidence is missing or changed. Upload stopped.');
   }
+  for (const row of rows) row.artifacts = row.artifacts.filter(file => !gone.has(file));
 }
