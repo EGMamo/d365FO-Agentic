@@ -2,13 +2,12 @@ import { dirname, join, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { assertPublishable } from '../core/verdict.js';
 import { isRunId, type RunMeta } from '../ui/history.js';
-import type { TestResult } from '../testing/types.js';
 import { verifyEvidence } from './archive.js';
+import { checkResults } from './results-file.js';
 
 export async function readSavedResults(input: string, legacyLive = false) {
   const path = resolve(input);
-  const results = JSON.parse(await readFile(path, 'utf8')) as TestResult[];
-  if (!Array.isArray(results)) throw new Error('Expected a results.json array.');
+  const results = checkResults(JSON.parse(await readFile(path, 'utf8')));
   let dir = dirname(path);
   const id = results[0]?.runId;
   if (id && !isRunId(id)) throw new Error('Invalid saved run ID.');

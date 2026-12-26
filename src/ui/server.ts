@@ -30,6 +30,7 @@ import { checkModel as checkModelEndpoint } from '../llm/check.js';
 import { ANTHROPIC_DEFAULT_BASE_URL, checkAnthropicEndpoint, normalizeAnthropicBaseUrl } from '../llm/endpoint.js';
 import { normalizeOpenAiBaseUrl } from '../llm/openai.js';
 import { redactSecrets } from '../d365fo/login.js';
+import { removeOldTraces } from '../reporting/old-traces.js';
 import type { LlmProvider } from '../llm/types.js';
 import type { TestResult } from '../testing/types.js';
 import { chatToolCatalog } from './chat/catalog.js';
@@ -124,6 +125,8 @@ export interface UiServerOptions {
    * Defaults to this process's environment.
    */
   childEnv?: () => NodeJS.ProcessEnv;
+  /** Delete, once, the browser recordings earlier versions saved: they can hold the sign-in. Set by the app and `ui`. */
+  removeOldTraces?: boolean;
   /** Builds the chat model from the profile in use. Defaults to the provider the profile selects; tests pass a fake. */
   modelProvider?: (cfg: AppConfig) => LlmProvider;
   /** Lists the models an OpenAI-compatible or Claude endpoint offers, for the model picker. Tests pass a fake. */
@@ -571,7 +574,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         }
         const results = JSON.parse(await readFile(input, 'utf8')) as TestResult[];
         const approved = await opts.approveToolAction({
-          kind: 'upload', profile: state.profile ?? null, cases: results.map((r) => r.testCaseId), runId: id, plan,
+          kind: 'upload', profile: state.profile ?? null, cases: results.map((r) => String(r.testCaseId)), runId: id, plan,
           devops: { organization: cfg.AZDO_ORG_URL, project: cfg.AZDO_PROJECT },
         });
         if (!approved) return { error: 'The upload was not approved.', status: 403 };
@@ -703,6 +706,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       if (entry.isDirectory() && PROFILE_ID.test(entry.name)) dirs.push(join(reports, entry.name));
     }
     return dirs;
+  }
+  if (opts.removeOldTraces) {
+    const { removed, problems } = await removeOldTraces(opts.home, await allReportDirs());
+    if (removed) console.log(`[traces] deleted ${removed} file(s) of browser recordings from earlier versions, because they can hold the test account's sign-in`);
+    for (const problem of problems) console.warn(`[traces] an old browser recording could not be deleted, so this is tried again at the next start: ${problem}`);
   }
   // Kept in the app's own data folder, never the workspace, which may be synced by OneDrive (see run-index.ts).
   const history = new HistoryIndex(allReportDirs, await openRunIndexStore(join(opts.home, 'history-index.sqlite')));

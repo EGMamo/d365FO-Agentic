@@ -97,22 +97,22 @@ function toHtml(results: TestResult[]): string {
   const rows = results
     .map(
       (r) => `
-<tr class="row ${r.outcome}">
+<tr class="row ${xmlEscape(r.outcome)}">
   <td>${xmlEscape(r.testCaseId)}</td>
-  <td>${xmlEscape(r.title)}${r.iteration && r.iteration.count > 1 ? `<div class="data">Iteration ${r.iteration.row} of ${r.iteration.count}</div>` : ''}</td>
+  <td>${xmlEscape(r.title)}${r.iteration && r.iteration.count > 1 ? `<div class="data">Iteration ${xmlEscape(r.iteration.row)} of ${xmlEscape(r.iteration.count)}</div>` : ''}</td>
   <td><span class="badge ${xmlEscape(r.outcome)}">${xmlEscape(r.outcome)}</span></td>
   <td>${r.failureCategory ? `<span class="cat" title="${xmlEscape(categoryHint(r.failureCategory))}">${xmlEscape(r.failureCategory)}</span>` : ''}</td>
-  <td>${r.attemptCount ?? 1}</td>
+  <td>${xmlEscape(r.attemptCount ?? 1)}</td>
   <td>${xmlEscape(`${r.firstOutcome ?? r.outcome} → ${r.outcome}`)}</td>
   <td>${(r.durationMs / 1000).toFixed(2)}s</td>
   <td>${r.usage?.costUsd !== undefined ? xmlEscape(formatUsd(r.usage.costUsd)) : ''}</td>
-  <td>${r.steps.length}</td>
+  <td>${xmlEscape(r.steps.length)}</td>
   <td>${r.replay?.outcome === 'passed' ? '<div class="data">Replayed from the last passing run, without the AI.</div>' : ''}${
-    r.replay?.outcome === 'failed' ? `<div class="data">Replay of the last passing run failed at step ${r.replay.step}, so the AI ran it: ${xmlEscape(r.replay.error ?? '')}</div>` : ''
+    r.replay?.outcome === 'failed' ? `<div class="data">Replay of the last passing run failed at step ${xmlEscape(r.replay.step)}, so the AI ran it: ${xmlEscape(r.replay.error ?? '')}</div>` : ''
   }${r.errorMessage ? xmlEscape(r.errorMessage) : ''}${
-    r.policyBlocks?.length ? `<div class="guard">Guardrails refused ${r.policyBlocks.length} call(s):<br>${r.policyBlocks.map(xmlEscape).join('<br>')}</div>` : ''
-  }${r.timeouts?.length ? `<div class="guard">Timed out ${r.timeouts.length} time(s):<br>${r.timeouts.map(xmlEscape).join('<br>')}</div>` : ''}${
-    r.steps.some((st) => st.verified === false) ? `<div class="guard">Unverified step(s): ${r.steps.filter((st) => st.verified === false).map((st) => st.index).join(', ')}</div>` : ''
+    r.policyBlocks?.length ? `<div class="guard">Guardrails refused ${xmlEscape(r.policyBlocks.length)} call(s):<br>${r.policyBlocks.map(xmlEscape).join('<br>')}</div>` : ''
+  }${r.timeouts?.length ? `<div class="guard">Timed out ${xmlEscape(r.timeouts.length)} time(s):<br>${r.timeouts.map(xmlEscape).join('<br>')}</div>` : ''}${
+    r.steps.some((st) => st.verified === false) ? `<div class="guard">Unverified step(s): ${r.steps.filter((st) => st.verified === false).map((st) => xmlEscape(st.index)).join(', ')}</div>` : ''
   }${
     r.steps.some((st) => st.verified) && r.executionMode !== 'replay' ? '<div class="data">Expected results judged by the AI. The run checked only that the quoted text was on the page or in the data.</div>' : ''
   }${

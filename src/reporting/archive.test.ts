@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { describe, it } from 'node:test';
 import { publishOnce } from '../devops/publication.js';
 import { replayFilters } from '../replay/replay.js';
 import type { TestResult } from '../testing/types.js';
+import { createHash } from 'node:crypto';
 import { MAX_KEPT, REPORT_FILES, RETAIN_LOCK_MAX_AGE_MS, retainHeld, RunHistory } from '../ui/history.js';
-import { RunArchive, runCost } from './archive.js';
+import { insideFolder, RunArchive, runCost } from './archive.js';
 import { readSavedResults } from './saved.js';
 
 it('keeps evidence independent across simultaneous run IDs and detects tampering', async t => {
@@ -33,6 +34,39 @@ it('keeps evidence independent across simultaneous run IDs and detects tampering
   assert.equal(await readFile(saved, 'utf8'), runs[0].id);
   await writeFile(saved, 'changed');
   await assert.rejects(readSavedResults(first), /Evidence/);
+});
+
+it('keeps evidence paths inside the run folder, on Windows shares too', () => {
+  for (const path of ['\\\\evil\\share\\a.png', '//evil/share/a.png', '\\\\?\\UNC\\evil\\share\\a', 'D:\\a.png', 'C:\\runs\\other\\a.png', 'C:\\runs\\1\\..\\2\\a.png', 'C:\\runs\\1', '\\a.png']) {
+    assert.equal(insideFolder('C:\\runs\\1', path, win32), false, path);
+  }
+  assert.equal(insideFolder('C:\\runs\\1', 'C:\\runs\\1\\recording\\0\\a.png', win32), true);
+  assert.equal(insideFolder('\\\\files\\team\\1', '\\\\files\\team\\1\\a.png', win32), true, 'a run folder the person keeps on a share');
+  assert.equal(insideFolder('/runs/1', '/runs/1/a.png', posix), true);
+  assert.equal(insideFolder('/runs/1', '/runs/10/a.png', posix), false);
+});
+
+it('refuses a received run whose evidence points outside its folder, before opening it', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'received-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const startedAt = new Date().toISOString();
+  const outside = join(dir, 'outside.png');
+  await writeFile(outside, 'private');
+  const sha256 = createHash('sha256').update('private').digest('hex');
+  for (const how of ['absolute', 'relative', 'link'] as const) {
+    const run = await RunArchive.start(dir, startedAt);
+    const link = join(run.dir, 'link');
+    if (how === 'link') await symlink(dir, link, 'junction');
+    const named = how === 'link' ? join(link, 'outside.png') : outside;
+    const row: TestResult = { runId: run.id, testCaseId: '1', runState: 'completed', executionMode: 'live', title: 'Case', outcome: 'passed', startedAt,
+      finishedAt: startedAt, durationMs: 1, steps: [{ index: 1, status: 'passed', durationMs: 1 }], artifacts: [named] };
+    await run.finish([row], { startedAt, args: [], status: 'passed', mode: 'live' });
+    const manifestFile = join(run.dir, 'manifest.json');
+    const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
+    const path = how === 'absolute' ? outside : how === 'relative' ? '../../outside.png' : 'link/outside.png';
+    await writeFile(manifestFile, JSON.stringify({ ...manifest, evidence: [{ path, sha256 }] }));
+    await assert.rejects(readSavedResults(join(run.dir, 'results.json')), /outside the run's own folder/, how);
+  }
 });
 
 it('reuses receipts and blocks retries after an unconfirmed create', async t => {
