@@ -47,7 +47,7 @@ export interface VerdictState {
   /** finish_test was held once for the steps without a verdict or not verified. */
   unreportedAsked: boolean;
   /** For a step that names a page by its menu path: the title last seen in it, and whether the named page was seen. */
-  pages: Map<number, { reached: boolean; title: string; asked: string }>;
+  pages: Map<number, { reached: boolean; title: string; asked: string; questioned?: boolean }>;
 }
 
 /** What recording a verdict reads and changes. */
@@ -212,9 +212,9 @@ function validateAndRecord(
     return { error: FORM_OPEN_MESSAGE, refused: true };
   }
   const page = ctx.verdicts.pages.get(index);
-  if (status === 'passed' && page && !page.reached) {
+  if (status === 'passed' && page && !page.reached && !page.questioned) {
     // Asked once: F&O gives some pages another title than their menu item.
-    ctx.verdicts.pages.delete(index);
+    page.questioned = true;
     return { error: `Step ${index} names the page "${page.asked}", but the page seen in it is titled "${page.title}". If that is another page, open the one the step names (search for its caption) and do the step there. If it is the same page under another title, call ${tool} again and say in \`observed\` how you know. Nothing was recorded.`, needsRead: true };
   }
   const expected = ctx.tc.steps.find((s) => s.index === index)?.expected;

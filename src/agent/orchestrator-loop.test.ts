@@ -752,6 +752,15 @@ describe('what a browser call tells the model', () => {
     assert.equal(await notes('Reassign" [ref=e5]', {}), 0);
   });
 
+  it('questions a page with another title than the step names once, also when the page is read again', async () => {
+    const read: [string, Record<string, unknown>] = ['playwright__browser_snapshot', {}];
+    const report: [string, Record<string, unknown>] = ['report_step', { index: 1, status: 'passed', observed: 'The same page under another title.' }];
+    const { seen, res } = await run([read, report, read, report], () => ({ content: main, isError: false }), {}, 'Go to Sales > Orders > All orders.');
+    assert.match(seen[1], /names the page \\"All orders\\"/);
+    assert.doesNotMatch(seen[3], /names the page/);
+    assert.equal(res.steps?.[0]?.status, 'passed');
+  });
+
   it('warns before a repeated call ends the case, and names the step left without a verdict', async () => {
     const wait: [string, Record<string, unknown>] = ['playwright__browser_wait_for', { time: 30 }];
     const { asked, seen, res } = await run([['playwright__browser_click', { target: 'e2' }], ...Array(5).fill(wait)], () => ({ content: main, isError: false }), { AGENT_MAX_REPEATED_CALLS: 3 });

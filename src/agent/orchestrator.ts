@@ -1222,8 +1222,9 @@ export class AgentOrchestrator {
     const title = formCaption(pageInfo(text)?.title);
     const pages = pathPages(ctx.tc.steps.find((s) => s.index === step)?.action ?? '');
     if (step !== undefined && title && pages.length) {
-      const reached = ctx.verdicts.pages.get(step)?.reached || pages.some((p) => dialogTitleHasStepWords(title, p));
-      ctx.verdicts.pages.set(step, { reached, title: this.clean(title, 120), asked: pages.join('" or "') });
+      const before = ctx.verdicts.pages.get(step);
+      const reached = before?.reached || pages.some((p) => dialogTitleHasStepWords(title, p));
+      ctx.verdicts.pages.set(step, { ...before, reached, title: this.clean(title, 120), asked: pages.join('" or "') });
     }
     ctx.evidence?.read(recordingStep(ctx.recording, ctx.tc, ctx.steps), redactSecrets(this.cfg, text));
   }
