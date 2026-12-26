@@ -174,6 +174,12 @@ describe('Playwright MCP response parsing', () => {
 });
 
 describe('open dialog in a tool result', () => {
+  it('does not present a dialog that was closed since as the form to work in', () => {
+    const slim = slimToolResult(['### Page', '- Page Title: Behind', '### Snapshot', '```yaml', '- dialog "Other title" [ref=e1]:', '  - button "Close" [ref=e2]', '```', '', 'Closed the open dialog.', '### Snapshot', '```yaml', '- textbox "Name" [ref=e3]', '```'].join('\n'));
+    assert.doesNotMatch(slim, /Open dialog \(|Other title/);
+    assert.match(slim, /Closed the open dialog\.[\s\S]*textbox "Name"/);
+  });
+
   it('keeps the end of a dialog that is too long, and the notes after the page', () => {
     const slim = slimToolResult(['### Page', '- Page Title: Behind', '### Snapshot', '```yaml', '- dialog [ref=d1]:', ...Array.from({ length: 400 }, (_v, i) => `  - textbox "Field ${i}" [ref=t${i}]`), '  - button "OK" [ref=ok]', '```', '', 'A hint about this page.'].join('\n'));
     assert.match(slim, /button "OK"/);

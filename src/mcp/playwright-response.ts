@@ -370,12 +370,18 @@ function keepFormSurface(text: string, limit: number): string {
 /** Room an open dialog leaves for the notes and the title of the page behind it. */
 const DIALOG_LEAVES = 600;
 
+/** The result with only its last page snapshot: after the app closed a dialog, the snapshot before that still shows it. */
+function latestSnapshot(text: string): string {
+  const last = text.lastIndexOf('```yaml\n');
+  return last < 0 ? text : text.slice(0, last).replace(/```yaml\n[\s\S]*?```/g, '(older snapshot omitted)') + text.slice(last);
+}
+
 /** How much of a dialog that is too long is kept from its end, where its OK and Cancel are. */
 const DIALOG_END = 300;
 
 /** Shrinks a tool result to the open form, then caps it, so a later turn does not resend the whole page. */
 export function slimToolResult(text: string, limit = MODEL_TOOL_RESULT_LIMIT): string {
-  const tree = slimTree(text);
+  const tree = slimTree(latestSnapshot(text));
   // The app writes its notes and page hints after the snapshot, where a long dialog would push them past the cap.
   const fence = tree.lastIndexOf('\n```');
   const notes = fence < 0 ? '' : capToolContent(tree.slice(fence + 4).trim(), Math.floor(limit / 4));
