@@ -20,7 +20,7 @@ function context(): VerdictContext {
     guard: { authStop: () => undefined } as unknown as AttemptGuard,
     progress: { step: undefined, formOpen: false, observations: 0 },
     placeholders: new Map(),
-    verdicts: { preflight: new Set(), derived: new Map(), converted: [], confirmAsked: false, refused: new Set(), unreportedAsked: false },
+    verdicts: { preflight: new Set(), derived: new Map(), converted: [], confirmAsked: false, refused: new Set(), unreportedAsked: false, pages: new Map() },
     learnings: [],
   };
 }

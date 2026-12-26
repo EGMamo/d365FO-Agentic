@@ -99,6 +99,11 @@ export function dialogTitleHasStepWords(title: string, stepWords: string): boole
   return words.every((word) => tokens.some((token) => same(word, token)));
 }
 
+/** The pages a step names by a menu path ("A > B > Caption"): the last part of each path. */
+export function pathPages(action: string): string[] {
+  return [...action.matchAll(/(?:[^>.;,\n]+>)+\s*([^>.;,\n]+)/g)].map((m) => m[1].split(/\s+(?:and|then)\s+/i)[0].replace(/["'“”‘’]/g, '').trim()).filter((p) => normalizeCaption(p));
+}
+
 /**
  * Whether the step names the dialog: every word of its title is in the step's action or expected result. The
  * Create purchase order dialog that a step's New opens is named in what the step expects, not in its first words.

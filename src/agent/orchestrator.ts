@@ -20,7 +20,7 @@ import type { OpenedPages } from '../d365fo/opened-pages.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, type RecordedRow } from './query-match.js';
-import { PENDING_APPROVAL_NOTE, asksToReassign, baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { PENDING_APPROVAL_NOTE, asksToReassign, baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, pathPages, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails, modelInputSchema } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
@@ -45,6 +45,8 @@ import { ToolDispatcher, withCancellation, isMutatingBrowserTool } from './tool-
 export { PAGE_NOTE_TOOL_NAME } from './local-tools.js';
 
 const DEFAULT_MAX_REPEATED_CALLS = 3;
+/** How often the navigation search list is read, a second apart, before a caption counts as not found. */
+const NAV_SEARCH_LOOKS = 5;
 const DEFAULT_CONTEXT_KEEP_RECENT = 3;
 /** An attempt that keeps hitting the guardrails is stopped instead of probing for a way around them. */
 const MAX_POLICY_BLOCKS = 5;
@@ -714,7 +716,7 @@ export class AgentOrchestrator {
       progress: holds.progress,
       placeholders: placeholdersByStep(findPlaceholders(tc).filter((p) => !notMissing.has(`${p.step}|${p.text}`))),
       browser: { changed: Boolean(replay?.changed), acted: false },
-      verdicts: { preflight: new Set([...preBlocked.map((s) => s.index), ...split.cannotCheck.map((p) => p.step)]), derived: new Map(), converted: [], confirmAsked: false, refused: new Set(), unreportedAsked: false },
+      verdicts: { preflight: new Set([...preBlocked.map((s) => s.index), ...split.cannotCheck.map((p) => p.step)]), derived: new Map(), converted: [], confirmAsked: false, refused: new Set(), unreportedAsked: false, pages: new Map() },
       fill: { values: new Map(), seen: [] },
       ...(this.cfg.AGENT_DRY_RUN ? {} : { evidence: new PageEvidence() }),
       signal,
@@ -1216,6 +1218,13 @@ export class AgentOrchestrator {
 
   /** Keeps what the page or the data showed, as the AI was shown it, for checking the step it verifies next. */
   private sawPage(ctx: DispatchContext, text: string): void {
+    const step = recordingStep(ctx.recording, ctx.tc, ctx.steps);
+    const title = formCaption(pageInfo(text)?.title);
+    const pages = pathPages(ctx.tc.steps.find((s) => s.index === step)?.action ?? '');
+    if (step !== undefined && title && pages.length) {
+      const reached = ctx.verdicts.pages.get(step)?.reached || pages.some((p) => dialogTitleHasStepWords(title, p));
+      ctx.verdicts.pages.set(step, { reached, title: this.clean(title, 120), asked: pages.join('" or "') });
+    }
     ctx.evidence?.read(recordingStep(ctx.recording, ctx.tc, ctx.steps), redactSecrets(this.cfg, text));
   }
 
@@ -1502,9 +1511,18 @@ export class AgentOrchestrator {
         );
         if (typed.isError) return note('The navigation search did not take the words this step wrote.', responseText(typed.content));
         await this.waitForFno(ctx.signal, timeout);
-        snap = await this.snapshotText(ctx, timeout);
-        const options = navigationOptions(snap);
-        const pick = pickNavigationOption(options, phrase, modulePath);
+        // F&O fills the list a moment after the typing, without its busy overlay, and shows the last search until then.
+        let options: ReturnType<typeof navigationOptions> = [];
+        let pick: ReturnType<typeof pickNavigationOption>;
+        for (let look = 0, before = ''; look < NAV_SEARCH_LOOKS; look++) {
+          if (look) await this.tools.call('playwright', 'browser_wait_for', { time: 1 }, timeout, ctx.signal);
+          snap = await this.snapshotText(ctx, timeout);
+          options = navigationOptions(snap);
+          pick = pickNavigationOption(options, phrase, modulePath);
+          const now = options.map((o) => o.text).join('\n');
+          if (pick || (now === before && options.some((o) => dialogTitleHasStepWords(o.text, phrase)))) break;
+          before = now;
+        }
         if (pick) {
           const clicked = await this.tools.call('playwright', 'browser_click', { target: pick.ref, element: pick.text }, timeout, ctx.signal);
           if (!clicked.isError) {

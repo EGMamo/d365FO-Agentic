@@ -764,6 +764,35 @@ describe('what a browser call tells the model', () => {
     assert.equal(recovered.res.steps[0]?.status, 'blocked');
   });
 
+  it('waits for the navigation search to list the page, past the list of an earlier search', async () => {
+    const search = (option = '') => snapshot('- search [ref=e1]:', '  - textbox "Search for a page" [ref=e2]', ...(option ? ['- listbox "Search for a page" [ref=e3]:', `  - option "${option}" [ref=e4]`] : []));
+    const step = 'Navigate to: Sales > Orders > Orders prepared by me.';
+    const open = async (lists: string[]) => {
+      let typed = false;
+      let looks = 0;
+      return run([['d365_open_menu_item', { page: 'Orders prepared by me' }]], (tool, args) => {
+        if (tool === 'browser_type') typed = true;
+        if (tool === 'browser_click') return { content: args.target === 'e4' ? 'clicked' : 'wrong', isError: false };
+        return { content: tool === 'browser_snapshot' && typed ? search(lists[Math.min(looks++, lists.length - 1)]) : search(), isError: false };
+      }, {}, step);
+    };
+    const late = await open(['Vendors Purchase > Vendors', '', 'Orders prepared by me Sales > Orders']);
+    assert.match(late.seen[0], /^Opened "Orders prepared by me/);
+    const never = await open(['Vendors Purchase > Vendors']);
+    assert.match(never.seen[0], /No exact caption match/);
+  });
+
+  it('asks once about a passed step that was done on another page than the one it names', async () => {
+    const titled = (title: string) => () => ({ content: main.replace('Open record -- App', `${title} -- App`), isError: false });
+    const report: [string, Record<string, unknown>] = ['report_step', { index: 1, status: 'passed' }];
+    const step = 'Navigate to: Sales > Orders > Orders prepared by me. Check the list.';
+    const other = await run([['playwright__browser_snapshot', {}], report, report], titled('Orders'), {}, step);
+    assert.match(other.seen[1], /names the page \\"Orders prepared by me\\"[\s\S]*titled \\"Orders\\"/);
+    assert.equal(other.res.steps[0].status, 'passed');
+    const right = await run([['playwright__browser_snapshot', {}], report], titled('Orders prepared by me'), {}, step);
+    assert.doesNotMatch(right.seen[1], /names the page/);
+  });
+
   it('reassigns work to another user only when the run or the step asks for it', async () => {
     const sent = async (call: [string, Record<string, unknown>], over: Partial<AppConfig> = {}, action?: string, caption = 'Reassign') => {
       const button = `- button "${caption}" [active] [ref=e5]`;
