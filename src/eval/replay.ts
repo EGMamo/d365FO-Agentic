@@ -137,7 +137,9 @@ class RecordedRun {
       },
       callTool: async (server, tool, args) => {
         const named = (e: EvalEvent): e is ToolEvent => e.type === 'tool' && e.server === server && e.tool === tool;
-        let i = this.next((e) => named(e) && sameJson(e.args, args));
+        // `element` only describes the target in words, and each model words it differently.
+        const key = (a: Record<string, unknown>) => (this.strict ? a : { ...a, element: undefined });
+        let i = this.next((e) => named(e) && sameJson(key(e.args), key(args)));
         if (i >= 0) return answer(this.take(i) as ToolEvent);
         if (this.strict) {
           i = this.next(named);
@@ -145,9 +147,6 @@ class RecordedRun {
           this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
           return notRecorded(`this ${tool} call`);
         }
-        // `element` only describes the target in words, and each model words it differently.
-        i = this.next((e) => named(e) && sameJson({ ...e.args, element: undefined }, { ...args, element: undefined }));
-        if (i >= 0) return answer(this.take(i) as ToolEvent);
         // The closest answer stays unused: the call it was recorded for may still come.
         i = this.next(named);
         if (i < 0) {

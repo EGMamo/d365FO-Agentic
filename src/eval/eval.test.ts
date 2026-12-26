@@ -188,14 +188,15 @@ describe('scrubbing', () => {
   it('finds the recorded call on the same target when the model describes it in other words', async () => {
     const { fixture } = scrubCapture(await makeCapture(passingTurns()), { expect: 'passed' });
     const hover = (target: string, element: string, text: string) => ({ type: 'tool' as const, server: 'playwright', tool: 'browser_hover', args: { target, element }, result: { content: [{ type: 'text', text }], isError: false } });
-    fixture.events = [hover('e1', 'Lines tab', 'Lines shown'), hover('e2', 'Vendor tab', 'Vendor shown')];
+    fixture.events = [hover('e1', 'Lines tab', 'Lines shown'), hover('e2', 'Vendor tab', 'Vendor shown'), hover('e2', 'Vendor', 'Vendor shown later')];
     fixture.tools.playwright.push({ server: 'playwright', name: 'browser_hover', description: 'hover', inputSchema: { type: 'object' } });
     const shown: string[] = [];
-    const turns = [call('playwright__browser_hover', { target: 'e2', element: 'The Vendor tab of the order' }, 'c'), call('finish_test', { outcome: 'blocked' }, 'f')];
+    const turns = [call('playwright__browser_hover', { target: 'e2', element: 'The Vendor tab of the order' }, 'c'), call('playwright__browser_hover', { target: 'e2', element: 'Vendor tab' }, 'd'), call('finish_test', { outcome: 'blocked' }, 'f')];
     await replayFixture(fixture, {
       llm: { name: 'x', async complete(req) { shown.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift() ?? call('finish_test', { outcome: 'blocked' }); } },
     });
-    assert.match(shown.join('\n'), /Vendor shown/);
+    assert.match(shown.join('\n'), /Vendor shown$/m);
+    assert.match(shown.join('\n'), /Vendor shown later/);
   });
 
   it('keeps the recorded answer of a later call when an extra call takes the closest one', async () => {
