@@ -119,6 +119,8 @@ describe('navigation search results', () => {
     const deep = (...paths: string[]) => paths.map((p, i) => ({ text: `Release lines ${p}`, ref: `d${i}`, selected: false }));
     assert.equal(pickNavigationOption(deep('Sales > Orders > Processing'), 'Release lines', ['Sales', 'Orders'])?.ref, 'd0');
     assert.equal(pickNavigationOption(deep('Sales > Orders > Processing', 'Sales > Orders > Other'), 'Release lines', ['Sales', 'Orders']), undefined);
+    assert.equal(pickNavigationOption(deep('Shared > Sales > Orders'), 'Release lines', ['Sales', 'Orders'])?.ref, 'd0');
+    assert.equal(pickNavigationOption(deep('Shared > Sales > Orders', 'Sales > Orders > Other'), 'Release lines', ['Sales', 'Orders']), undefined);
     assert.equal(pickNavigationOption(deep('Purchase > Orders > Processing'), 'Release lines', ['Sales', 'Orders']), undefined);
   });
 
