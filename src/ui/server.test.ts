@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { environmentForChild } from '../config/load-env.js';
-import { findRunningUi, startUiServer, type RunningUi, type ToolActionApproval } from './server.js';
+import { findRunningUi, loadOrCreateToolToken, startUiServer, type RunningUi, type ToolActionApproval } from './server.js';
 import { MASK, ProfileStore } from '../profiles/store.js';
 import { serverFile, tokenFile } from '../profiles/paths.js';
 import { RunHistory } from './history.js';
@@ -1168,5 +1168,24 @@ describe('secrets this computer cannot unlock', () => {
       await ui.close();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('the token of the integration endpoint', () => {
+  it('moves the old token once, so deleting the new one gives a new token', async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'tool-token-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const old = join(home, 'openwebui-token');
+    const oldToken = 'a'.repeat(48);
+    await writeFile(old, oldToken);
+    assert.equal(await loadOrCreateToolToken(home), oldToken);
+    await assert.rejects(readFile(old), { code: 'ENOENT' });
+    await rm(join(home, 'tool-token'));
+    const fresh = await loadOrCreateToolToken(home);
+    assert.notEqual(fresh, oldToken);
+    // An install that had already moved it still has the old file.
+    await writeFile(old, oldToken);
+    assert.equal(await loadOrCreateToolToken(home), fresh);
+    await assert.rejects(readFile(old), { code: 'ENOENT' });
   });
 });

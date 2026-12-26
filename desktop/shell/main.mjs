@@ -275,6 +275,24 @@ async function main() {
     if (message === 'd365fo:app-changed') void pollProfiles();
   });
   setInterval(() => void pollProfiles(), 10_000).unref();
+  void offerOldChatRemoval(home).catch((e) => dialog.showErrorBox('The old chat folder could not be deleted', String(e?.message ?? e)));
+}
+
+/** Versions before the app's own Chat left a folder that can hold the AI key. Asks once whether to delete it. */
+async function offerOldChatRemoval(home) {
+  const { offerToDeleteOldChat } = await lib('ui/old-chat-folder.js');
+  await offerToDeleteOldChat({
+    userData: app.getPath('userData'),
+    home,
+    ask: async (folder) => {
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question', buttons: ['Keep it', 'Delete the folder'], defaultId: 0, cancelId: 0, noLink: true,
+        message: 'Delete the folder of the old chat?',
+        detail: `An earlier version of this app used Open WebUI for Chat. Its folder is no longer used, but it can still hold the AI key or token you used then and your old conversations.\n\n${folder}\n\nDeleting it also deletes those conversations. Change the AI key or token you used then, whichever you choose.`,
+      });
+      return response === 1;
+    },
+  });
 }
 
 app.on('second-instance', () => {

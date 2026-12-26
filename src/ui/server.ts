@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
@@ -178,28 +178,21 @@ function healthProof(token: string, challenge: string, port: number): string {
 /** The key external integration clients send to the tool routes. Delete the file and restart to rotate it. */
 export const loadOrCreateToolToken = async (home: string): Promise<string> => {
   const file = toolTokenFile(home);
-  try {
-    const t = (await readFile(file, 'utf8')).trim();
-    if (t.length >= 32) return t;
-  } catch {
-    /* create below */
-  }
-  // An install from before the Open WebUI runtime was removed keeps its token, so external
-  // integrations stay connected across the upgrade.
   const previous = legacyToolTokenFile(home);
-  try {
-    const t = (await readFile(previous, 'utf8')).trim();
-    if (t.length >= 32) {
-      await mkdir(home, { recursive: true, mode: 0o700 });
-      await writeFile(file, t, { mode: 0o600 });
-      return t;
-    }
-  } catch {
-    /* no previous token */
+  const read = async (path: string): Promise<string | undefined> => {
+    const t = await readFile(path, 'utf8').then((text) => text.trim(), () => '');
+    return t.length >= 32 ? t : undefined;
+  };
+  let token = await read(file);
+  if (!token) {
+    // An install from before the Open WebUI runtime was removed keeps its token, so external
+    // integrations stay connected across the upgrade.
+    token = (await read(previous)) ?? randomBytes(24).toString('hex');
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    await writeFile(file, token, { mode: 0o600 });
   }
-  const token = randomBytes(24).toString('hex');
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  await writeFile(file, token, { mode: 0o600 });
+  // Moved once: left there, it would bring a token back that the person has deleted.
+  await rm(previous, { force: true }).catch((e: Error) => console.warn(`[ui] the old token file could not be deleted: ${e.message}`));
   return token;
 };
 

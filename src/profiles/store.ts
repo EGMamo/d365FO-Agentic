@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import dotenv from 'dotenv';
 import { SECRET_NAME } from '../config/dotenv-check.js';
 import { addressBound, hostOf } from '../d365fo/environment.js';
@@ -255,9 +255,33 @@ export class ProfileStore {
     return { cleared };
   }
 
+  /**
+   * The sign-in files the app keeps for a profile: its data-access sign-in, its saved session, and the session it was
+   * copied with. Leaves out one another profile uses, and a session file kept outside the app's folder.
+   */
+  private async ownSignInFiles(stored: string): Promise<string[]> {
+    const sessions = join(this.home, 'sessions');
+    const read = async (name: string) => {
+      const map = new Map((await this.stored(name).catch(() => [])).map((e) => [e.key, e.value]));
+      const id = map.get(ID_KEY);
+      const session = map.get('D365_STORAGE_STATE')?.trim();
+      return { id: id && ID.test(id) ? id : undefined, session: session ? resolve(session) : undefined };
+    };
+    const own = await read(stored);
+    const others = await Promise.all((await this.names()).filter((n) => n !== stored).map(read));
+    const inUse = new Set(others.flatMap((o) => [...(o.session ? [o.session] : []), ...(o.id ? [resolve(sessions, `${o.id}.json`)] : [])]));
+    const session = [
+      ...(own.id ? [resolve(sessions, `${own.id}.json`)] : []),
+      ...(own.session && dirname(own.session) === resolve(sessions) ? [own.session] : []),
+    ].filter((file) => !inUse.has(file));
+    return [...new Set([...session, ...(own.id ? [join(this.home, 'odata', `${own.id}.json`)] : [])])];
+  }
+
+  /** Deletes a profile and the sign-ins saved for it. */
   async delete(name: string): Promise<void> {
     const stored = await this.find(validateName(name));
     if (!stored) throw new ProfileError(`No profile named "${name}".`, 404);
+    for (const file of await this.ownSignInFiles(stored)) await rm(file, { force: true });
     await rm(this.fileFor(stored));
     if ((await this.getActive()) === stored) await this.setActive(undefined);
   }
