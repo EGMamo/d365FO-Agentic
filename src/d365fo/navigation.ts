@@ -148,7 +148,10 @@ export function pickNavigationOption(options: readonly NavigationOption[], capti
     .map(({ o, t }) => ({ o, rest: t.slice(c.length).trim() }));
   const path = normalizeCaption(modulePath.join(' '));
   if (path) {
-    return candidates.find(({ rest }) => rest === path)?.o ?? candidates.find(({ rest }) => path.startsWith(rest) && rest !== '' && rest.split(' ').length >= 2)?.o;
+    const deeper = candidates.filter(({ rest }) => rest.startsWith(`${path} `) || rest.endsWith(` ${path}`));
+    return candidates.find(({ rest }) => rest === path)?.o ?? candidates.find(({ rest }) => path.startsWith(rest) && rest !== '' && rest.split(' ').length >= 2)?.o
+      // F&O can file the page under one more level than the step wrote, before or after its path. Two such pages are the agent's to choose from.
+      ?? (deeper.length === 1 ? deeper[0].o : undefined);
   }
   return candidates.find(({ o }) => o.selected)?.o ?? (candidates.length === 1 ? candidates[0].o : undefined);
 }

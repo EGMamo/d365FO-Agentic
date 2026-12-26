@@ -62,6 +62,7 @@
     "AGENT_AUTO_BUDGET": false,
     "AGENT_PREFLIGHT": "off",
     "AGENT_IGNORE_USER_ROLE": true,
+    "AGENT_REASSIGN_APPROVALS": false,
     "AGENT_FILL_FROM_ERP": true,
     "AGENT_JUDGE_UNSET": true,
     "AGENT_DISCARD_UNSAVED": true,
@@ -138,7 +139,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_49",
+            "id": "call_51",
             "name": "playwright__browser_navigate",
             "arguments": {
               "url": "https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendInvoiceListPage"
@@ -177,7 +178,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_50",
+            "id": "call_52",
             "name": "playwright__browser_click",
             "arguments": {
               "element": "New",

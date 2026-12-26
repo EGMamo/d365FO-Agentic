@@ -61,6 +61,7 @@
     "AGENT_AUTO_BUDGET": false,
     "AGENT_PREFLIGHT": "block",
     "AGENT_IGNORE_USER_ROLE": true,
+    "AGENT_REASSIGN_APPROVALS": false,
     "AGENT_FILL_FROM_ERP": true,
     "AGENT_JUDGE_UNSET": true,
     "AGENT_DISCARD_UNSAVED": true,
@@ -234,6 +235,27 @@
         }
       },
       "at": 14000
+    },
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_13",
+            "name": "finish_test",
+            "arguments": {
+              "outcome": "passed"
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 16000
     }
   ],
   "observed": {

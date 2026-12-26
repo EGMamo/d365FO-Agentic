@@ -13,24 +13,39 @@ function matches(code: string, id: string, title: string): boolean {
   return code === normalized || code === `TC-${normalized}` || code === title.trim().toUpperCase().split(/\s/, 1)[0];
 }
 
-/** Context for explicitly named prerequisites only. Never substitute values or cross data rows. */
+/** Enough for a long chain of cases without filling the prompt. */
+const MAX_OTHER_VALUES = 40;
+
+/**
+ * What earlier cases of the run recorded when they passed: first the cases this one names by their code, then the
+ * others, newest first, since a case can also mean one in its own words ("the order made in the previous case").
+ * The agent decides which of those is meant. Never substitutes values or crosses data rows.
+ */
 export function priorValuesFor(
   tc: Pick<TestCase, 'id' | 'steps' | 'preconditions' | 'title'>,
   results: readonly PriorResult[],
   row = 1,
 ): NonNullable<TestCase['priorValues']> {
   const out: NonNullable<TestCase['priorValues']> = [];
+  const used = new Set<string>();
+  const usable = (r: PriorResult): boolean => r.outcome === 'passed' && !r.interrupted && (r.iteration?.row ?? 1) === row;
+  const add = (r: PriorResult, from: string, named: boolean): void => {
+    used.add(r.testCaseId);
+    for (const [name, value] of Object.entries(r.data ?? {})) if (value) out.push({ from, name: name.replace(/^@/, ''), value, named });
+  };
   for (const code of referencedCases(tc)) {
     if (matches(code, tc.id, tc.title)) continue;
     for (let i = results.length - 1; i >= 0; i--) {
       const r = results[i];
-      if (r.outcome !== 'passed' || r.interrupted || (r.iteration?.row ?? 1) !== row) continue;
-      if (!matches(code, r.testCaseId, r.title)) continue;
-      for (const [name, value] of Object.entries(r.data ?? {})) {
-        if (value) out.push({ from: code, name: name.replace(/^@/, ''), value });
-      }
+      if (!usable(r) || !matches(code, r.testCaseId, r.title)) continue;
+      add(r, code, true);
       break;
     }
   }
-  return out;
+  const named = out.length;
+  for (let i = results.length - 1; i >= 0; i--) {
+    const r = results[i];
+    if (usable(r) && r.testCaseId !== tc.id && !used.has(r.testCaseId)) add(r, r.title.trim() || r.testCaseId, false);
+  }
+  return out.slice(0, named + MAX_OTHER_VALUES);
 }

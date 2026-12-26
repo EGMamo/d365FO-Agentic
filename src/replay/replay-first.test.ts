@@ -67,7 +67,7 @@ describe('replayFirstSkipReason', () => {
   it('leaves cases that use another case\'s values to the agent', () => {
     assert.equal(replayFirstSkipReason(tc), undefined);
     assert.match(replayFirstSkipReason({ ...tc, steps: [{ index: 1, action: 'Open the purchase order assigned in TC-S2P-083' }] })!, /another test case/);
-    assert.match(replayFirstSkipReason({ ...tc, priorValues: [{ name: 'PurchId', value: 'PO-1', from: '30' }] })!, /earlier cases/);
+    assert.match(replayFirstSkipReason({ ...tc, priorValues: [{ name: 'PurchId', value: 'PO-1', from: '30', named: true }] })!, /earlier cases/);
   });
 });
 

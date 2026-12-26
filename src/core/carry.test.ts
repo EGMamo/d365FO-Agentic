@@ -52,12 +52,15 @@ describe('values from an earlier case of the run', () => {
   const earlier = { testCaseId: '30', title: 'TC-S2P-083 - Create a purchase order', outcome: 'passed' as const, data: { purchaseOrderNumber: '00000282' } };
 
   it('lists what a passed case recorded for a later case that names it', () => {
-    assert.deepEqual(priorValuesFor(later, [earlier]), [{ from: 'TC-S2P-083', name: 'purchaseOrderNumber', value: '00000282' }]);
+    assert.deepEqual(priorValuesFor(later, [earlier]), [{ from: 'TC-S2P-083', name: 'purchaseOrderNumber', value: '00000282', named: true }]);
   });
 
-  it('lists nothing from a case that did not pass, or that the case does not name', () => {
+  it('lists nothing from a case that did not pass, and marks what the case does not name', () => {
     assert.deepEqual(priorValuesFor(later, [{ ...earlier, outcome: 'blocked' as const }]), []);
-    assert.deepEqual(priorValuesFor({ ...later, steps: [{ index: 1, action: 'Open any order.' }] }, [earlier]), []);
+    assert.deepEqual(priorValuesFor({ ...later, steps: [{ index: 1, action: 'Open the order from the previous case.' }] }, [earlier]), [{ from: earlier.title, name: 'purchaseOrderNumber', value: '00000282', named: false }]);
+    const third = { ...earlier, testCaseId: '31', title: 'Receive', data: Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`v${i}`, String(i + 1)])) };
+    const both = priorValuesFor(later, [earlier, third]);
+    assert.deepEqual([both[0].named, both[1].from, both.length], [true, 'Receive', 41]);
   });
 
   it('uses the newest passing value from the same row, including for a local TC- id', () => {
@@ -65,7 +68,7 @@ describe('values from an earlier case of the run', () => {
     const otherRow = { ...local, iteration: { row: 2, count: 2 }, data: { Order: 'OTHER' } };
     const newest = { ...local, data: { '@Order': 'NEW', Empty: '' } };
     assert.deepEqual(priorValuesFor(later, [local, newest, otherRow, { ...local, interrupted: true }]), [
-      { from: 'TC-S2P-083', name: 'Order', value: 'NEW' },
+      { from: 'TC-S2P-083', name: 'Order', value: 'NEW', named: true },
     ]);
     assert.deepEqual(priorValuesFor(later, [local], 2), []);
     assert.deepEqual(priorValuesFor({ ...later, id: local.testCaseId }, [local]), []);

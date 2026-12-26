@@ -14,13 +14,17 @@ function holds() {
 }
 
 describe('CallHolds', () => {
-  it('stops on an action repeated past the limit, but never on a page read', () => {
+  it('warns once, then stops, on an action repeated past the limit, but never on a page read', () => {
     const { metrics, h } = holds();
     const click = { id: '1', name: CLICK, arguments: { ref: 'e1' } };
     assert.equal(h.repeat(click), undefined);
     assert.equal(h.repeat(click), undefined);
-    assert.match(h.repeat(click) ?? '', /called 3 times in a row with identical arguments \(limit 2/);
-    assert.equal(metrics.repeated, 2);
+    assert.match(JSON.stringify(h.repeat(click)), /"hold".*once more ends the test/);
+    const other = { id: '3', name: CLICK, arguments: { ref: 'e2' } };
+    assert.equal(h.repeat(other), undefined);
+    assert.equal(h.repeat(other), undefined);
+    assert.match(JSON.stringify(h.repeat(other)), /"stop".*called 3 times in a row with identical arguments \(limit 2/);
+    assert.equal(metrics.repeated, 4);
     const read = { id: '2', name: SNAPSHOT, arguments: {} };
     for (let i = 0; i < 5; i++) assert.equal(h.repeat(read), undefined);
   });

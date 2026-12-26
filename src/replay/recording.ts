@@ -56,6 +56,24 @@ export function appendRecording(recording: RecordingState, tc: TestCase, reporte
   addLines(recording, tc, reported, checked.ok ? checked.lines : [NOT_RECORDED]);
 }
 
+/**
+ * Whether a recorded line holds a value, whatever the escaping of its strings. A short value counts only on its own, as
+ * "42" is not part of "1420"; one that is there by chance only costs that step its replay.
+ */
+export function usesValue(line: string, value: string): boolean {
+  const plain = (text: string): string => text.normalize('NFC').replace(/\s+/g, ' ').trim();
+  const code = plain(line.replace(/\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|([nrt])|(.))/gi, (_, u, x, space, other) => (u || x ? String.fromCharCode(parseInt(u ?? x, 16)) : space ? ' ' : other)));
+  const wanted = plain(value);
+  if (!wanted) return false;
+  if (wanted.length >= 4) return code.includes(wanted);
+  return new RegExp(`(?<![\\p{L}\\p{N}])${wanted.replace(/[.*+?^${}()|[\]\\/]/g, (c) => `\\${c}`)}(?![\\p{L}\\p{N}])`, 'u').test(code);
+}
+
+/** Whether a recorded line picks a control by its position, which says nothing about the record that is there. */
+export function picksByPosition(line: string): boolean {
+  return /\.(?:nth|first|last)\(|\bnth=|:nth-|:(?:first|last)-(?:child|of-type)/.test(line);
+}
+
 /** Marks the current step as incomplete: something was done that the recording does not hold. */
 export function recordGap(recording: RecordingState, tc: TestCase, reported: Array<{ index: number }>): void {
   addLines(recording, tc, reported, [NOT_RECORDED]);

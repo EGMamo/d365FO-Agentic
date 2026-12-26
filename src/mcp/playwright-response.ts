@@ -312,61 +312,113 @@ function isKeptLine(line: string): boolean {
 const ACTION_ROLE = /^- (?:button|tab|menuitem|link)\b/;
 const GRID_ROLE = /^- (?:grid|row|gridcell|columnheader|cell|textbox|checkbox|combobox|spinbutton|radio|switch)\b/;
 
+/** Text of the page on a line of its own: a label, a status, or the value of a cell that has no field. */
+const TEXT_LINE = /^- (?:text|generic|paragraph|strong|emphasis|time|status|listitem|code|img)\b[^\n]*?(?: "(?:[^"\\]|\\.)+"|:\s*\S)/;
+const MAX_ACTIONS = 8;
+/** What is kept of a table when the page is too long: this many rows (its header is one) and cells of each. */
+const FEW_ROWS = 3;
+const FEW_CELLS = 6;
+
+interface SurfaceLine {
+  line: string;
+  kind: 'prose' | 'text' | 'grid' | 'action';
+  /** The table row it belongs to, counted within its table from 1, and the cell of that row. */
+  table: number;
+  row: number;
+  cell: number;
+}
+
+/** The lines of a result that say something about the open form, with their place in its tables. */
+function surfaceLines(text: string): SurfaceLine[] {
+  const out: SurfaceLine[] = [];
+  let table = 0;
+  let tableIndent = -1;
+  let row = 0;
+  let rowIndent = -1;
+  let cell = 0;
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    // The lines are regrouped below, so a code fence would no longer enclose the tree: leave fences out.
+    if (!trimmed || /^```/.test(trimmed)) continue;
+    const indent = line.match(/^ */)?.[0].length ?? 0;
+    if (rowIndent >= 0 && indent <= rowIndent) rowIndent = -1;
+    if (tableIndent >= 0 && indent <= tableIndent) tableIndent = -1;
+    if (/^- (?:grid|treegrid|table)\b/.test(trimmed)) {
+      table += 1;
+      tableIndent = indent;
+      row = 0;
+    } else if (rowIndent < 0 && /^- row\b/.test(trimmed)) {
+      // Rows found without their table are one table.
+      row += 1;
+      rowIndent = indent;
+      cell = 0;
+    }
+    const inRow = rowIndent >= 0;
+    if (inRow && indent > rowIndent && /^- (?:gridcell|textbox|checkbox|cell|combobox)\b/.test(trimmed)) cell += 1;
+    const place = { line, table, row: inRow ? row : 0, cell: inRow ? cell : 0 };
+    if (inRow || GRID_ROLE.test(trimmed)) {
+      if (GRID_ROLE.test(trimmed) || TEXT_LINE.test(trimmed) || isKeptLine(line)) out.push({ ...place, kind: ACTION_ROLE.test(trimmed) ? 'action' : 'grid' });
+    } else if (ACTION_ROLE.test(trimmed)) out.push({ ...place, kind: 'action' });
+    else if (isKeptLine(line)) out.push({ ...place, kind: 'prose' });
+    else if (TEXT_LINE.test(trimmed)) out.push({ ...place, kind: 'text' });
+  }
+  return out;
+}
+
 /**
- * Notes and the page title stay. The grid is kept ahead of extra actions so the cap does not cut it off.
- * Only the first few rows and cells are kept.
+ * The open form: notes and the page title, its text, its tables, then its first actions. A page that is too long gives
+ * up first its loose text, then rows of its tables, then cells, and says so: a row left out without a word reads as a
+ * record that does not exist.
  */
 function keepFormSurface(text: string, limit: number): string {
   if (!/```yaml|###\s+(?:Page|Snapshot|Result)\b|^- /m.test(text)) return text;
-  const prose: string[] = [];
-  const grid: string[] = [];
-  const actions: string[] = [];
-  let rows = 0;
-  let cells = 0;
-  let rowIndent = Infinity;
-  let skipRow = false;
-  for (const line of text.split('\n')) {
-    const indent = line.match(/^ */)?.[0].length ?? 0;
-    const trimmed = line.trim();
-    if (skipRow) {
-      if (indent > rowIndent) continue;
-      skipRow = false;
-    }
-    if (/^- row\b/.test(trimmed)) {
-      rows += 1;
-      cells = 0;
-      rowIndent = indent;
-      if (rows > 3) {
-        skipRow = true;
+  const lines = surfaceLines(text);
+  const last = new Map<number, number>();
+  for (const l of lines) last.set(l.table, Math.max(last.get(l.table) ?? 0, l.row));
+  const render = (rows: number, cells: number, loose: boolean): string => {
+    const said = new Set<number>();
+    const top: string[] = [];
+    const grid: string[] = [];
+    for (const l of lines) {
+      if (l.kind === 'action') continue;
+      if (l.kind === 'prose' || l.kind === 'text') {
+        if (l.kind === 'prose' || loose) top.push(l.line);
         continue;
       }
-    }
-    // The lines are regrouped below, so a code fence would no longer enclose the tree: leave fences out.
-    if (/^```/.test(trimmed)) continue;
-    if (!isKeptLine(line)) continue;
-    if (ACTION_ROLE.test(trimmed)) {
-      if (actions.length < 8) actions.push(line);
-      continue;
-    }
-    if (GRID_ROLE.test(trimmed)) {
-      // Only the cells of a grid row are capped; the fields of the form itself all stay.
-      if (rows > 0 && indent > rowIndent && /^- (?:gridcell|textbox|checkbox|cell|combobox)\b/.test(trimmed)) {
-        cells += 1;
-        if (cells > 6) continue;
+      if (l.row > rows) {
+        if (!said.has(l.table)) grid.push(`…[${last.get(l.table)! - rows} more row(s) of this table are not shown; browser_find finds one by its text]`);
+        said.add(l.table);
+        continue;
       }
-      grid.push(line);
-      continue;
+      if (l.cell <= cells) grid.push(l.line);
     }
-    prose.push(line);
+    if (!loose && lines.some((l) => l.kind === 'text')) top.push('…[other text on the page is not shown; browser_find finds it]');
+    if (lines.some((l) => l.row > 0 && l.row <= rows && l.cell > cells)) grid.push(`…[only the first ${cells} cells of each row are shown]`);
+    return [...top, ...grid].join('\n');
+  };
+  const most = Math.max(0, ...last.values());
+  let formed = render(most, Infinity, true);
+  if (formed.length > limit) {
+    // The most rows that fit, with all their cells if a few such rows fit at all.
+    const cells = render(Math.min(FEW_ROWS, most), Infinity, false).length <= limit ? Infinity : FEW_CELLS;
+    let low = Math.min(FEW_ROWS, most);
+    let high = most;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (render(mid, cells, false).length <= limit) low = mid;
+      else high = mid - 1;
+    }
+    formed = render(low, cells, false);
   }
-  let formed = [...prose, ...grid].join('\n');
-  for (const action of actions) {
-    if (formed.length + action.length + 1 > limit) break;
-    formed += `${formed ? '\n' : ''}${action}`;
+  for (const { line } of lines.filter((l) => l.kind === 'action').slice(0, MAX_ACTIONS)) {
+    if (formed.length + line.length + 1 > limit) break;
+    formed += `${formed ? '\n' : ''}${line}`;
   }
   return formed;
 }
 
+/** The words put around a dialog and the page behind it. */
+const DIALOG_WORDS = 70;
 /** Room an open dialog leaves for the notes and the title of the page behind it. */
 const DIALOG_LEAVES = 600;
 
@@ -387,7 +439,7 @@ export function slimToolResult(text: string, limit = MODEL_TOOL_RESULT_LIMIT): s
   const notes = fence < 0 ? '' : capToolContent(tree.slice(fence + 4).trim(), Math.floor(limit / 4));
   const dialog = openDialogLines(tree, Math.max(limit - DIALOG_LEAVES - notes.length, Math.floor(limit / 2)));
   if (!dialog) return capToolContent(keepFormSurface(tree, limit), limit);
-  const page = keepFormSurface(fence < 0 ? tree : tree.slice(0, fence), limit);
+  const page = keepFormSurface(fence < 0 ? tree : tree.slice(0, fence), Math.max(0, limit - dialog.length - notes.length - DIALOG_WORDS));
   return capToolContent(`Open dialog (the form to work in now):\n${dialog}${notes ? `\n\n${notes}` : ''}\n\nRest of the page:\n${page}`, limit);
 }
 

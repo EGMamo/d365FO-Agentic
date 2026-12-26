@@ -20,15 +20,15 @@ import type { OpenedPages } from '../d365fo/opened-pages.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, type RecordedRow } from './query-match.js';
-import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { PENDING_APPROVAL_NOTE, asksToReassign, baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, pathPages, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails, modelInputSchema } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
 import { planBudget, type CaseBudget } from './budget.js';
 import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, consentAsked, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
-import { UNREADABLE } from './destructive.js';
-import { appendRecording, recordGap, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
+import { HANDS_OVER, UNREADABLE, offersReassign } from './destructive.js';
+import { appendRecording, recordGap, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, picksByPosition, usesValue } from '../replay/recording.js';
 import { addOpenedToSpec, replayProjectConfig } from '../replay/spec.js';
 import { loadReplayPlan, readStepResult, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
 import { valuesForRow } from '../devops/parameters.js';
@@ -45,6 +45,8 @@ import { ToolDispatcher, withCancellation, isMutatingBrowserTool } from './tool-
 export { PAGE_NOTE_TOOL_NAME } from './local-tools.js';
 
 const DEFAULT_MAX_REPEATED_CALLS = 3;
+/** How often the navigation search list is read, a second apart, before a caption counts as not found. */
+const NAV_SEARCH_LOOKS = 5;
 const DEFAULT_CONTEXT_KEEP_RECENT = 3;
 /** An attempt that keeps hitting the guardrails is stopped instead of probing for a way around them. */
 const MAX_POLICY_BLOCKS = 5;
@@ -689,7 +691,7 @@ export class AgentOrchestrator {
     // its expected result is still done (later steps may need what it creates); it just cannot be checked.
     const split = preflight?.missing.length ? splitMissing(preflight.missing) : { cannotRun: [], cannotCheck: [] };
     const preBlocked = split.cannotRun.length ? preflightSteps(tc, split.cannotRun).filter((s) => s.status === 'blocked') : [];
-    const messages: LlmMessage[] = [{ role: 'user', content: testCaseUserPrompt(tc, preBlocked, split.cannotCheck, preflight?.lookup ?? [], (this.fillEnabled() || this.cfg.AGENT_JUDGE_UNSET === true) && (!preflight || preflight.error) ? { company: tc.legalEntity ?? this.cfg.D365_COMPANY, ignoreUserRole: this.cfg.AGENT_IGNORE_USER_ROLE === true, judge: this.cfg.AGENT_JUDGE_UNSET === true } : undefined, this.cfg.AGENT_IGNORE_USER_ROLE === true, replay?.handoff ? { replayed: replay.replayed.map((s) => s.index), next: replay.handoff.index, reason: replay.handoff.reason } : undefined) }];
+    const messages: LlmMessage[] = [{ role: 'user', content: testCaseUserPrompt(tc, preBlocked, split.cannotCheck, preflight?.lookup ?? [], (this.fillEnabled() || this.cfg.AGENT_JUDGE_UNSET === true) && (!preflight || preflight.error) ? { company: tc.legalEntity ?? this.cfg.D365_COMPANY, ignoreUserRole: this.cfg.AGENT_IGNORE_USER_ROLE === true, judge: this.cfg.AGENT_JUDGE_UNSET === true } : undefined, this.cfg.AGENT_IGNORE_USER_ROLE === true, replay?.handoff ? { replayed: replay.replayed.map((s) => s.index), next: replay.handoff.index, reason: replay.handoff.reason } : undefined, this.cfg.AGENT_REASSIGN_APPROVALS === true) }];
     // Placeholders a step blocked on can block the other steps that use them; never ones preflight found to be
     // values the agent may generate or the configuration covers.
     const notMissing = new Set((preflight?.error ? [] : preflight?.placeholders ?? []).filter((p) => p.kind !== 'missing').map((p) => `${p.step}|${p.text}`));
@@ -714,7 +716,7 @@ export class AgentOrchestrator {
       progress: holds.progress,
       placeholders: placeholdersByStep(findPlaceholders(tc).filter((p) => !notMissing.has(`${p.step}|${p.text}`))),
       browser: { changed: Boolean(replay?.changed), acted: false },
-      verdicts: { preflight: new Set([...preBlocked.map((s) => s.index), ...split.cannotCheck.map((p) => p.step)]), derived: new Map(), converted: [], confirmAsked: false },
+      verdicts: { preflight: new Set([...preBlocked.map((s) => s.index), ...split.cannotCheck.map((p) => p.step)]), derived: new Map(), converted: [], confirmAsked: false, refused: new Set(), unreportedAsked: false, pages: new Map() },
       fill: { values: new Map(), seen: [] },
       ...(this.cfg.AGENT_DRY_RUN ? {} : { evidence: new PageEvidence() }),
       signal,
@@ -737,9 +739,13 @@ export class AgentOrchestrator {
     for (const call of calls) {
       signal?.throwIfAborted();
       const repeated = holds.repeat(call);
+      if (repeated && 'hold' in repeated) {
+        refuse(call, repeated.hold.signature, repeated.hold.content);
+        continue;
+      }
       if (repeated) {
         a.outcome = 'blocked';
-        a.error = repeated;
+        a.error = repeated.stop;
         a.stopped = true;
         break;
       }
@@ -806,6 +812,14 @@ export class AgentOrchestrator {
     if (interrupted) {
       outcome = 'blocked';
       overallError = INTERRUPTED_MESSAGE;
+    }
+
+    // A run limit ended the attempt in the middle of a step: say which, since F&O may already have saved what it did.
+    if (a.stopped && !a.modelVerdict && !interrupted && overallError && ctx.browser.changed) {
+      const open = recordingStep(recording, tc, steps);
+      if (open !== undefined && !steps.some((s) => s.index === open)) {
+        overallError = `${overallError} Step ${open} was in progress and has no verdict; what it did in F&O may have been saved.`;
+      }
     }
 
     // The model's failed, blocked or skipped verdict must agree with its step verdicts: "failed" means a step failed.
@@ -984,12 +998,15 @@ export class AgentOrchestrator {
   }
 
   /**
-   * Why a browser call may not run because it looks destructive on the page, unless the run allows that.
+   * Why a browser call may not run because it looks destructive on the page, or would hand work to another user, unless
+   * the run (or, for the second, the step) asks for that.
    * Throws UncheckedTarget when the browser could not say what the call would press: that is a failed call, which can
    * be put right (a mistyped selector), and not one the policy refuses.
    */
   private async destructiveCall(toolName: string, args: Record<string, unknown>, ctx: DispatchContext): Promise<string | undefined> {
-    if (ctx.guard.allowDestructive) return undefined;
+    const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
+    const refused = { destructive: !ctx.guard.allowDestructive, reassign: !asksToReassign(active?.action ?? '') };
+    if (!refused.destructive && !refused.reassign) return undefined;
     let unread = '';
     const look = async (target?: string): Promise<{ text: string; isError: boolean }> => {
       try {
@@ -1004,10 +1021,16 @@ export class AgentOrchestrator {
       }
     };
     // A diagnostic sends no action to the page, so there is nothing to look up.
-    const why = await this.tools.destructive.check(toolName, args, this.cfg.AGENT_DRY_RUN ? undefined : look);
+    const why = await this.tools.destructive.check(toolName, args, this.cfg.AGENT_DRY_RUN ? undefined : look, refused);
     if (!why) return undefined;
     if (this.tools.offSite) return `the browser is on '${this.tools.offSite}', which this run may not use. Go back to F&O with browser_navigate, browser_navigate_back or browser_tabs`;
     if (why === UNREADABLE && unread) throw new UncheckedTarget(`Nothing was done: ${UNREADABLE}. The browser said: ${unread}`);
+    if (why.endsWith(HANDS_OVER) && this.cfg.AGENT_REASSIGN_APPROVALS) {
+      // A replay runs saved code without this check, also in a run that does not take over approvals: leave the step to the agent.
+      if (this.cfg.AGENT_RECORD_TESTS !== false && !this.cfg.AGENT_DRY_RUN) recordGap(ctx.recording, ctx.tc, ctx.steps);
+      return undefined;
+    }
+    if (why.endsWith(HANDS_OVER)) return `${why}; reassigning work is off (set AGENT_REASSIGN_APPROVALS=true to allow it)`;
     return `${why}; destructive actions are off (set AGENT_ALLOW_DESTRUCTIVE=true to allow them)`;
   }
 
@@ -1054,7 +1077,11 @@ export class AgentOrchestrator {
       const loaded = autoWait && !res.isError && toolName !== 'browser_wait_for' ? await this.waitPastSplash(text, ctx.signal) : undefined;
       ctx.signal?.throwIfAborted();
       if (fno && RECORDABLE_BROWSER_TOOLS.has(toolName) && !res.isError && !this.cfg.AGENT_DRY_RUN && this.cfg.AGENT_RECORD_TESTS !== false) {
-        appendRecording(ctx.recording, ctx.tc, ctx.steps, ranCode);
+        // Replayed later, an earlier case's value would open the record of that run, and a position in a list whatever
+        // record is there by then: leave the step to the agent.
+        const borrowed = ctx.tc.priorValues?.some((v) => !v.named && ranCode.some((line) => usesValue(line, v.value) || picksByPosition(line)));
+        if (borrowed) recordGap(ctx.recording, ctx.tc, ctx.steps);
+        else appendRecording(ctx.recording, ctx.tc, ctx.steps, ranCode);
       }
       if (fno && !res.isError) this.rememberRefs(loaded || text);
       const captured = await this.captureBinaryContent(res.content, ctx.artifactsDir);
@@ -1098,6 +1125,8 @@ export class AgentOrchestrator {
         }
         const hint = opts.noHint ? undefined : this.takeHint(ctx);
         if (hint) content += `\n\n${redactSecrets(this.cfg, hint)}`;
+        const takeOver = opts.noHint ? undefined : this.takeOverNote(loaded || text, ctx);
+        if (takeOver) content += `\n\n${takeOver}`;
       }
       // F&O's MCP data tools are a convenience: their errors never count toward the run's consecutive-error limit.
       if (!res.isError && isDataQuery(call.name)) {
@@ -1189,6 +1218,14 @@ export class AgentOrchestrator {
 
   /** Keeps what the page or the data showed, as the AI was shown it, for checking the step it verifies next. */
   private sawPage(ctx: DispatchContext, text: string): void {
+    const step = recordingStep(ctx.recording, ctx.tc, ctx.steps);
+    const title = formCaption(pageInfo(text)?.title);
+    const pages = pathPages(ctx.tc.steps.find((s) => s.index === step)?.action ?? '');
+    if (step !== undefined && title && pages.length) {
+      const before = ctx.verdicts.pages.get(step);
+      const reached = before?.reached || pages.some((p) => dialogTitleHasStepWords(title, p));
+      ctx.verdicts.pages.set(step, { ...before, reached, title: this.clean(title, 120), asked: pages.join('" or "') });
+    }
     ctx.evidence?.read(recordingStep(ctx.recording, ctx.tc, ctx.steps), redactSecrets(this.cfg, text));
   }
 
@@ -1431,7 +1468,7 @@ export class AgentOrchestrator {
     lead = '',
   ): Promise<DispatchResult> {
     const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
-    const words = stepSearchWords(active?.action ?? '', page);
+    const words = stepSearchWords(active?.action ?? '', page, active && ctx.verdicts.pages.get(active.index)?.reached);
     const guide = active ? stepActionLine(active.action) : '';
     const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
     this.pageChanged(ctx);
@@ -1475,9 +1512,18 @@ export class AgentOrchestrator {
         );
         if (typed.isError) return note('The navigation search did not take the words this step wrote.', responseText(typed.content));
         await this.waitForFno(ctx.signal, timeout);
-        snap = await this.snapshotText(ctx, timeout);
-        const options = navigationOptions(snap);
-        const pick = pickNavigationOption(options, phrase, modulePath);
+        // F&O fills the list a moment after the typing, without its busy overlay, and shows the last search until then.
+        let options: ReturnType<typeof navigationOptions> = [];
+        let pick: ReturnType<typeof pickNavigationOption>;
+        for (let look = 0, before = ''; look < NAV_SEARCH_LOOKS; look++) {
+          if (look) await this.tools.call('playwright', 'browser_wait_for', { time: 1 }, timeout, ctx.signal);
+          snap = await this.snapshotText(ctx, timeout);
+          options = navigationOptions(snap);
+          pick = pickNavigationOption(options, phrase, modulePath);
+          const now = options.map((o) => o.text).join('\n');
+          if (pick || (now === before && options.some((o) => dialogTitleHasStepWords(o.text, phrase)))) break;
+          before = now;
+        }
         if (pick) {
           const clicked = await this.tools.call('playwright', 'browser_click', { target: pick.ref, element: pick.text }, timeout, ctx.signal);
           if (!clicked.isError) {
@@ -1697,6 +1743,15 @@ export class AgentOrchestrator {
     } else if (locators[0]) {
       this.pageMap.learnControl(formKey, typeof args.element === 'string' ? args.element : '', locators[0], action);
     }
+  }
+
+  /** Said once per step, on a page that offers to reassign work, when the run takes over approvals. */
+  private takeOverNote(page: string, ctx: DispatchContext): string | undefined {
+    if (!this.cfg.AGENT_REASSIGN_APPROVALS) return undefined;
+    const said = `reassign:${recordingStep(ctx.recording, ctx.tc, ctx.steps) ?? ''}`;
+    if (ctx.page.hinted.has(said) || !offersReassign(page)) return undefined;
+    ctx.page.hinted.add(said);
+    return PENDING_APPROVAL_NOTE;
   }
 
   /** The learned hint for the current form, once per form per attempt. */

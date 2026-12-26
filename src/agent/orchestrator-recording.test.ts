@@ -6,6 +6,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
 import { withTargets } from './orchestrator.fakes.js';
+import { usesValue } from '../replay/recording.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -14,13 +15,13 @@ const tc: TestCase = { id: '123', source: 'devops', title: 'Record safely', step
 const call = (name: string, args: Record<string, unknown>, id = name): LlmCompleteResponse => ({ text: '', stopReason: 'tool_use', toolCalls: [{ id, name, arguments: args }] });
 const codeResult = (code: string, isError = false): { content: unknown; isError: boolean } => ({ content: `### Ran Playwright code\n\`\`\`js\n${code}\n\`\`\`\n### Page\n- Page URL: https://x.sandbox.operations.dynamics.com/`, isError });
 
-async function harness(turns: LlmCompleteResponse[], testCase = tc, clicked?: { content: unknown; isError: boolean }) {
+async function harness(turns: LlmCompleteResponse[], testCase = tc, clicked?: { content: unknown; isError: boolean }, over: Partial<AppConfig> = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'orch-record-'));
   const reached: Array<{ tool: string; args: Record<string, unknown> }> = [];
   const cfg = {
     REPORT_DIR: dir, AGENT_REPLAY_DIR: path.join(dir, 'replay'), AGENT_RECORD_TESTS: true,
     AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, AGENT_FNO_AUTO_WAIT: false, AGENT_LEARN_PAGES: false,
-    D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_COMPANY: 'USMF', PW_BROWSER: 'chromium', PW_HEADLESS: true,
+    D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_COMPANY: 'USMF', PW_BROWSER: 'chromium', PW_HEADLESS: true, ...over,
   } as AppConfig;
   const mcp = {
     async listTools() {
@@ -79,6 +80,36 @@ describe('safe standalone recording and capture', () => {
     assert.doesNotMatch(spec, /console\.log|getByTestId\('A'\)/);
     assert.match(spec, /could not be recorded/);
     assert.match(spec, /test\.skip\(true, 'Incomplete recording/);
+  });
+
+  it('leaves a step that took over an approval to the agent when the case is replayed', async () => {
+    const { result } = await harness([
+      call('playwright__browser_click', { target: 'getByRole("button", { name: "Reassign" })' }),
+      call('report_step', { index: 1, status: 'passed' }),
+      call('finish_test', { outcome: 'passed' }),
+    ], tc, codeResult("await page.getByRole('button', { name: 'Reassign' }).click();"), { AGENT_REASSIGN_APPROVALS: true });
+    assert.match(await readFile(result.specFile!, 'utf8'), /could not be recorded/);
+  });
+
+  it('leaves a step that used a document of an earlier case to the agent when the case is replayed', async () => {
+    const spec = async (value: string, code = "await page.getByRole('row', { name: 'DOC-7' }).click();") => {
+      const { result } = await harness([
+        call('playwright__browser_click', { target: 'New' }),
+        call('report_step', { index: 1, status: 'passed' }),
+        call('finish_test', { outcome: 'passed' }),
+      ], { ...tc, priorValues: [{ from: 'Create it', name: 'Number', value, named: false }] }, codeResult(code));
+      return readFile(result.specFile!, 'utf8');
+    };
+    assert.match(await spec('DOC-7'), /could not be recorded/);
+    assert.match(await spec('DOC-8'), /DOC-7/);
+    assert.match(await spec('DOC-8', "await page.getByRole('row').nth(2).click();"), /could not be recorded/);
+  });
+
+  it('finds a value in recorded code whatever its length and escaping', () => {
+    for (const [line, value] of [["fill('42')", '42'], ["fill('O\\'Brien')", "O'Brien"], ['fill("a \\"b\\" c")', 'a "b" c'], ["fill('one\\ntwo')", 'one\ntwo'], ["fill('caf\\u00e9')", 'café'], ["fill('C\\\\D')", 'C\\D'], ["fill('-5')", '-5']])
+      assert.equal(usesValue(line, value), true, line);
+    assert.equal(usesValue("fill('1420')", '42'), false);
+    assert.equal(usesValue("fill('x')", ' '), false);
   });
 
   it('reads code only from the code section of the result itself, not from page text in it', async () => {

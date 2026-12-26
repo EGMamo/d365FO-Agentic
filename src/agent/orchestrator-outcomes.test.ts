@@ -113,7 +113,7 @@ describe('failures that follow a blocked step', () => {
   it('records a failure after a missing-data block as blocked, and the case as blocked', async () => {
     const { result, toolResults } = await run({
       cfg: off,
-      turns: [step(1, 'passed'), step(2, 'blocked', { cause: 'missing_data', errorMessage: 'TBC - confirm UK supplier group' }), step(5, 'failed', { errorMessage: 'Supplier not found' }), finish('failed')],
+      turns: [step(1, 'passed'), step(2, 'blocked', { cause: 'missing_data', errorMessage: 'TBC - confirm UK supplier group' }), step(5, 'failed', { errorMessage: 'Supplier not found' }), finish('failed'), finish('failed')],
     });
     const reply = JSON.parse(toolResults[2]);
     assert.equal(reply.recordedAs, 'blocked');
@@ -154,7 +154,7 @@ describe('failures that follow a blocked step', () => {
   });
 
   it('does not override a stop the run imposed', async () => {
-    const { result } = await run({ cfg: { ...off, AGENT_MAX_REPEATED_CALLS: 1 }, testCase: plain, turns: [step(1, 'failed'), step(2, 'passed'), step(2, 'passed', {}, 'r2b')] });
+    const { result } = await run({ cfg: { ...off, AGENT_MAX_REPEATED_CALLS: 1 }, testCase: plain, turns: [step(1, 'failed'), step(2, 'passed'), step(2, 'passed', {}, 'r2b'), step(2, 'passed', {}, 'r2c')] });
     assert.equal(result.outcome, 'blocked');
     assert.match(result.errorMessage ?? '', /^Agent stopped/);
   });

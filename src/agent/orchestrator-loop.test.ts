@@ -61,7 +61,7 @@ describe('repeated tool call guard', () => {
     const res = await build(dir, { AGENT_MAX_REPEATED_CALLS: 3 }, () => nav(String(n++)), called).runTestCase(tc);
     assert.equal(res.outcome, 'blocked');
     assert.equal(called.length, 3);
-    assert.match(res.errorMessage ?? '', /browser_navigate.*4 times in a row/);
+    assert.match(res.errorMessage ?? '', /browser_navigate.*5 times in a row/);
   });
 
   it('does not trigger when calls differ, and 0 disables it', async () => {
@@ -671,7 +671,7 @@ describe('unrelated dialog', () => {
 describe('what a browser call tells the model', () => {
   const snapshot = (...lines: string[]) => ['### Page', '- Page URL: https://x/?cmp=USMF&mi=Form', '- Page Title: Open record -- App', '### Snapshot', '```yaml', ...lines, '```'].join('\n');
   /** Runs the calls one per turn against a fake browser; returns what the model was sent, what the browser was asked, and the result. */
-  async function run(calls: Array<[string, Record<string, unknown>]>, answer: (tool: string, args: Record<string, unknown>) => { content: string; isError: boolean } | undefined) {
+  async function run(calls: Array<[string, Record<string, unknown>]>, answer: (tool: string, args: Record<string, unknown>) => { content: string; isError: boolean } | undefined, over: Partial<AppConfig> = {}, action = 'Check the balance') {
     const dir = await mkdtemp(join(tmpdir(), 'orch-'));
     const asked: Array<{ tool: string; args: Record<string, unknown> }> = [];
     const turns: LlmCompleteResponse[] = [
@@ -679,13 +679,13 @@ describe('what a browser call tells the model', () => {
       { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
     ];
     let seen: string[] = [];
-    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, AGENT_FNO_AUTO_WAIT: false, PW_TRACE: 'off' } as AppConfig;
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, AGENT_FNO_AUTO_WAIT: false, PW_TRACE: 'off', ...over } as AppConfig;
     const llm = { name: 'fake', async complete(req: { messages: LlmMessage[] }) { seen = req.messages.filter((m) => m.role === 'tool').map((m) => m.content); return turns.shift()!; } };
     const mcp = {
       async listTools() { return []; },
       async callTool(_s: string, tool: string, args: Record<string, unknown> = {}) { asked.push({ tool, args }); return answer(tool, args) ?? { content: 'ok', isError: false }; },
     };
-    const step: TestCase = { id: 'T1', source: 'local', title: 'A case', steps: [{ index: 1, action: 'Check the balance' }] };
+    const step: TestCase = { id: 'T1', source: 'local', title: 'A case', steps: [{ index: 1, action }] };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(step);
     return { seen, asked, res };
   }
@@ -740,6 +740,96 @@ describe('what a browser call tells the model', () => {
       return { content: page, isError: false };
     });
     assert.match(seen[0], /F&O said: "Errors The form does not exist\."/);
+  });
+
+  it('says once that waiting does not approve a document, on a page that can reassign it', async () => {
+    const page = (button: string) => () => ({ content: snapshot(`- button "${button}`), isError: false });
+    const reads: Array<[string, Record<string, unknown>]> = [['playwright__browser_snapshot', {}], ['playwright__browser_wait_for', { time: 1 }]];
+    const notes = async (button: string, over: Partial<AppConfig>) => (await run(reads, page(button), over)).seen.join('\n').split('can reassign work').length - 1;
+    assert.equal(await notes('Reassign" [ref=e5]', { AGENT_REASSIGN_APPROVALS: true }), 1);
+    assert.equal(await notes('Reassign" [disabled] [ref=e5]', { AGENT_REASSIGN_APPROVALS: true }), 0);
+    assert.equal(await notes('Assign" [ref=e5]', { AGENT_REASSIGN_APPROVALS: true }), 0);
+    assert.equal(await notes('Reassign" [ref=e5]', {}), 0);
+  });
+
+  it('questions a page with another title than the step names once, also when the page is read again', async () => {
+    const read: [string, Record<string, unknown>] = ['playwright__browser_snapshot', {}];
+    const report: [string, Record<string, unknown>] = ['report_step', { index: 1, status: 'passed', observed: 'The same page under another title.' }];
+    const { seen, res } = await run([read, report, read, report], () => ({ content: main, isError: false }), {}, 'Go to Sales > Orders > All orders.');
+    assert.match(seen[1], /names the page \\"All orders\\"/);
+    assert.doesNotMatch(seen[3], /names the page/);
+    assert.equal(res.steps?.[0]?.status, 'passed');
+  });
+
+  it('warns before a repeated call ends the case, and names the step left without a verdict', async () => {
+    const wait: [string, Record<string, unknown>] = ['playwright__browser_wait_for', { time: 30 }];
+    const { asked, seen, res } = await run([['playwright__browser_click', { target: 'e2' }], ...Array(5).fill(wait)], () => ({ content: main, isError: false }), { AGENT_MAX_REPEATED_CALLS: 3 });
+    assert.equal(asked.filter((c) => c.tool === 'browser_wait_for' && c.args.time === 30).length, 3, JSON.stringify(asked));
+    assert.match(seen.at(-1) ?? '', /once more ends the test/);
+    assert.equal(res.outcome, 'blocked');
+    assert.match(res.errorMessage ?? '', /5 times in a row[\s\S]*Step 1 was in progress and has no verdict/);
+    const recovered = await run([...Array(4).fill(wait), ['report_step', { index: 1, status: 'blocked', observed: 'Waiting', errorMessage: 'Pending', cause: 'other' }]], () => ({ content: main, isError: false }), { AGENT_MAX_REPEATED_CALLS: 3 });
+    assert.doesNotMatch(recovered.res.errorMessage ?? '', /in a row/);
+    assert.equal(recovered.res.steps[0]?.status, 'blocked');
+  });
+
+  it('waits for the navigation search to list the page, past the list of an earlier search', async () => {
+    const search = (option = '') => snapshot('- search [ref=e1]:', '  - textbox "Search for a page" [ref=e2]', ...(option ? ['- listbox "Search for a page" [ref=e3]:', `  - option "${option}" [ref=e4]`] : []));
+    const step = 'Navigate to: Sales > Orders > Orders prepared by me.';
+    const open = async (lists: string[]) => {
+      let typed = false;
+      let looks = 0;
+      return run([['d365_open_menu_item', { page: 'Orders prepared by me' }]], (tool, args) => {
+        if (tool === 'browser_type') typed = true;
+        if (tool === 'browser_click') return { content: args.target === 'e4' ? 'clicked' : 'wrong', isError: false };
+        return { content: tool === 'browser_snapshot' && typed ? search(lists[Math.min(looks++, lists.length - 1)]) : search(), isError: false };
+      }, {}, step);
+    };
+    const late = await open(['Vendors Purchase > Vendors', '', 'Orders prepared by me Sales > Orders']);
+    assert.match(late.seen[0], /^Opened "Orders prepared by me/);
+    const never = await open(['Vendors Purchase > Vendors']);
+    assert.match(never.seen[0], /No exact caption match/);
+  });
+
+  it('asks once about a passed step that was done on another page than the one it names', async () => {
+    const titled = (title: string) => () => ({ content: main.replace('Open record -- App', `${title} -- App`), isError: false });
+    const report: [string, Record<string, unknown>] = ['report_step', { index: 1, status: 'passed' }];
+    const step = 'Navigate to: Sales > Orders > Orders prepared by me. Check the list.';
+    const other = await run([['playwright__browser_snapshot', {}], report, report], titled('Orders'), {}, step);
+    assert.match(other.seen[1], /names the page \\"Orders prepared by me\\"[\s\S]*titled \\"Orders\\"/);
+    assert.equal(other.res.steps[0].status, 'passed');
+    const right = await run([['playwright__browser_snapshot', {}], report], titled('Orders prepared by me'), {}, step);
+    assert.doesNotMatch(right.seen[1], /names the page/);
+  });
+
+  it('reassigns work to another user only when the run or the step asks for it', async () => {
+    const sent = async (call: [string, Record<string, unknown>], over: Partial<AppConfig> = {}, action?: string, caption = 'Reassign') => {
+      const button = `- button "${caption}" [active] [ref=e5]`;
+      const { asked, seen } = await run([call], () => ({ content: snapshot(button), isError: false }), over, action);
+      if (!asked.some((c) => c.tool === call[0].slice(12))) assert.match(seen[0], /AGENT_REASSIGN_APPROVALS/);
+      return asked.some((c) => c.tool === call[0].slice(12));
+    };
+    const click: [string, Record<string, unknown>] = ['playwright__browser_click', { target: 'e5' }];
+    assert.equal(await sent(click), false, 'a ref the agent has not been shown');
+    assert.equal(await sent(['playwright__browser_click', { target: 'getByRole("button").nth(0)' }]), false, 'a locator without the caption');
+    assert.equal(await sent(['playwright__browser_press_key', { key: 'Enter' }]), false, 'the focused button');
+    assert.equal(await sent(click, {}, undefined, 'Neu zuweisen'), false, 'another language');
+    assert.equal(await sent(click, { AGENT_ALLOW_DESTRUCTIVE: true }), false);
+    assert.equal(await sent(click, {}, 'Approve the request. Do not reassign it.'), false);
+    assert.equal(await sent(click, { AGENT_REASSIGN_APPROVALS: true }), true);
+    assert.equal(await sent(click, {}, 'Reassign the work item to a colleague'), true);
+    assert.equal(await sent(click, {}, undefined, 'Assigned to'), true);
+    const taking = { AGENT_REASSIGN_APPROVALS: true };
+    for (const call of [
+      ['playwright__browser_click', { target: 'e5', element: 'Reassign' }],
+      ['playwright__browser_click', { target: 'getByRole("button").nth(0)', element: 'Reassign' }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      const { asked, seen } = await run([call], () => ({ content: snapshot('- button "Delete" [ref=e5]'), isError: false }), taking);
+      assert.equal(asked.some((c) => c.tool === 'browser_click'), false, 'what the AI calls a control does not allow deleting');
+      assert.match(seen[0], /AGENT_ALLOW_DESTRUCTIVE/);
+    }
+    const both = await run([['playwright__browser_click', { target: 'e4' }]], () => ({ content: snapshot('- toolbar [ref=e4]:', '  - button "Reassign" [ref=e5]', '  - button "Delete" [ref=e6]'), isError: false }), taking);
+    assert.equal(both.asked.some((c) => c.tool === 'browser_click'), false, 'a wrapper that holds both buttons');
   });
 
   it('finds a control again when its ref came with an opened page', async () => {

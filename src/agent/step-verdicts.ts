@@ -2,6 +2,7 @@ import type { StepCause, StepResult, StepStatus, TestCase } from '../testing/typ
 import type { PageEvidence } from './evidence.js';
 import { FORM_OPEN_MESSAGE, type AttemptGuard, type RunStop } from './run-guard.js';
 import { isDescriptive, placeholderKey, type Placeholder } from './preflight.js';
+import { unverifiedSteps } from '../core/verdict.js';
 import { finishRecordingStep, type RecordingState } from '../replay/recording.js';
 import { LIMITS, type Clean } from './text-limits.js';
 
@@ -41,6 +42,12 @@ export interface VerdictState {
   converted: number[];
   /** finish_test was already kept open once for such failures. */
   confirmAsked: boolean;
+  /** Steps whose last report was refused, so they still have no verdict from it. */
+  refused: Set<number>;
+  /** finish_test was held once for the steps without a verdict or not verified. */
+  unreportedAsked: boolean;
+  /** For a step that names a page by its menu path: the title last seen in it, and whether the named page was seen. */
+  pages: Map<number, { reached: boolean; title: string; asked: string; questioned?: boolean }>;
 }
 
 /** What recording a verdict reads and changes. */
@@ -126,6 +133,26 @@ export function finishTest(args: Record<string, unknown>, ctx: VerdictContext, c
       }),
     };
   }
+  const open = unreported(ctx, outcome);
+  // One passed step left unverified keeps the whole case from passing, though a later step may have shown its result.
+  const unchecked = ctx.evidence && (outcome === 'passed' || ctx.steps.every((s) => s.status === 'passed'))
+    ? unverifiedSteps(ctx.tc, ctx.steps).filter((i) => ctx.steps.find((s) => s.index === i)?.status === 'passed')
+    : [];
+  if ((open.length || unchecked.length) && !ctx.verdicts.unreportedAsked) {
+    ctx.verdicts.unreportedAsked = true;
+    return {
+      content: JSON.stringify({
+        ok: false,
+        testStillOpen: true,
+        note: [
+          open.length ? `Step ${open.join(', ')} ${open.length > 1 ? 'have' : 'has'} no verdict yet${open.some((i) => ctx.verdicts.refused.has(i)) ? ' (a refused report records nothing)' : ''}. Report what really happened in each, as passed only if it was done and checked.` : '',
+          unchecked.length ? `Step ${unchecked.join(', ')} passed without its expected result being verified, so the case cannot count as passed. If something read since then, or a read you can still make, shows the whole expected result, report the step again with verified=true and quote it. If not, leave the step as it is.` : '',
+          'Then call finish_test again.',
+        ].filter(Boolean).join(' '),
+      }),
+      needsRead: true,
+    };
+  }
   const errorMessage = typeof args.errorMessage === 'string' ? clean(args.errorMessage, LIMITS.error) : undefined;
   const summary = typeof args.summary === 'string' ? clean(args.summary, LIMITS.summary) : '';
   if (summary) ctx.learnings.push(summary);
@@ -138,6 +165,26 @@ export function finishTest(args: Record<string, unknown>, ctx: VerdictContext, c
 }
 
 /**
+ * Steps that were left out by mistake when the case ends: their report was refused, a later step has a verdict, or the
+ * case is said to have passed. Steps after the one that stopped the case were simply not reached.
+ */
+function unreported(ctx: VerdictContext, outcome: StepStatus): number[] {
+  const order = ctx.tc.steps.map((s) => s.index);
+  const last = Math.max(-1, ...ctx.steps.map((s) => order.indexOf(s.index)));
+  return order.filter((index, at) => !ctx.steps.some((s) => s.index === index) && (ctx.verdicts.refused.has(index) || (ctx.steps.length > 0 && (at < last || outcome === 'passed'))));
+}
+
+/** Records one step verdict, and remembers a refused one until the step has a verdict. */
+function recordStep(args: Record<string, unknown>, ctx: VerdictContext, tool: 'report_step' | 'report_steps', clean: Clean): ReturnType<typeof validateAndRecord> {
+  const r = validateAndRecord(args, ctx, tool, clean);
+  const index = Number(args.index);
+  if ('error' in r) {
+    if (ctx.tc.steps.some((s) => s.index === index)) ctx.verdicts.refused.add(index);
+  } else ctx.verdicts.refused.delete(index);
+  return r;
+}
+
+/**
  * Validates and records one step verdict (report_step, or one entry of report_steps).
  *
  * Two corrections keep the verdicts honest without costing model turns:
@@ -146,7 +193,7 @@ export function finishTest(args: Record<string, unknown>, ctx: VerdictContext, c
  *   The model can still record a defect of its own with `independent: true`.
  * - A step blocked for missing data blocks every not-yet-reported step that uses the same placeholder.
  */
-function recordStep(
+function validateAndRecord(
   args: Record<string, unknown>,
   ctx: VerdictContext,
   tool: 'report_step' | 'report_steps',
@@ -163,6 +210,12 @@ function recordStep(
   }
   if (ctx.progress.formOpen && args.cause === 'missing_data' && (status === 'blocked' || status === 'skipped' || status === 'failed')) {
     return { error: FORM_OPEN_MESSAGE, refused: true };
+  }
+  const page = ctx.verdicts.pages.get(index);
+  if (status === 'passed' && page && !page.reached && !page.questioned) {
+    // Asked once: F&O gives some pages another title than their menu item.
+    page.questioned = true;
+    return { error: `Step ${index} names the page "${page.asked}", but the page seen in it is titled "${page.title}". If that is another page, open the one the step names (search for its caption) and do the step there. If it is the same page under another title, call ${tool} again and say in \`observed\` how you know. Nothing was recorded.`, needsRead: true };
   }
   const expected = ctx.tc.steps.find((s) => s.index === index)?.expected;
   if (expected && status === 'passed' && typeof args.verified !== 'boolean') {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { newRecording } from '../replay/recording.js';
 import type { TestCase } from '../testing/types.js';
+import { PageEvidence } from './evidence.js';
 import type { AttemptGuard } from './run-guard.js';
 import { finishTest, normalizeStepStatus, reportStep, reportSteps, type VerdictContext } from './step-verdicts.js';
 
@@ -19,7 +20,7 @@ function context(): VerdictContext {
     guard: { authStop: () => undefined } as unknown as AttemptGuard,
     progress: { step: undefined, formOpen: false, observations: 0 },
     placeholders: new Map(),
-    verdicts: { preflight: new Set(), derived: new Map(), converted: [], confirmAsked: false },
+    verdicts: { preflight: new Set(), derived: new Map(), converted: [], confirmAsked: false, refused: new Set(), unreportedAsked: false, pages: new Map() },
     learnings: [],
   };
 }
@@ -61,6 +62,36 @@ describe('step verdicts', () => {
     assert.equal(second.done, true);
     assert.equal(second.outcome, 'blocked');
     assert.deepEqual(ctx.learnings, ['Stopped at step 1']);
+  });
+
+  it('keeps finish_test open once for steps left without a verdict', () => {
+    const ends = (reports: Array<Record<string, unknown>>, outcome: string) => {
+      const ctx = context();
+      ctx.tc.steps[1].expected = 'Saved';
+      for (const r of reports) reportStep(r, ctx, clean);
+      const first = finishTest({ outcome }, ctx, clean);
+      if (!first.done) assert.equal(finishTest({ outcome }, ctx, clean).done, true, 'asked only once');
+      return first.done ? 'ended' : JSON.parse(first.content).note;
+    };
+    const passed = (index: number) => ({ index, status: 'passed' });
+    assert.match(ends([passed(1), passed(2)], 'blocked'), /^Step 2 has no verdict yet \(a refused report/);
+    assert.match(ends([{ index: 3, status: 'blocked' }], 'blocked'), /^Step 1, 2 have no verdict yet\. /);
+    assert.match(ends([passed(1)], 'passed'), /^Step 2, 3 have/);
+    assert.equal(ends([passed(1), { index: 2, status: 'blocked', cause: 'other' }], 'blocked'), 'ended', 'a later step was not reached');
+    assert.equal(ends([], 'blocked'), 'ended');
+  });
+
+  it('asks once to recheck a step that passed unverified, when nothing else stops the case', () => {
+    const first = (third: string, outcome: string) => {
+      const ctx = { ...context(), evidence: new PageEvidence() };
+      ctx.tc.steps[0].expected = 'The workflow is active';
+      reportStep({ index: 1, status: 'passed', verified: false }, ctx, clean);
+      reportStep({ index: 2, status: 'passed' }, ctx, clean);
+      reportStep({ index: 3, status: third }, ctx, clean);
+      return finishTest({ outcome }, ctx, clean);
+    };
+    for (const outcome of ['passed', 'blocked']) assert.match(first('passed', outcome).content, /Step 1 passed without its expected result being verified/);
+    assert.equal(first('failed', 'failed').done, true);
   });
 
   it('report_steps records each entry and marks the call errored only when every entry fails', () => {

@@ -108,7 +108,7 @@ const SCENARIOS: Scenario[] = [
   {
     id: 'pass-claimed-unverified', expect: 'blocked', testCase: createSupplier,
     note: 'The model says passed but never checked the expected result: not a pass.',
-    turns: [navigate('VendTableListPage'), step(1, 'passed'), step(2, 'passed', { observed: 'probably saved', verified: false }), finish('passed')],
+    turns: [navigate('VendTableListPage'), step(1, 'passed'), step(2, 'passed', { observed: 'probably saved', verified: false }), finish('passed'), finish('passed')],
   },
   {
     id: 'pass-claimed-step-failed', expect: 'failed', testCase: createSupplier,
@@ -121,7 +121,7 @@ const SCENARIOS: Scenario[] = [
     id: 'pass-missing-step', expect: 'blocked', testCase: createSupplier,
     note: 'A required action was never reported, so the case cannot pass.',
     browser: supplierPage([`text "Supplier FAB-0042 saved" [ref=e40]`]),
-    turns: [navigate('VendTableListPage'), snapshot(), step(2, 'passed', { observed: 'Shows "Supplier FAB-0042 saved"', verified: true }), finish('passed')],
+    turns: [navigate('VendTableListPage'), snapshot(), step(2, 'passed', { observed: 'Shows "Supplier FAB-0042 saved"', verified: true }), finish('passed'), finish('passed')],
   },
   {
     id: 'preflight-missing-data', expect: 'blocked', testCase: withPlaceholder,
@@ -190,7 +190,7 @@ const SCENARIOS: Scenario[] = [
     id: 'pass-quote-not-on-page', expect: 'blocked', testCase: createSupplier,
     note: 'The model marks the result verified, but what it quotes was never on the page: not a pass.',
     turns: [navigate('VendTableListPage'), step(1, 'passed'), begin(2), snapshot(),
-      step(2, 'passed', { observed: 'Shows "Supplier FAB-0042 saved"', verified: true }), finish('passed')],
+      step(2, 'passed', { observed: 'Shows "Supplier FAB-0042 saved"', verified: true }), finish('passed'), finish('passed')],
   },
 ];
 

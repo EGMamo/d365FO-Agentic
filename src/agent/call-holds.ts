@@ -24,6 +24,10 @@ import {
   type DataLookupState,
 } from './run-guard.js';
 
+/** Told once, when the same call was made too often in a row. */
+export const REPEATED_CALL_MESSAGE =
+  'Not run: this same call was just made several times in a row, and once more ends the test. What you are waiting for is not coming this way. If the step in progress already did what it asks, report it now. Then act on what the page shows, or report the step that cannot go on as blocked, saying what it is waiting for.';
+
 /** A call held back instead of run: the signature it is remembered by, and what the model is told. */
 export interface Hold {
   signature: string;
@@ -49,6 +53,8 @@ export class CallHolds {
   refusedInARow = 0;
   private lastCallKey?: string;
   private repeats = 0;
+  /** The attempt was told once that repeating a call gets it nowhere. The next time ends it. */
+  private warned = false;
   private dataLookups: DataLookupState = { step: undefined, seen: [] };
   private browserFinds: DataLookupState = { step: undefined, seen: [] };
   private browserSnapshots: DataLookupState = { step: undefined, seen: [] };
@@ -65,15 +71,22 @@ export class CallHolds {
     private readonly metrics: { repeated: number; held: number },
   ) {}
 
-  /** Counts identical calls in a row. Returns why the attempt stops when one other than a read repeats past the limit. */
-  repeat(call: LlmToolCall): string | undefined {
+  /**
+   * Counts identical calls in a row. When one other than a read repeats past the limit, the first is held with a
+   * warning, so that finished work can still be reported, and the next one gives why the attempt stops.
+   */
+  repeat(call: LlmToolCall): { stop: string } | { hold: Hold } | undefined {
     const callKey = `${call.name}:${JSON.stringify(call.arguments)}`;
     this.repeats = callKey === this.lastCallKey ? this.repeats + 1 : 1;
     if (this.repeats > 1) this.metrics.repeated++;
     this.lastCallKey = callKey;
     // A repeated data query, browser find, or browser snapshot is held and pointed at the open form. It does not end the case.
     if (this.maxRepeats > 0 && this.repeats > this.maxRepeats && !isDataQuery(call.name) && !isBrowserFind(call.name) && !isBrowserSnapshot(call.name)) {
-      return `Agent stopped: ${call.name} was called ${this.repeats} times in a row with identical arguments (limit ${this.maxRepeats}, AGENT_MAX_REPEATED_CALLS). The run is not making progress.`;
+      if (!this.warned) {
+        this.warned = true;
+        return { hold: { signature: `repeat:${callKey}`, content: REPEATED_CALL_MESSAGE } };
+      }
+      return { stop: `Agent stopped: ${call.name} was called ${this.repeats} times in a row with identical arguments (limit ${this.maxRepeats}, AGENT_MAX_REPEATED_CALLS). The run is not making progress.` };
     }
     return undefined;
   }

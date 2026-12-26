@@ -3,7 +3,8 @@ import { isMissingTarget, isSnapshotRef, pageUrls } from '../mcp/playwright-resp
 /*
  * Keeps the AI from deleting data in F&O when AGENT_ALLOW_DESTRUCTIVE is off. What a control is called comes from the
  * page, not from the AI: the label in a tool call is only what the AI says about it. Clicks, the keys that delete or
- * press a button, and the answer to a question about deleting are all checked.
+ * press a button, and the answer to a question about deleting are all checked. Handing work to another user is checked
+ * the same way, for a run that does not take over approvals.
  */
 
 const WORDS = [
@@ -14,8 +15,12 @@ const WORDS = [
 ];
 /** Scripts written without spaces, or with prefixes joined to the word: found anywhere in the label. */
 const WORDS_ANYWHERE = ['حذف', 'إزالة', 'مسح', '删除', '刪除', '移除', '削除', '삭제'];
-const wholeWord = (words: string[]): RegExp => new RegExp(`(?<!\\p{L})(?:${words.join('|')})(?!\\p{L})|${WORDS_ANYWHERE.join('|')}`, 'iu');
+const wholeWord = (words: string[], anywhere = WORDS_ANYWHERE): RegExp => new RegExp(`(?<!\\p{L})(?:${words.join('|')})(?!\\p{L})|${anywhere.join('|')}`, 'iu');
 const DESTRUCTIVE = wholeWord(WORDS);
+const REASSIGN = wholeWord(
+  ['re-?assign', 'neu zuweisen', 'réaffecter', 'réattribuer', 'reasignar', 'reatribuir', 'riassegna', 'riassegnare', 'opnieuw toewijzen', 'tildel igen', 'tildel på nytt', 'omfordel', 'tilldela om', 'määritä uudelleen', 'przypisz ponownie', 'znovu přiřadit', 'yeniden ata', 'переназначить'],
+  ['إعادة تعيين', 'إعادة إسناد', '重新分配', '重新指派', '再割り当て', '다시 할당', '재할당'],
+);
 /** A question uses other forms of the words. Discarding unsaved changes is how a record is abandoned, so it is no reason here. */
 const DESTRUCTIVE_QUESTION = wholeWord([...WORDS.filter((w) => w !== 'discard'), 'deleted', 'deleting', 'deletion', 'removed', 'removing', 'gelöscht', 'löschung', 'supprimé', 'suppression', 'eliminará', 'eliminado', 'verwijderd']);
 /** The ways out of a question. */
@@ -23,7 +28,16 @@ const WAY_OUT = /^(?:no|cancel|close|keep|back|nein|abbrechen|schließen|non|ann
 
 /** The first word in a label that means deleting. Control names such as SystemDefinedDeleteButton are split into words. */
 export function destructiveWord(label: string): string | undefined {
-  return DESTRUCTIVE.exec(label.normalize('NFC').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2'))?.[0];
+  return DESTRUCTIVE.exec(spaced(label))?.[0];
+}
+
+const spaced = (label: string): string => label.normalize('NFC').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2');
+
+/** What a run refuses to press. */
+export interface Refused {
+  destructive: boolean;
+  /** Buttons that hand work to another user. */
+  reassign: boolean;
 }
 
 interface Node {
@@ -33,6 +47,7 @@ interface Node {
   text: string;
   ref?: string;
   active: boolean;
+  disabled: boolean;
   parent?: Node;
   children: Node[];
 }
@@ -41,6 +56,8 @@ interface Node {
 interface Control {
   /** Why it looks destructive. */
   destructive?: string;
+  /** Why it looks like handing work to another user. */
+  reassign?: string;
   /** A button, link or tab without any name. */
   unnamed?: boolean;
 }
@@ -79,6 +96,7 @@ function parseTree(yaml: string): Node[] {
       text: m ? unquote((m[4] ?? '').replace(/^"(.*)"$/, '$1')) : '',
       ref: /\[ref=([^\]]+)\]/.exec(m ? m[3] : body)?.[1],
       active: / \[active\]/.test(m ? m[3] : ''),
+      disabled: / \[disabled\]/.test(m ? m[3] : ''),
       parent: last,
       children: [],
     };
@@ -98,7 +116,11 @@ function control(node: Node): Control {
   const pressed = below.filter((n) => PRESSED.has(n.role));
   const suspect = (label: string): Control | undefined => {
     const word = destructiveWord(label);
-    return word ? { destructive: `"${label.slice(0, 80)}" looks destructive ("${word}")` } : undefined;
+    const found: Control = {
+      ...(word ? { destructive: `"${label.slice(0, 80)}" looks destructive ("${word}")` } : {}),
+      ...(REASSIGN.test(spaced(label)) ? { reassign: `"${label.slice(0, 80)}" ${HANDS_OVER}` } : {}),
+    };
+    return found.destructive || found.reassign ? found : undefined;
   };
   if (DATA.has(node.role)) return {};
   if (CELL.has(node.role)) return (pressed.length === 1 && suspect(words([pressed[0], ...inside(pressed[0])]))) || {};
@@ -108,7 +130,13 @@ function control(node: Node): Control {
   if (question) return { destructive: `"${label.slice(0, 80)}" answers "${question}", which looks destructive` };
   if (label.length <= CAPTION_LENGTH || CLICKABLE.has(node.role)) return suspect(CLICKABLE.has(node.role) && node.name ? node.name : label) ?? {};
   // A click on a wrapper lands on whatever is in the middle of it.
-  return pressed.map((n) => suspect(words([n, ...inside(n)]))).find(Boolean) ?? {};
+  const within = pressed.map((n) => suspect(words([n, ...inside(n)])));
+  return { destructive: within.find((c) => c?.destructive)?.destructive, reassign: within.find((c) => c?.reassign)?.reassign };
+}
+
+/** Whether a page shows an enabled button that hands work to another user. */
+export function offersReassign(page: string): boolean {
+  return parseTree(page).some((n) => PRESSED.has(n.role) && !n.disabled && REASSIGN.test(spaced(words([n, ...inside(n)]))));
 }
 
 /** The question of the dialog a control is in, when that is about deleting. */
@@ -134,6 +162,9 @@ const LEAVES = /navigate|tabs/;
 /** Reads the page, or only what a locator points at. */
 export type Look = (target?: string) => Promise<{ text: string; isError: boolean }>;
 
+/** Ends the reason for refusing a button that reassigns work. */
+export const HANDS_OVER = 'would hand work to another user';
+
 export const UNREADABLE = 'what this would press could not be checked on the page. Take a browser_snapshot and use the ref of a named control';
 
 export class DestructiveGuard {
@@ -145,6 +176,7 @@ export class DestructiveGuard {
   private question?: string;
   private message?: string;
   private url?: string;
+  private refused: Refused = { destructive: true, reassign: false };
 
   reset(): void {
     this.controls.clear();
@@ -180,8 +212,18 @@ export class DestructiveGuard {
     this.current = true;
   }
 
-  /** Why a browser call is refused because it would destroy data. Without `look` only the call's own words are checked. */
-  async check(tool: string, args: Record<string, unknown>, look?: Look): Promise<string | undefined> {
+  /** Why a browser call is refused because it would destroy data, or hand work to another user. Without `look` only the call's own words are checked. */
+  async check(tool: string, args: Record<string, unknown>, look?: Look, refused: Refused = { destructive: true, reassign: false }): Promise<string | undefined> {
+    // One read of the page serves both checks.
+    const reads = new Map<string | undefined, Promise<{ text: string; isError: boolean }>>();
+    const once = look && ((target?: string) => reads.get(target) ?? reads.set(target, look(target)).get(target)!);
+    // Deleting is judged first and on its own: a run that allows handing work over must still refuse it.
+    const why = refused.destructive ? await this.checkOne(tool, args, once, { destructive: true, reassign: false }) : undefined;
+    return why ?? (refused.reassign ? await this.checkOne(tool, args, once, { destructive: false, reassign: true }) : undefined);
+  }
+
+  private async checkOne(tool: string, args: Record<string, unknown>, look: Look | undefined, refused: Refused): Promise<string | undefined> {
+    this.refused = refused;
     try {
       if (tool === 'browser_click') return await this.checkClick(args, look);
       if (tool === 'browser_press_key') return await this.checkKey(String(args.key ?? ''), look);
@@ -191,7 +233,7 @@ export class DestructiveGuard {
         if (pressed) return `typing key by key on ${pressed}`;
         if (args.submit === true || (slowly && /[\r\n]/.test(String(args.text ?? '')))) return await this.checkConfirm(look);
       }
-      if (tool === 'browser_handle_dialog' && args.accept === true) {
+      if (refused.destructive && tool === 'browser_handle_dialog' && args.accept === true) {
         if (this.message === undefined && look) await look();
         if (this.message !== undefined && DESTRUCTIVE_QUESTION.test(this.message)) return `accepting "${this.message.slice(0, 120)}" looks destructive`;
       }
@@ -204,8 +246,9 @@ export class DestructiveGuard {
 
   private async checkClick(args: Record<string, unknown>, look?: Look): Promise<string | undefined> {
     const said = [args.element, args.text, args.name, args.target].filter((v): v is string => typeof v === 'string' && v !== '').join(' ');
-    const word = destructiveWord(said);
+    const word = this.refused.destructive ? destructiveWord(said) : undefined;
     if (word) return `clicking "${said.slice(0, 80)}" looks destructive ("${word}")`;
+    if (this.refused.reassign && REASSIGN.test(spaced(said))) return `clicking "${said.slice(0, 80)}" ${HANDS_OVER}`;
     const why = look && (await this.checkTarget(args, look));
     // Looking at a target alone leaves the browser without the refs of the rest of the page: read it all again.
     if (why && !this.current) await look();
@@ -217,10 +260,15 @@ export class DestructiveGuard {
     // Without a target the browser refuses the call itself.
     if (!target) return undefined;
     const found = isSnapshotRef(target) ? await this.byRef(target, look) : await this.byLocator(target, look);
-    if (found?.destructive) return found.destructive;
+    const why = found && this.refusal(found);
+    if (why) return why;
     // A control name in the locator says what an icon without a caption is.
-    if (found?.unnamed && !/getByTestId\(|data-dyn-controlname/i.test(target)) return 'a control the page gives no name, so what it does is not known. Use its caption or its control name (getByTestId)';
+    if (this.refused.destructive && found?.unnamed && !/getByTestId\(|data-dyn-controlname/i.test(target)) return 'a control the page gives no name, so what it does is not known. Use its caption or its control name (getByTestId)';
     return undefined;
+  }
+
+  private refusal(found: Control): string | undefined {
+    return (this.refused.destructive ? found.destructive : undefined) ?? (this.refused.reassign ? found.reassign : undefined);
   }
 
   private async byRef(ref: string, look: Look): Promise<Control | undefined> {
@@ -252,7 +300,7 @@ export class DestructiveGuard {
     const parts = (key === ' ' ? ['space'] : key.split('+')).map((p) => p.trim().toLowerCase());
     const last = parts.pop() ?? '';
     const alt = parts.some((p) => p.startsWith('alt'));
-    if (alt && ['delete', 'del', 'f9'].includes(last)) return `pressing ${key} deletes the record in F&O`;
+    if (this.refused.destructive && alt && ['delete', 'del', 'f9'].includes(last)) return `pressing ${key} deletes the record in F&O`;
     if (!look || !['enter', 'numpadenter', 'space', '\n', '\r'].includes(last)) return undefined;
     return this.checkConfirm(look, true);
   }
@@ -260,9 +308,9 @@ export class DestructiveGuard {
   /** Enter presses the focused button, or the default button of the open dialog. */
   private async checkConfirm(look: Look, focus = false): Promise<string | undefined> {
     if (!this.current && (await this.read(look)) === undefined) return undefined;
-    const button = focus ? this.focused.find((c) => c.destructive)?.destructive : undefined;
+    const button = focus ? this.focused.map((c) => this.refusal(c)).find(Boolean) : undefined;
     if (button) return `pressing ${button}`;
-    return this.question && !(focus && this.focusedWayOut) ? `this would confirm "${this.question}", which looks destructive` : undefined;
+    return this.refused.destructive && this.question && !(focus && this.focusedWayOut) ? `this would confirm "${this.question}", which looks destructive` : undefined;
   }
 }
 

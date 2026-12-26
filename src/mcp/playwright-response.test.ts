@@ -127,7 +127,27 @@ describe('Playwright MCP response parsing', () => {
     assert.match(slim, /grid "Records"/);
     assert.match(slim, /Open record/);
     assert.match(slim, /button "New"/);
-    assert.doesNotMatch(slim, /Navigation bar|Copilot|Later row/);
+    assert.match(slim, /Later row/);
+    assert.match(slim, /Value 29/);
+    assert.doesNotMatch(slim, /Navigation bar|Copilot|not shown/);
+  });
+
+  it('keeps every row and value that fits, and says how many rows it left out', () => {
+    const list = (count: number, help = '') => ['### Snapshot', '```yaml', `- text: ${help || 'Active lists only'}`, '- grid "Lists" [ref=g1]:', '  - row "header" [ref=r]:', '    - columnheader "Name" [ref=h]',
+      ...Array.from({ length: count }, (_, i) => [`  - row [ref=r${i}]:`, `    - gridcell [ref=c${i}]:`, `      - generic [ref=v${i}]: List ${i}`, `    - gridcell [ref=s${i}]:`, `      - text: Published ${i}`]).flat(),
+      '- grid "Other" [ref=g2]:', '  - row [ref=o]:', '    - gridcell "Second table" [ref=oc]', '```'].join('\n');
+    const short = slimToolResult(list(12));
+    for (const kept of ['Active lists only', 'List 11', 'Published 11', 'Second table']) assert.ok(short.includes(kept), kept);
+    assert.doesNotMatch(short, /not shown/);
+    const long = slimToolResult(list(400));
+    const shown = long.match(/- generic \[ref=v\d+\]/g)!.length;
+    assert.ok(shown > 40, String(shown));
+    assert.ok(long.includes(`[${400 - shown} more row(s) of this table are not shown`), long.slice(-900));
+    assert.match(long, /Second table/);
+    assert.ok(long.length <= MODEL_TOOL_RESULT_LIMIT && long.length > MODEL_TOOL_RESULT_LIMIT * 0.9);
+    const noisy = slimToolResult(list(12, 'help '.repeat(2000)));
+    assert.match(noisy, /List 11[\s\S]*Published 11/);
+    assert.match(noisy, /other text on the page is not shown/);
   });
 
   it('truncates a query payload to the model cap', () => {

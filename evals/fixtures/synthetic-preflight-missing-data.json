@@ -50,6 +50,7 @@
     "AGENT_AUTO_BUDGET": false,
     "AGENT_PREFLIGHT": "block",
     "AGENT_IGNORE_USER_ROLE": true,
+    "AGENT_REASSIGN_APPROVALS": false,
     "AGENT_FILL_FROM_ERP": true,
     "AGENT_JUDGE_UNSET": true,
     "AGENT_DISCARD_UNSAVED": true,
@@ -73,7 +74,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_73",
+            "id": "call_76",
             "name": "classify_placeholders",
             "arguments": {
               "placeholders": [

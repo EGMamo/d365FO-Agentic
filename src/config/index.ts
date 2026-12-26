@@ -203,6 +203,12 @@ const envSchema = z.object({
     .string()
     .default('true')
     .transform((v) => v.toLowerCase() !== 'false'),
+  // An approval that F&O assigned to someone else: true lets the agent reassign it to the signed-in user and approve it.
+  // Off by default: the case then no longer shows that the workflow picks the right approver.
+  AGENT_REASSIGN_APPROVALS: z
+    .string()
+    .default('false')
+    .transform((v) => v.toLowerCase() === 'true'),
   // Unset values that are existing F&O data (an active vendor, an item, a warehouse): true lets the agent find one in F&O
   // (read only, needs AGENT_ODATA) and suggests saving it to the test case's parameter values after the run.
   AGENT_FILL_FROM_ERP: z

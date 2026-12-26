@@ -50,19 +50,29 @@ export function stepActionLine(action: string, opts?: { recordOpen?: boolean; ha
   return '';
 }
 
+/** The parts of the path a step writes after "Navigate to:". It ends where the step goes on: at a full stop, a comma or "then". */
+function navigatePath(action: string): string[] {
+  const nav = /navigate to:\s*([^.]*)/i.exec(action.replace(/\s+/g, ' '))?.[1] ?? '';
+  const first = nav.indexOf('>') + 1;
+  const path = nav.slice(0, first) + nav.slice(first).split(/[,;]|\sthen\s/i)[0];
+  return path.split('>').map((part) => part.trim()).filter(Boolean);
+}
+
 /**
  * The page words in the current step, for the navigation search when no caption matches exactly.
  * A path uses its last segment, which is the page name the step wrote. No catalog is consulted.
+ * Once that page was open (`reached`), or when the step names the asked page elsewhere, the asked page is meant.
  */
-export function stepSearchWords(action: string, asked = ''): string {
+export function stepSearchWords(action: string, asked = '', reached = false): string {
   const text = action.replace(/\s+/g, ' ').trim();
-  const nav = /navigate to:\s*([^.]*)/i.exec(text);
-  if (nav?.[1]) {
-    const parts = nav[1].split('>').map((part) => part.trim()).filter(Boolean);
-    const last = (parts[parts.length - 1] ?? '').replace(/[,;].*$/, '').trim();
-    if (last) return last.slice(0, 80);
+  const want = (asked.split('>').pop() ?? '').replace(/\s+/g, ' ').trim();
+  const path = navigatePath(action);
+  const last = path[path.length - 1];
+  if (last) {
+    const names = (s: string): boolean => s.toLowerCase().includes(want.toLowerCase());
+    const another = want && (reached || (names(text) && !path.some(names)));
+    return (another ? want : last).slice(0, 80);
   }
-  const want = asked.replace(/\s+/g, ' ').trim();
   if (want && text.toLowerCase().includes(want.toLowerCase())) return want.slice(0, 80);
   const starts = [openInstruction(action), action.search(/\bgo to\b/i)].filter((at) => at >= 0);
   const asks = starts.length ? action.slice(Math.min(...starts)).replace(/\s+/g, ' ') : '';
@@ -75,11 +85,8 @@ export function stepSearchWords(action: string, asked = ''): string {
 
 /** The module path before the page caption in "Navigate to: A > B > Caption", when the step wrote that caption. */
 export function stepModulePath(action: string, caption: string): string[] {
-  const nav = /navigate to:\s*([^.]*)/i.exec(action.replace(/\s+/g, ' '));
-  if (!nav?.[1]) return [];
-  const parts = nav[1].split('>').map((part) => part.trim()).filter(Boolean);
-  const last = (parts[parts.length - 1] ?? '').replace(/[,;].*$/, '').trim();
-  return last.toLowerCase() === caption.trim().toLowerCase() ? parts.slice(0, -1) : [];
+  const path = navigatePath(action);
+  return path[path.length - 1]?.toLowerCase() === caption.trim().toLowerCase() ? path.slice(0, -1) : [];
 }
 
 /**
@@ -99,6 +106,11 @@ export function dialogTitleHasStepWords(title: string, stepWords: string): boole
   return words.every((word) => tokens.some((token) => same(word, token)));
 }
 
+/** The pages a step names by a menu path ("Navigate to: A > B > Caption"): the last part of each. A path inside the open form is no page. */
+export function pathPages(action: string): string[] {
+  return [...action.matchAll(/\b(?:navigate|go) to\b:?(?:[^>.;,\n]+>)+\s*([^>.;,\n]+)/gi)].map((m) => m[1].split(/\s+(?:and|then)\s+/i)[0].replace(/["'“”‘’]/g, '').trim()).filter((p) => normalizeCaption(p));
+}
+
 /**
  * Whether the step names the dialog: every word of its title is in the step's action or expected result. The
  * Create purchase order dialog that a step's New opens is named in what the step expects, not in its first words.
@@ -108,6 +120,26 @@ export function stepNamesDialog(title: string, stepText: string): boolean {
   if (words.length === 0) return false;
   const tokens = new Set(normalizeCaption(stepText).split(' ').filter(Boolean));
   return words.every((word) => tokens.has(word) || [...tokens].some((token) => token.length >= 4 && word.length >= 4 && (token.startsWith(word) || word.startsWith(token))));
+}
+
+/** Whether the step itself is to reassign something: "do not reassign it" is not. */
+export function asksToReassign(action: string): boolean {
+  return /(?<!(?:\bnot|n['’]t|\bnever|\bwithout|\bcannot|\bno)\s+(?:\S+\s+){0,3})\breassign\b/i.test(action);
+}
+
+/** What to do with an approval F&O assigned to another user, when the run may take it over. */
+const REASSIGN_APPROVAL =
+  'This run may take over approvals. When a document this case submitted is pending with someone else, waiting or refreshing does not approve it: once the submission itself shows, report the step that submitted it, and go on. When a step needs an approval and F&O offers the signed-in user no approval action because the work item is assigned to someone else, do not report `no_access` yet: open the workflow history of that document, reassign its pending work item to the signed-in user, go back to the document and do the approval. Pick the user by user ID, not by display name: it is the submitter the workflow history shows for this document, whose ID can differ from the name shown. Check that F&O filled in a name for that ID before you confirm. Do this only for a document this case submitted, and for no other work item. If the workflow then assigns a further approval to someone else, do the same for that one. Say in `observed` who the approval was assigned to and that it was reassigned. Report `no_access` only when F&O refuses the reassignment or the approval. When the step\'s expected result is who the approver is, report that from the original assignment, before reassigning.';
+
+/** Shown with a page that offers to reassign work, when the run may take over approvals. */
+export const PENDING_APPROVAL_NOTE =
+  'Note: this page can reassign work. If it shows a work item of the document this case submitted that is pending with someone else, waiting does not change that. Report the step that submitted the document if you have not, and when the case needs the approval, reassign that work item to the signed-in user as the instructions for this run say. Their user ID is the one the workflow history records for the submission; it can differ from the name shown beside it. Leave every other work item alone.';
+
+function priorValueLines(tc: TestCase, named: boolean, heading: string): string[] {
+  const values = (tc.priorValues ?? []).filter((v) => v.named === named);
+  return values.length
+    ? [heading, ...values.map((v) => `- ${v.from}: ${v.name} = ${v.value}`), 'When a step means one of these, the value is supplied: it is not missing data, although this case did not create it.', '']
+    : [];
 }
 
 /** The four rules, stated once, for every case. */
@@ -147,7 +179,7 @@ export function baseSystemPrompt(cfg: AppConfig): string {
       ? [
           '3. This is a TEST environment, so a value the test case leaves unset (TBC, TBD, `{{name}}`, a `@Name` with no value) is yours to decide; do not block a step for a value you can supply. If a step is blocked by permissions, or by data you really could not find or create, mark it BLOCKED and stop.',
           '   A new, unique value the step creates (an account number, a name, a description, a date, a quantity): generate it, use it and save it with `record_value`. The environment URL, the test account and the legal entity are covered by your configuration. Existing data or setup (a group, a type, an address, a bank or currency value, a vendor, an item, a field or button label): find a suitable existing record with the `d365__data_*` tools or `d365_odata_query` when offered, otherwise with the form\'s own lookup or the page, choose one that looks like test data and meets every condition the steps state, use it, and say in `observed` what you chose and why.',
-          '   An expected result that is unset or TBC: judge it yourself from what F&O shows. Report the step `passed` with `verified: true` (quote what you saw) when the action completed without an error and the outcome makes sense for the step; `failed` when F&O shows an error or something clearly wrong. Report `blocked` with `cause: "missing_data"` only when this case did not create the value and the step does not contain it, or after you really tried to find or create a suitable value and could not (say what you tried). Never block just because a value was written as TBC.',
+          '   An expected result that is unset or TBC: judge it yourself from what F&O shows. Report the step `passed` with `verified: true` (quote what you saw) when the action completed without an error and the outcome makes sense for the step; `failed` when F&O shows an error or something clearly wrong. Report `blocked` with `cause: "missing_data"` only when this case did not create the value, the step does not contain it and no earlier case listed in the prompt supplies it, or after you really tried to find or create a suitable value and could not (say what you tried). Never block just because a value was written as TBC.',
         ]
       : [
           '3. If a step is blocked by missing data or permissions, mark it BLOCKED and stop — do NOT synthesise fake data.',
@@ -166,7 +198,7 @@ export function baseSystemPrompt(cfg: AppConfig): string {
     '12. `d365_odata_query` (when offered) reads F&O data directly and read only. Use it to check that data a step relies on exists and is in the stated state (an active vendor, a released item), or to read back what you created, instead of browsing several pages. Quote what it returned in `observed`. ' + (fillFromErpEnabled(cfg) ? 'It may be used to choose data the test case leaves unset only for the values the prompt lists under "Values to find in F&O" (rule 13), never to replace data the test case names (rule 3)' : 'It never replaces choosing data the test case leaves unset (rule 3)') + ', and an expected result about what the page shows is still checked on the page (rule 4). If it reports that data access is not available, carry on in the browser.',
     ...(fillFromErpEnabled(cfg)
       ? [
-          '13. Order for any value a step needs: first the value written in the step (the test case\'s parameter values were already filled in); then a value an earlier step of this case created or showed (the document this case just created: check `recall_values` and your earlier observations, and use that value, never a lookup); only then a record found in F&O under this rule; otherwise blocked. If this case did not create the value and the step does not contain it, the step is `missing_data`. Do not look it up. When the prompt lists "Values to find in F&O" (or, under "Parameters with no value", names the existing master or setup data you are to find), the test case leaves those unset and any suitable existing record will do. Find one with the `d365__data_*` tools or `d365_odata_query` (read only), choosing a record that meets every condition the steps state about it (active, in the test\'s legal entity, enabled for purchasing, in stock, and so on), and prefer a record that looks like test data. Use it in the steps. For each one that is an unfilled `@Name` parameter call `record_parameter` before using it, with `how` saying why it qualifies. ' + (judge ? 'If no record qualifies, take the closest suitable one, or create one through the form when the step\'s flow allows it, and say so in `observed`; block only after you really tried.' : 'If no record qualifies, report the step blocked with `cause: "missing_data"` naming the value; do not guess one. This is the only case in which you pick existing data yourself.'),
+          '13. Order for any value a step needs: first the value written in the step (the test case\'s parameter values were already filled in); then a value an earlier step of this case created or showed (the document this case just created: check `recall_values` and your earlier observations, and use that value, never a lookup); only then a record found in F&O under this rule; otherwise blocked. If this case did not create the value, the step does not contain it and the prompt lists no earlier case that supplies it, the step is `missing_data`. Do not look it up. When the prompt lists "Values to find in F&O" (or, under "Parameters with no value", names the existing master or setup data you are to find), the test case leaves those unset and any suitable existing record will do. Find one with the `d365__data_*` tools or `d365_odata_query` (read only), choosing a record that meets every condition the steps state about it (active, in the test\'s legal entity, enabled for purchasing, in stock, and so on), and prefer a record that looks like test data. Use it in the steps. For each one that is an unfilled `@Name` parameter call `record_parameter` before using it, with `how` saying why it qualifies. ' + (judge ? 'If no record qualifies, take the closest suitable one, or create one through the form when the step\'s flow allows it, and say so in `observed`; block only after you really tried.' : 'If no record qualifies, report the step blocked with `cause: "missing_data"` naming the value; do not guess one. This is the only case in which you pick existing data yourself.'),
         ]
       : []),
     ...(cfg.AGENT_IGNORE_USER_ROLE
@@ -174,6 +206,7 @@ export function baseSystemPrompt(cfg: AppConfig): string {
           `${fillFromErpEnabled(cfg) ? '14' : '13'}. Some cases name a user role or another user to act as (for example "User Role = Category Head", a role left as TBC, "Sign in as a named person", "sign in as the approver"). A person named in the step is not a second account. Do not block the case, do not report it before you try, and do not look for other credentials: do those steps as the user who is signed in, and say so in \`observed\` ("done as the signed-in user, not as <name>"). Do the approval action the step names, on the document already open. Report \`cause: "no_access"\` only after F&O itself refuses the action for lack of permission.`,
         ]
       : []),
+    ...(cfg.AGENT_REASSIGN_APPROVALS ? ['', REASSIGN_APPROVAL] : []),
     ...(cfg.AGENT_USAGE_METER === true
       ? [
           '',
@@ -198,6 +231,8 @@ export function testCaseUserPrompt(
   actAsSignedIn = false,
   /** Steps the saved recording already ran (replay first), and the step the agent starts at. */
   handoff?: { replayed: number[]; next: number; reason: string },
+  /** Repeat the rule for approvals assigned to someone else, for the same reason. */
+  reassignApprovals = false,
 ): string {
   const first = tc.steps.find((s) => !preBlocked.some((b) => b.index === s.index) && !handoff?.replayed.includes(s.index));
   const actionLine = first ? stepActionLine(first.action) : '';
@@ -212,13 +247,8 @@ export function testCaseUserPrompt(
     'Steps:',
     ...tc.steps.map((s) => `${s.index}. ${s.action}${s.expected ? ` — Expected: ${s.expected}` : ''}`),
     '',
-    ...(tc.priorValues?.length
-      ? [
-          'Values recorded by earlier cases of this run (use them where a step names that case):',
-          ...tc.priorValues.map((v) => `- ${v.from}: ${v.name} = ${v.value}`),
-          '',
-        ]
-      : []),
+    ...priorValueLines(tc, true, 'Values recorded by earlier cases of this run (use them where a step names that case):'),
+    ...priorValueLines(tc, false, 'Values other earlier cases of this run recorded, newest first. Use one only where this case means what that earlier case made, in whatever words it says so, and say in observed which case it came from. Otherwise ignore them:'),
     ...(tc.parameters
       ? [
           `Parameter values from Azure DevOps are already filled into the steps (data row ${tc.parameters.row} of ${tc.parameters.rows || 1}).${tc.parameters.unresolved.length ? ` These have no value: ${tc.parameters.unresolved.map((n) => `@${n}`).join(', ')}.` : ''}`,
@@ -247,7 +277,7 @@ export function testCaseUserPrompt(
           '- a value an earlier step of this case creates or shows (the document this case just created): use that value, never look one up; check `recall_values`.',
           '- a value the step itself creates or makes up (a new name, number, date, quantity, purpose text or comment): generate it (rule 3).',
           '- existing master or setup data that any suitable record would satisfy (an item, a vendor, a site, a warehouse, a delivery address, payment terms): find one in F&O with `d365_odata_query` and save it with `record_parameter` (rule 13).',
-          '- a value this case did not create and the step does not contain: report the step blocked with `cause: "missing_data"` and name it. Do not look it up.',
+          '- a value this case did not create, the step does not contain and no earlier case listed above supplies: report the step blocked with `cause: "missing_data"` and name it. Do not look it up.',
           unclassified.judge
             ? '- anything else (an approver, a workflow, an address, a group or type, a label): this is a test environment, so choose a suitable existing value or make one up, and say what you chose in `observed`.'
             : '- anything only the case author can decide (a specific approver or person, a workflow name, an expected message): report the step blocked with `cause: "missing_data"` and name it.',
@@ -267,6 +297,7 @@ export function testCaseUserPrompt(
           '',
         ]
       : []),
+    ...(reassignApprovals ? [REASSIGN_APPROVAL, ''] : []),
     ...(handoff
       ? [
           handoff.replayed.length

@@ -75,6 +75,18 @@ describe('preflightCase', () => {
     assert.equal(report.usage.turns, 0);
   });
 
+  it('does not block a value that an earlier case of the run recorded', async () => {
+    const plain = tc([{ index: 1, action: 'Open @OrderNumber from the previous case' }]);
+    const answer = () => classified([{ id: 0, kind: 'earlier' }]);
+    const withValue = fakeLlm(answer);
+    const report = await preflightCase({ ...plain, priorValues: [{ from: 'Create the order', name: 'Number', value: 'DOC-7', named: false }] }, withValue.llm);
+    assert.deepEqual([report.missing, report.lookup, report.placeholders[0].kind], [[], [], 'earlier']);
+    assert.match(withValue.calls[0].messages[0].content, /Create the order: Number = DOC-7/);
+    const without = fakeLlm(answer);
+    await preflightCase(plain, without.llm);
+    assert.doesNotMatch(JSON.stringify(without.calls[0]), /earlier/, 'the kind is offered only when there are such values');
+  });
+
   it('asks the model once and returns the placeholders it calls missing, with its usage', async () => {
     const { llm, calls } = fakeLlm(() => classified([{ id: 0, kind: 'generate' }, { id: '1', kind: 'missing' }]));
     const report = await preflightCase(tc([{ index: 5, action: 'Enter account (TBC - unique supplier account)' }, { index: 7, action: 'Group (TBC - supplier group)' }]), llm);

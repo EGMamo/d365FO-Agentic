@@ -61,6 +61,7 @@
     "AGENT_AUTO_BUDGET": false,
     "AGENT_PREFLIGHT": "block",
     "AGENT_IGNORE_USER_ROLE": true,
+    "AGENT_REASSIGN_APPROVALS": false,
     "AGENT_FILL_FROM_ERP": true,
     "AGENT_JUDGE_UNSET": true,
     "AGENT_DISCARD_UNSAVED": true,
@@ -136,7 +137,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_13",
+            "id": "call_14",
             "name": "playwright__browser_navigate",
             "arguments": {
               "url": "https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendTableListPage"
@@ -175,7 +176,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_14",
+            "id": "call_15",
             "name": "report_step",
             "arguments": {
               "index": 1,
@@ -197,7 +198,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_15",
+            "id": "call_16",
             "name": "begin_step",
             "arguments": {
               "index": 2
@@ -218,7 +219,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_16",
+            "id": "call_17",
             "name": "playwright__browser_snapshot",
             "arguments": {}
           }
@@ -253,7 +254,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_17",
+            "id": "call_18",
             "name": "report_step",
             "arguments": {
               "index": 2,
@@ -277,7 +278,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_18",
+            "id": "call_19",
             "name": "finish_test",
             "arguments": {
               "outcome": "passed"

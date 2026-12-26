@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AppConfig } from '../config/index.js';
 import type { TestCase } from '../testing/types.js';
-import { baseSystemPrompt, caseActionRules, dialogTitleHasStepWords, isLineStep, stepActionLine, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, caseActionRules, dialogTitleHasStepWords, isLineStep, pathPages, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 
 const cfg = {
   D365_BASE_URL: 'https://x.example', D365_COMPANY: 'USMF', AGENT_JUDGE_UNSET: true, AGENT_IGNORE_USER_ROLE: true,
@@ -46,6 +46,16 @@ describe('case action rules', () => {
     assert.equal(stepSearchWords('Check the total', 'Asked caption'), 'Asked caption');
   });
 
+  it('ends the path where the step goes on, and searches for another page once the named one was open', () => {
+    const action = 'Navigate to: Sales > Orders > Orders prepared by me, open the order, then select Actions > Approve. Check it in Order history.';
+    assert.equal(stepSearchWords(action, 'Work items'), 'Orders prepared by me');
+    assert.equal(stepSearchWords(action, 'Orders'), 'Orders prepared by me');
+    assert.equal(stepSearchWords(action, 'Order history'), 'Order history');
+    assert.equal(stepSearchWords(action, 'Common > Work items', true), 'Work items');
+    assert.deepEqual(stepModulePath(action, 'Orders prepared by me'), ['Sales', 'Orders']);
+    assert.deepEqual(stepModulePath('Navigate to: Sales > Orders > All orders then select New > Line.', 'All orders'), ['Sales', 'Orders']);
+  });
+
   it('keeps a dialog whose title contains the step words, and rejects one that does not', () => {
     assert.equal(dialogTitleHasStepWords('Open record', 'Open record'), true);
     assert.equal(dialogTitleHasStepWords('Open records', 'Open record'), true);
@@ -72,7 +82,11 @@ describe('case action rules', () => {
   });
 
   it('puts one line from the step in the user prompt and does not restate a catalog', () => {
+    assert.doesNotMatch(baseSystemPrompt(cfg), /take over approvals/);
+    assert.match(baseSystemPrompt({ ...cfg, AGENT_REASSIGN_APPROVALS: true }), /take over approvals[\s\S]*only for a document this case submitted/);
+    assert.match(testCaseUserPrompt(tc('Approve it'), [], [], [], undefined, true, undefined, true), /take over approvals/);
     const prompt = testCaseUserPrompt(tc('Go to the page named in this step'), [], [], [], undefined, true);
+    assert.doesNotMatch(prompt, /take over approvals/);
     assert.match(prompt, /Open the form this step names: Go to the page named in this step/);
     assert.doesNotMatch(prompt, /Supplier requests|SystemDefinedNewButton|earlier cases of this run|Work items assigned to me/);
     assert.match(prompt, /on the document already open/);
@@ -87,5 +101,13 @@ describe('stepNamesDialog', () => {
     assert.equal(stepNamesDialog('Create purchase order', step3), true);
     assert.equal(stepNamesDialog('Delete record', step3), false);
     assert.equal(stepNamesDialog('', step3), false);
+  });
+});
+
+describe('pathPages', () => {
+  it('takes the page a step navigates to, and no path inside the open form', () => {
+    assert.deepEqual(pathPages('Navigate to: Sales > Orders > All orders. Then select Line details > Delivery.'), ['All orders']);
+    assert.deepEqual(pathPages('Go to Sales > Setup > Terms and select New.'), ['Terms']);
+    assert.deepEqual(pathPages('Select Actions > Approve, then open Line details > Delivery.'), []);
   });
 });

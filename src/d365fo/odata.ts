@@ -65,7 +65,7 @@ const FIELD = '[A-Za-z_][A-Za-z0-9_]{0,80}';
 const SELECT = new RegExp(`^${FIELD}(\\s*,\\s*${FIELD}){0,39}$`);
 const ORDERBY = new RegExp(`^${FIELD}(\\s+(asc|desc))?(\\s*,\\s*${FIELD}(\\s+(asc|desc))?){0,4}$`, 'i');
 /** Letters, digits, spaces and the few symbols OData filters use. No `&`, `#`, `?`, `$`, backslash or line breaks, so nothing can add a query option. */
-const FILTER = /^[A-Za-z0-9_ '.,()\-:+%*]{1,500}$/;
+const FILTER = /^[A-Za-z0-9_ '.,()\-:+%*@]{1,500}$/;
 const COMPANY = /^[A-Za-z0-9]{1,4}$/;
 
 export interface ODataQuery { entity: string; select?: string; filter?: string; orderby?: string; top?: number; company?: string }
@@ -149,10 +149,17 @@ export class ODataClient {
 
   /** One read. Throws a plain-words error for anything the model should hear about. */
   async query(q: ODataQuery, signal?: AbortSignal): Promise<ODataResult> {
-    const url = buildODataUrl(this.origin, q);
-    const res = await this.get(url, signal);
+    const res = await this.get(buildODataUrl(this.origin, q), signal);
     if (res.status === 404) throw new ODataSignInError(`There is no data entity named '${q.entity}'. Entity names are case-sensitive (for example VendorsV2, not Vendors).`);
-    if (!res.ok) throw new ODataSignInError(`F&O answered ${res.status}: ${errorDetail(await res.text())}`);
+    if (!res.ok) {
+      const why = errorDetail(await res.text());
+      // Some entities are shared by all companies and have no company field to filter on.
+      if (q.company && res.status === 400 && /dataAreaId/i.test(why) && !/dataAreaId/i.test(`${q.filter} ${q.select} ${q.orderby}`)) {
+        const shared = await this.query({ ...q, company: undefined }, signal);
+        return { ...shared, note: `This entity has no company field, so the rows are not limited to ${q.company}. Check which company a row belongs to before using it.${shared.note ? ` ${shared.note}` : ''}` };
+      }
+      throw new ODataSignInError(`F&O answered ${res.status}: ${why}`);
+    }
     const body = (await res.json()) as { value?: Array<Record<string, unknown>> };
     const all = (body.value ?? []).map((row) => Object.fromEntries(Object.entries(row).filter(([k]) => !k.startsWith('@odata'))));
     let rows = all;
