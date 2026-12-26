@@ -6,7 +6,7 @@ export function referencedCases(tc: Pick<TestCase, 'steps' | 'preconditions'>): 
   return [...new Set([...text.matchAll(/\bTC-[A-Z0-9]+(?:-[A-Z0-9]+)*\b/gi)].map((m) => m[0].toUpperCase()))];
 }
 
-type PriorResult = Pick<TestResult, 'testCaseId' | 'title' | 'outcome' | 'interrupted' | 'data' | 'iteration'>;
+type PriorResult = Pick<TestResult, 'testCaseId' | 'title' | 'outcome' | 'interrupted' | 'data' | 'iteration' | 'company'>;
 
 function matches(code: string, id: string, title: string): boolean {
   const normalized = id.toUpperCase();
@@ -19,12 +19,14 @@ const MAX_OTHER_VALUES = 40;
 /**
  * What earlier cases of the run recorded when they passed: first the cases this one names by their code, then the
  * others, newest first, since a case can also mean one in its own words ("the order made in the previous case").
- * The agent decides which of those is meant. Never substitutes values or crosses data rows.
+ * The agent decides which of those is meant. A case of another company is used only when it is named: F&O numbers
+ * documents per company, so the same number can be an unrelated record there. Never substitutes values or crosses data rows.
  */
 export function priorValuesFor(
   tc: Pick<TestCase, 'id' | 'steps' | 'preconditions' | 'title'>,
   results: readonly PriorResult[],
   row = 1,
+  company?: string,
 ): NonNullable<TestCase['priorValues']> {
   const out: NonNullable<TestCase['priorValues']> = [];
   const used = new Set<string>();
@@ -43,9 +45,10 @@ export function priorValuesFor(
     }
   }
   const named = out.length;
+  const sameCompany = (r: PriorResult): boolean => !company || !r.company || r.company.toLowerCase() === company.toLowerCase();
   for (let i = results.length - 1; i >= 0; i--) {
     const r = results[i];
-    if (usable(r) && r.testCaseId !== tc.id && !used.has(r.testCaseId)) add(r, r.title.trim() || r.testCaseId, false);
+    if (usable(r) && sameCompany(r) && r.testCaseId !== tc.id && !used.has(r.testCaseId)) add(r, r.title.trim() || r.testCaseId, false);
   }
   return out.slice(0, named + MAX_OTHER_VALUES);
 }

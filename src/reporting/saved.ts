@@ -57,7 +57,7 @@ export async function readEarlierRuns(inputs: readonly string[], here: Pick<RunM
     for (const [what, theirs, ours] of [['company', meta.company, here.company], ['environment', meta.environment, here.environment]] as const) {
       if (theirs && ours && theirs.toLowerCase() !== ours.toLowerCase()) throw new Error(`${input} was run in ${what} ${theirs}, not ${ours}.`);
     }
-    return { at: meta.startedAt, results: results.filter((r) => r.outcome === 'passed' && !r.interrupted && !repeated.has(r.testCaseId)) };
+    return { at: meta.startedAt, results: results.filter((r) => r.outcome === 'passed' && !r.interrupted && !repeated.has(r.testCaseId)).map((r) => ({ company: meta.company, ...r })) };
   }));
   return runs.sort((a, b) => a.at.localeCompare(b.at)).flatMap((r) => r.results);
 }

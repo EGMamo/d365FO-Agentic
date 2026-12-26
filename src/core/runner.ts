@@ -175,7 +175,7 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
         : new AgentOrchestrator({ cfg: runCfg, llm, mcp, mcpServers });
 
       try {
-        execution = await runPlan(orchestrator, plan, console.log, opts.signal, archive, partialResults, earlier);
+        execution = await runPlan(orchestrator, plan, console.log, opts.signal, archive, partialResults, earlier, cfg.D365_COMPANY);
       } finally {
         await mcp.closeAll();
       }
@@ -301,6 +301,7 @@ async function runPlan(
   archive?: RunArchive,
   results: TestResult[] = [],
   earlier: readonly TestResult[] = [],
+  company?: string,
 ): Promise<Pick<RunExecutionResult, 'results' | 'aborted' | 'interrupted'>> {
   const total = plan.reduce((n, entry) => n + entry.rows.length, 0);
   const unit = total > plan.length ? 'iteration(s)' : 'case(s)';
@@ -314,7 +315,7 @@ async function runPlan(
         return { results, aborted: 'Run interrupted', interrupted: true };
       }
       const base = testCaseForIteration(original, row);
-      const prior = priorValuesFor(base, [...earlier, ...results], row + 1);
+      const prior = priorValuesFor(base, [...earlier, ...results], row + 1, base.legalEntity ?? company);
       const tc = prior.length ? { ...base, priorValues: prior } : base;
       const iteration = { row: row + 1, count: iterationCount(original) };
       log(`\n▶ Running [${tc.id}] ${tc.title}${iteration.count > 1 ? ` (row ${iteration.row}/${iteration.count})` : ''}`);
