@@ -52,3 +52,14 @@ export function priorValuesFor(
   }
   return out.slice(0, named + MAX_OTHER_VALUES);
 }
+
+/** The `Name=Value` pairs a person gave for the run, such as a document whose own case did not pass. */
+export function givenValues(pairs: readonly string[] = []): NonNullable<TestCase['priorValues']> {
+  return pairs.map((pair) => {
+    const at = pair.indexOf('=');
+    const name = pair.slice(0, Math.max(at, 0)).trim().replace(/^@/, '');
+    const value = pair.slice(at + 1).trim();
+    if (!name || !value || /[\r\n]/.test(pair)) throw new Error('--value takes a name and a value, such as --value "Order=PO-1".');
+    return { from: 'Given when the run was started', name, value, named: false };
+  });
+}

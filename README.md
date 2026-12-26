@@ -83,7 +83,7 @@ node dist/cli/index.js save-parameters --input reports/results.json
 
 With `--case`, repeat `--case-row ID:ROW` to select specific rows, numbered from 1. Selected cases without a row option use row 1. Use `--all-iterations` on its own to include every row of each selected case.
 
-To start in the middle of a chain of cases, add `--values-from <results.json>` of the run that passed the earlier ones. The new run gets the values those cases recorded, such as an order number, except from cases it runs itself. It refuses a run of another company or F&O environment.
+To start in the middle of a chain of cases, add `--values-from <results.json>` of the run that passed the earlier ones. The new run gets the values those cases recorded, such as an order number, except from cases it runs itself. It refuses a run of another company or F&O environment. When the earlier case did not pass but its document exists, give the number yourself with `--value "Invoice number=INV-1"`.
 
 The Tests page and CLI both read visible `.json` files with names of 1–80 letters, digits, dots, dashes or underscores before the extension. Hidden files and other filenames are ignored. A folder run stops if a case file is invalid or two cases share an ID. You can still run specific valid cases with `--case A,B`. If either ID is missing or ambiguous, the run stops before executing any cases.
 
