@@ -25,7 +25,7 @@ export class LlmUnavailableError extends Error {
   }
 }
 
-const NETWORK_ERROR = /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|Connection error/i;
+const NETWORK_ERROR = /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|Connection error|redirect to another server|too many redirects/i;
 
 /** Classifies an error thrown by a provider adapter (after its own retries) as "provider unavailable", or not. */
 export function toUnavailable(e: unknown): LlmUnavailableError | undefined {

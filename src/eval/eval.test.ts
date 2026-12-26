@@ -283,6 +283,18 @@ describe('scrubbing', () => {
     assert.deepEqual(report.leaks, []);
   });
 
+  it('replaces the name of an own Azure DevOps server, in full and on its own', () => {
+    const capture = {
+      kind: 'capture', version: 1, capturedAt: '2026-12-19T00:00:00.000Z', mcpServers: [], tools: {}, config: {},
+      testCase: { id: '7', title: 'Case', steps: [{ index: 1, action: 'Open https://privsrv.corp-private.local:8443/tfs/PrivateColl/_workitems/edit/7 on PRIVSRV' }] },
+      events: [], observed: { outcome: 'passed', steps: [] },
+      context: { azdoOrgUrl: 'https://privsrv.corp-private.local:8443/tfs/PrivateColl', azdoProject: 'Private Project' },
+    } as unknown as Capture;
+    const { fixture, report } = scrubCapture(capture, { expect: 'passed' });
+    assert.equal(fixture.testCase.steps[0].action, 'Open https://devops.example.com:8443/tfs/example-org/_workitems/edit/7 on devops-server');
+    assert.deepEqual(report.leaks, []);
+  });
+
   it('finds the F&O host and Azure DevOps organization when they are set without https://', () => {
     const capture = {
       kind: 'capture', version: 1, capturedAt: '2026-12-19T00:00:00.000Z', mcpServers: [], tools: {},

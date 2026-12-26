@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
@@ -11,7 +11,7 @@ import { FIELD_CATALOG, GROUP_INFO, PROVIDER_LABELS } from '../profiles/catalog.
 import { FAILURE_CATEGORY_HINTS } from '../testing/triage.js';
 import { serverFile, tokenFile, legacyToolTokenFile, toolTokenFile } from '../profiles/paths.js';
 import { ID as PROFILE_ID, ID_KEY, isSecretKey, keepSaved, MASK, ProfileError, ProfileStore, type ProfileEntry } from '../profiles/store.js';
-import { AiSettings, isAllowedApiUrl } from '../profiles/ai.js';
+import { AiSettings } from '../profiles/ai.js';
 import { publicationBlock } from '../core/verdict.js';
 import { discoverTestCases } from '../core/runner.js';
 import { parameterSuggestions } from '../core/suggestions.js';
@@ -23,13 +23,14 @@ import { compareResults, MAX_WAIT_SECONDS, nextStep, openApiSpec, rerunSelection
 import { AzureDevOpsClient } from '../devops/client.js';
 import { environmentForChild } from '../config/load-env.js';
 import { SecretBox, UNLOCKED_ENV, type SecretCipher } from '../profiles/secrets.js';
-import { protectStoredSecrets } from '../profiles/protect-files.js';
+import { protectStoredSecrets, sealedSignIn } from '../profiles/protect-files.js';
 import { parseConfig, type AppConfig } from '../config/index.js';
 import { createLlmProvider } from '../llm/index.js';
 import { checkModel as checkModelEndpoint } from '../llm/check.js';
-import { ANTHROPIC_DEFAULT_BASE_URL, checkAnthropicEndpoint, normalizeAnthropicBaseUrl } from '../llm/endpoint.js';
+import { ANTHROPIC_DEFAULT_BASE_URL, checkAnthropicEndpoint, isAllowedApiUrl, normalizeAnthropicBaseUrl } from '../llm/endpoint.js';
 import { normalizeOpenAiBaseUrl } from '../llm/openai.js';
 import { redactSecrets } from '../d365fo/login.js';
+import { removeOldTraces } from '../reporting/old-traces.js';
 import type { LlmProvider } from '../llm/types.js';
 import type { TestResult } from '../testing/types.js';
 import { chatToolCatalog } from './chat/catalog.js';
@@ -98,9 +99,14 @@ interface RunState {
 }
 
 export interface ToolActionApproval {
-  kind: 'run' | 'rerun' | 'upload';
+  /** `switch` changes the environment in use, `stop` ends the job in progress; the others start one. */
+  kind: 'run' | 'rerun' | 'upload' | 'switch' | 'stop';
   profile: string | null;
+  /** For `switch`: the environment in use until now. */
+  from?: string | null;
   environment?: { url: string; company: string };
+  /** The company each case runs in, when it is known: its own, else the environment's. */
+  legalEntities?: Array<{ company: string; cases: string[] }>;
   source?: { type: 'local'; folder: string } | { type: 'devops'; plan?: string; suite?: string };
   cases: string[];
   caseRows?: string[];
@@ -124,6 +130,8 @@ export interface UiServerOptions {
    * Defaults to this process's environment.
    */
   childEnv?: () => NodeJS.ProcessEnv;
+  /** Delete, once, the browser recordings earlier versions saved: they can hold the sign-in. Set by the app and `ui`. */
+  removeOldTraces?: boolean;
   /** Builds the chat model from the profile in use. Defaults to the provider the profile selects; tests pass a fake. */
   modelProvider?: (cfg: AppConfig) => LlmProvider;
   /** Lists the models an OpenAI-compatible or Claude endpoint offers, for the model picker. Tests pass a fake. */
@@ -170,28 +178,21 @@ function healthProof(token: string, challenge: string, port: number): string {
 /** The key external integration clients send to the tool routes. Delete the file and restart to rotate it. */
 export const loadOrCreateToolToken = async (home: string): Promise<string> => {
   const file = toolTokenFile(home);
-  try {
-    const t = (await readFile(file, 'utf8')).trim();
-    if (t.length >= 32) return t;
-  } catch {
-    /* create below */
-  }
-  // An install from before the Open WebUI runtime was removed keeps its token, so external
-  // integrations stay connected across the upgrade.
   const previous = legacyToolTokenFile(home);
-  try {
-    const t = (await readFile(previous, 'utf8')).trim();
-    if (t.length >= 32) {
-      await mkdir(home, { recursive: true, mode: 0o700 });
-      await writeFile(file, t, { mode: 0o600 });
-      return t;
-    }
-  } catch {
-    /* no previous token */
+  const read = async (path: string): Promise<string | undefined> => {
+    const t = await readFile(path, 'utf8').then((text) => text.trim(), () => '');
+    return t.length >= 32 ? t : undefined;
+  };
+  let token = await read(file);
+  if (!token) {
+    // An install from before the Open WebUI runtime was removed keeps its token, so external
+    // integrations stay connected across the upgrade.
+    token = (await read(previous)) ?? randomBytes(24).toString('hex');
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    await writeFile(file, token, { mode: 0o600 });
   }
-  const token = randomBytes(24).toString('hex');
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  await writeFile(file, token, { mode: 0o600 });
+  // Moved once: left there, it would bring a token back that the person has deleted.
+  await rm(previous, { force: true }).catch((e: Error) => console.warn(`[ui] the old token file could not be deleted: ${e.message}`));
   return token;
 };
 
@@ -301,7 +302,7 @@ async function defaultModelLister(cfg: AppConfig): Promise<ModelListing> {
     ? normalizeOpenAiBaseUrl(cfg.ANTHROPIC_BASE_URL)
     : normalizeAnthropicBaseUrl(cfg.ANTHROPIC_BASE_URL) ?? ANTHROPIC_DEFAULT_BASE_URL;
   if (!base) return { reachable: false, authorized: false, models: [], detail: 'Set the API URL of the local server or gateway first.' };
-  return checkAnthropicEndpoint(base, { apiKey: cfg.ANTHROPIC_API_KEY, authToken: cfg.ANTHROPIC_AUTH_TOKEN }, 8000, fetch, openai ? 'openai' : 'anthropic');
+  return checkAnthropicEndpoint(base, { apiKey: cfg.ANTHROPIC_API_KEY, authToken: cfg.ANTHROPIC_AUTH_TOKEN }, 8000, undefined, openai ? 'openai' : 'anthropic');
 }
 
 /** The AI fields from the form, with masked secrets replaced by what is already saved. */
@@ -330,12 +331,19 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   const cliPath = opts.cliPath ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'cli', 'index.js');
   const repoRoot = opts.root ?? defaultRepoRoot();
   const baseChildEnv = opts.childEnv ?? environmentForChild;
-  // A command the app starts reads its profile from disk but cannot decrypt it; it is handed what the app unlocked.
   const childEnv = (): NodeJS.ProcessEnv => {
     const env = { ...baseChildEnv() };
     delete env[UNLOCKED_ENV];
-    const unlocked = secrets.unlocked();
-    return Object.keys(unlocked).length ? { ...env, [UNLOCKED_ENV]: JSON.stringify(unlocked) } : env;
+    return env;
+  };
+  /**
+   * The environment of a command. It reads its profile from disk but cannot decrypt it, so it is handed what the app
+   * unlocked: the secrets of that profile and of the AI connection, never those of another profile.
+   */
+  const commandEnv = async (profile?: string): Promise<NodeJS.ProcessEnv> => {
+    const own = [...await ai.sealedValues(), ...(profile ? [...await store.sealedValues(profile), ...await sealedSignIn(opts.home, await store.idOf(profile))] : [])];
+    const unlocked = secrets.unlocked(new Set(own));
+    return Object.keys(unlocked).length ? { ...childEnv(), [UNLOCKED_ENV]: JSON.stringify(unlocked) } : childEnv();
   };
   const caseFiles = new TestCaseFiles(repoRoot);
   let run: RunState | undefined;
@@ -417,8 +425,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   };
 
   /** Starts the CLI as a child so a run reads the current profile, and streams its stdout/stderr back. */
-  function runCli(args: string[], active?: string): ChildProcess {
-    const env: NodeJS.ProcessEnv = { ...childEnv(), FORCE_COLOR: '0', NO_COLOR: '1', D365FO_ORIGIN: 'app' };
+  function runCli(args: string[], given: NodeJS.ProcessEnv, active?: string): ChildProcess {
+    const env: NodeJS.ProcessEnv = { ...given, FORCE_COLOR: '0', NO_COLOR: '1', D365FO_ORIGIN: 'app' };
     env.D365FO_AGENT_HOME = store.home;
     env.D365FO_PROFILE = active ?? 'none';
     if (args[0] === 'run') env.AGENT_DRY_RUN = String(args.includes('--dry-run'));
@@ -504,10 +512,17 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       const known = new Set(available.map((c) => c.id));
       const cases = request.cases.length ? request.cases : [...known];
       if (!cases.length || cases.some((id) => !known.has(id))) return { error: 'The selected cases are missing from that source. Load the cases again before running.' };
+      const byCompany = new Map<string, string[]>();
+      for (const c of available) {
+        if (!cases.includes(c.id)) continue;
+        const company = c.legalEntity?.trim() || cfg.D365_COMPANY;
+        if (!byCompany.get(company)?.includes(c.id)) byCompany.set(company, [...(byCompany.get(company) ?? []), c.id]);
+      }
       const casePoints = args.flatMap((arg, i) => arg === '--case-point' ? [args[i + 1]] : []);
       const approved = await opts.approveToolAction({
         ...(casePoints.length ? { casePoints } : {}),
         kind: rerun ? 'rerun' : 'run', profile: active, environment: { url: cfg.D365_BASE_URL, company: cfg.D365_COMPANY },
+        legalEntities: [...byCompany].map(([company, ids]) => ({ company, cases: ids })),
         source, cases, ...(rerun ? { runId: rerun.id } : {}), ...(rerun?.caseRows.length ? { caseRows: rerun.caseRows } : {}),
       });
       if (!approved) return { error: 'The live run was not approved.', status: 403 };
@@ -564,7 +579,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         }
         const results = JSON.parse(await readFile(input, 'utf8')) as TestResult[];
         const approved = await opts.approveToolAction({
-          kind: 'upload', profile: state.profile ?? null, cases: results.map((r) => r.testCaseId), runId: id, plan,
+          kind: 'upload', profile: state.profile ?? null, cases: results.map((r) => String(r.testCaseId)), runId: id, plan,
           devops: { organization: cfg.AZDO_ORG_URL, project: cfg.AZDO_PROJECT },
         });
         if (!approved) return { error: 'The upload was not approved.', status: 403 };
@@ -591,7 +606,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     onDone?: (state: RunState) => Promise<void>,
   ): Promise<StartResult> {
     if (active) await store.idOf(active); // older profiles get their id (and report folder) before the run reads the file
-    const secrets = active ? await profileSecrets(store, active, childEnv()) : (await ai.read(true)).filter((e) => isSecretKey(e.key)).map((e) => e.value);
+    const env = await commandEnv(active);
+    const secrets = active ? await profileSecrets(store, active, env) : (await ai.read(true)).filter((e) => isSecretKey(e.key)).map((e) => e.value);
     if (state.stopRequested) return { error: 'The job was stopped before it started.' };
     state.profile = active;
     state.args = args;
@@ -612,7 +628,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       if (saved) state.savedAs = saved[1];
     };
     push(`$ d365fo-agent ${args.join(' ')}`);
-    const child = runCli(args, active);
+    const child = runCli(args, env, active);
     state.child = child;
     for (const stream of [child.stdout, child.stderr]) {
       let buf = '';
@@ -675,6 +691,17 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     return true;
   }
 
+  /** Chat reads text from tests and results, so a stop it asks for is confirmed by the person first. */
+  async function stopRunAfterAsking(): Promise<boolean> {
+    const job = run;
+    if (!job || job.settled || job.phase === 'finalizing') return false;
+    if (!opts.approveToolAction) throw new ProfileError('Chat cannot stop a run here, because the app cannot ask you first. Stop it from the Tests page.', 403);
+    const cases = job.args.flatMap((arg, i) => (arg === '--case' ? (job.args[i + 1] ?? '').split(',') : []));
+    if (!(await opts.approveToolAction({ kind: 'stop', profile: job.profile ?? null, cases }))) throw new ProfileError('Stopping the run was not approved.', 403);
+    // The answer was about that job, not one started since.
+    return run === job && stopRun();
+  }
+
   /** A profile's own report folder: its REPORT_DIR, else reports/<profile id>. */
   async function reportDirOf(name: string): Promise<string> {
     const explicit = (await store.read(name)).find((e) => e.key === 'REPORT_DIR')?.value;
@@ -696,6 +723,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     }
     return dirs;
   }
+  if (opts.removeOldTraces) {
+    const { removed, problems } = await removeOldTraces(opts.home, await allReportDirs());
+    if (removed) console.log(`[traces] deleted ${removed} file(s) of browser recordings from earlier versions, because they can hold the test account's sign-in`);
+    for (const problem of problems) console.warn(`[traces] an old browser recording could not be deleted, so this is tried again at the next start: ${problem}`);
+  }
   // Kept in the app's own data folder, never the workspace, which may be synced by OneDrive (see run-index.ts).
   const history = new HistoryIndex(allReportDirs, await openRunIndexStore(join(opts.home, 'history-index.sqlite')));
 
@@ -709,7 +741,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     }
   }
   async function checkProfile(name: string): Promise<{ exitCode: number | null; output: string }> {
-    const result = await runDoctor(store, name, cliPath, childEnv());
+    const result = await runDoctor(store, name, cliPath, await commandEnv(name));
     await protectAgain();
     try {
       const checks = await readChecks();
@@ -765,7 +797,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     const id = await store.idOf(name);
     const file = join(opts.home, 'sessions', `${id}.json`);
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-    const result = await runProfileCommand('session-login', 15 * 60_000, store, name, cliPath, childEnv(), ['--output', file]);
+    const result = await runProfileCommand('session-login', 15 * 60_000, store, name, cliPath, await commandEnv(name), ['--output', file]);
     if (result.exitCode !== 0 || !existsSync(file)) return result;
     const entries = (await store.read(name)).filter((e) => e.key !== 'D365_STORAGE_STATE');
     await store.write(name, [...entries, { key: 'D365_STORAGE_STATE', value: file }], 'replace');
@@ -926,8 +958,18 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       case 'use_profile': {
         if (jobBusy()) throw new ProfileError('Stop the current run before switching environments.', 409);
         if (!text('name')) throw new ProfileError('Give the profile name.');
-        await store.read(text('name'));
-        await store.setActive(text('name'));
+        const entries = new Map((await store.read(text('name'))).map((e) => [e.key, e.value]));
+        const from = (await store.getActive()) ?? null;
+        const to = await store.resolve(text('name'));
+        if (!to || to === from) return { active: from };
+        if (!opts.approveToolAction) throw new ProfileError('Chat cannot switch the environment here, because the app cannot ask you first. Choose it in Settings.', 403);
+        const approved = await opts.approveToolAction({
+          kind: 'switch', profile: to, from, cases: [],
+          ...(entries.get('D365_BASE_URL') ? { environment: { url: entries.get('D365_BASE_URL')!, company: entries.get('D365_COMPANY')?.trim() || childEnv().D365_COMPANY?.trim() || 'USMF' } } : {}),
+        });
+        if (!approved) throw new ProfileError('Switching the environment was not approved.', 403);
+        if (jobBusy()) throw new ProfileError('Stop the current run before switching environments.', 409);
+        await store.setActive(to);
         return { active: await store.getActive() };
       }
       case 'list_test_cases': {
@@ -951,7 +993,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         signal?.throwIfAborted();
         return runView(numeric('tail', 40, 400));
       case 'stop_run':
-        return { stopped: stopRun() };
+        return { stopped: await stopRunAfterAsking() };
       case 'get_results': {
         const requested = text('run');
         const raw = await reportFile('results.json', requested || null);
@@ -1101,9 +1143,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         if (m[2] === '/check' && method === 'POST') return send(res, 200, await checkProfile(name));
         if (m[2] === '/session-login' && method === 'POST') return send(res, 200, await sessionLogin(name));
         // Opens the Microsoft sign-in in the browser and waits for it (up to 5 minutes), then checks the project.
-        if (m[2] === '/devops-login' && method === 'POST') return send(res, 200, await runProfileCommand('devops-login', 300_000, store, name, cliPath, childEnv()));
+        if (m[2] === '/devops-login' && method === 'POST') return send(res, 200, await runProfileCommand('devops-login', 300_000, store, name, cliPath, await commandEnv(name)));
         if (m[2] === '/d365-data-login' && method === 'POST') {
-          const result = await runProfileCommand('d365-data-login', 360_000, store, name, cliPath, childEnv());
+          const result = await runProfileCommand('d365-data-login', 360_000, store, name, cliPath, await commandEnv(name));
           await protectAgain();
           return send(res, 200, result);
         }

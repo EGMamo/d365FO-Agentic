@@ -14,6 +14,7 @@ import {
   type ProfileEntry,
 } from './store.js';
 import { isSealed, SecretBox } from './secrets.js';
+import { API_URL_RULE, isAllowedApiUrl } from '../llm/endpoint.js';
 import { parsePrice } from '../llm/pricing.js';
 
 export const DEFAULT_MODEL = 'claude-opus-5-5';
@@ -28,23 +29,6 @@ export const AI_KEYS = [
   'LLM_PRICE',
 ] as const;
 export const aiFile = (home: string): string => join(home, 'ai.env');
-
-/**
- * A gateway address is HTTPS, except a local model server (Ollama, LM Studio, a local LiteLLM), which
- * serves plain HTTP on the loopback interface. Anything else over HTTP would send the token in the clear.
- */
-export function isAllowedApiUrl(value: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return false;
-  }
-  if (url.protocol === 'https:') return true;
-  if (url.protocol !== 'http:') return false;
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  return host === 'localhost' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host);
-}
 
 /** One connection shared by app-owned Chat and every test run. Legacy files are never deleted. */
 export class AiSettings {
@@ -65,6 +49,11 @@ export class AiSettings {
   private async stored(): Promise<ProfileEntry[]> {
     if (!existsSync(aiFile(this.home))) return [];
     return Object.entries(dotenv.parse(await readFile(aiFile(this.home), 'utf8'))).map(([key, value]) => ({ key, value }));
+  }
+
+  /** The encrypted values of the connection, for handing them to a command (see SecretBox.unlocked). */
+  async sealedValues(): Promise<string[]> {
+    return (await this.stored()).map((e) => e.value).filter(isSealed);
   }
 
   /** Encrypts a key or token still saved as plain text, and unlocks the saved ones. Returns the problems. */
@@ -106,7 +95,7 @@ export class AiSettings {
     const url = final.find((e) => e.key === 'ANTHROPIC_BASE_URL')?.value;
     if (format === 'openai' && !url?.trim()) throw new ProfileError('The OpenAI-compatible format needs the gateway API URL.');
     if (url && !isAllowedApiUrl(url)) {
-      throw new ProfileError('The API URL must be an HTTPS address, or plain HTTP on this machine (localhost, 127.0.0.1 or [::1]) for a local model server.');
+      throw new ProfileError(`The API URL ${API_URL_RULE}.`);
     }
     await this.save([{ key: 'LLM_PROVIDER', value: 'anthropic' }, ...final]);
   }

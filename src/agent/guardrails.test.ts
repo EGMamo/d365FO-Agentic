@@ -95,3 +95,13 @@ describe('checkCall', () => {
     assert.equal(g.checkCall('learn', 'microsoft_docs_fetch', { url: 'https://learn.microsoft.com/en-us/dynamics365/' }), undefined);
   });
 });
+
+describe('company of the F&O MCP data tools', () => {
+  const g = new Guardrails({ D365_BASE_URL: 'https://x.example', D365_COMPANY: 'USMF' }, ['d365', 'learn']);
+  it("holds each call to the test's legal entity, or the environment's when the test names none", () => {
+    assert.match(g.checkCall('d365', 'data_find_entities_sql', { query: "select x from y where dataareaid = 'gbsi'" })!, /legal entity \(USMF\)/);
+    assert.equal(g.checkCall('d365', 'data_find_entities_sql', { query: "select x from y where dataareaid = 'gbsi'" }, 'GBSI'), undefined);
+    assert.match(g.checkCall('d365', 'data_find_entities_sql', { query: 'select x from y', companyId: 'usmf' }, 'GBSI')!, /legal entity \(GBSI\)/);
+    assert.equal(g.checkCall('learn', 'microsoft_docs_search', { query: "dataAreaId eq 'gbsi'" }), undefined);
+  });
+});

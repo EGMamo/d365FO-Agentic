@@ -2,6 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppConfig } from '../config/index.js';
 import { SECRET_NAME } from '../config/dotenv-check.js';
+import { secretForms } from '../d365fo/login.js';
 import type { ODataQuery, ODataResult } from '../d365fo/odata.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import type { McpToolDescriptor } from '../mcp/manager.js';
@@ -102,15 +103,6 @@ export function secretValues(cfg: Partial<AppConfig> = {}): string[] {
     if (typeof value === 'string' && value.trim() && value !== SECRET_PLACEHOLDER && SECRET_NAME.test(key)) values.add(value.trim());
   }
   return [...values];
-}
-
-/**
- * The forms a secret can take in a recording: as typed, and escaped inside a JSON or JavaScript string (the
- * credential entry code embeds it that way). Longest first.
- */
-export function secretForms(secret: string): string[] {
-  const escaped = JSON.stringify(secret).slice(1, -1);
-  return [...new Set([escaped, secret, JSON.stringify(escaped).slice(1, -1)])].sort((a, b) => b.length - a.length);
 }
 
 /** Replaces each secret, in every form, in every string of `value`. */

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -158,5 +158,35 @@ describe('selectProfile', () => {
     assert.equal(selectProfile({ ...env, D365FO_PROFILE: 'none' }, []).name, undefined);
     assert.equal(selectProfile({ ...env, D365FO_PROFILE: 'Ghost' }, []).missing, 'Ghost');
     assert.equal(selectProfile({ ...env, D365FO_PROFILE: '../x' }, []).name, undefined);
+  });
+});
+
+describe('deleting a profile', () => {
+  const exists = (path: string): Promise<boolean> => access(path).then(() => true, () => false);
+  it('removes its sign-in files, but none that another profile uses', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'profile-delete-'));
+    const store = new ProfileStore(home);
+    const session = (id: string): string => join(home, 'sessions', `${id}.json`);
+    const data = (id: string): string => join(home, 'odata', `${id}.json`);
+    await mkdir(join(home, 'sessions'));
+    await mkdir(join(home, 'odata'));
+    const mine = join(home, 'my-session.json');
+    for (const name of ['First', 'Other', 'Own']) await store.write(name, [], 'create');
+    const [first, other, own] = await Promise.all(['First', 'Other', 'Own'].map((name) => store.idOf(name)));
+    for (const path of [session(first), session(other), session(own), data(first), data(other), data(own), mine]) await writeFile(path, '{}');
+    await store.write('First', [{ key: 'D365_STORAGE_STATE', value: session(first) }], 'replace');
+    await store.write('Own', [{ key: 'D365_STORAGE_STATE', value: mine }], 'replace');
+    await store.duplicate('First', 'Copy');
+
+    await store.delete('First');
+    assert.equal(await exists(session(first)), true, 'the copy still signs in with it');
+    assert.equal(await exists(data(first)), false);
+    await store.delete('Copy');
+    assert.equal(await exists(session(first)), false);
+    await store.delete('Own');
+    assert.equal(await exists(session(own)), false);
+    assert.equal(await exists(data(own)), false);
+    assert.equal(await exists(mine), true, 'a session file the person keeps elsewhere is theirs');
+    assert.equal(await exists(session(other)) && await exists(data(other)), true);
   });
 });

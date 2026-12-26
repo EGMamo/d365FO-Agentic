@@ -69,6 +69,14 @@ describe('d365_odata_query', () => {
     assert.equal(result.policyBlocks?.length, 1);
   });
 
+  it("holds a case that names no legal entity to the environment's company", async () => {
+    let called = false;
+    const odata = { async query() { called = true; return {}; } };
+    const { toolResults } = await run([call('d365_odata_query', { entity: 'VendorsV2', company: 'DEMF' }), finish()], { AGENT_ODATA: true, D365_COMPANY: 'USMF' }, odata, { testCase: { ...tc, legalEntity: undefined } });
+    assert.equal(called, false);
+    assert.match(toolResults[0], /legal entity \(USMF\)/);
+  });
+
   it('tells the model to carry on in the browser when data access is not available, without counting a failing tool call', async () => {
     const odata = { async query() { throw new ODataSignInError('Not signed in for data access yet.'); } };
     const turns = [...Array.from({ length: 6 }, (_, i) => call('d365_odata_query', { entity: 'VendorsV2', top: i + 1 }, `q${i}`)), finish()];

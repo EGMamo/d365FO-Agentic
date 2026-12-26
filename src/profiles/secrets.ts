@@ -62,9 +62,9 @@ export class SecretBox {
     return plain;
   }
 
-  /** The secrets unlocked so far, keyed by their encrypted form, for a child command's environment. */
-  unlocked(): Record<string, string> {
-    return Object.fromEntries(this.known);
+  /** The secrets unlocked so far, keyed by their encrypted form. `only` names the ones to give, by that form. */
+  unlocked(only?: ReadonlySet<string>): Record<string, string> {
+    return Object.fromEntries([...this.known].filter(([sealed]) => !only || only.has(sealed)));
   }
 }
 

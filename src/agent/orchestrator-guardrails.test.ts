@@ -285,6 +285,24 @@ describe('redactSecrets', () => {
     assert.equal(out, 'a *** b *** c *** d ***');
   });
 
+  it('scrubs a secret written the way a page snapshot, JSON, HTML or an address writes it', () => {
+    const cfg = { D365_PASSWORD: `p"a\\s'<s&1 é` };
+    const json = JSON.stringify(cfg.D365_PASSWORD).slice(1, -1);
+    const forms = [
+      cfg.D365_PASSWORD, json, JSON.stringify(json).slice(1, -1),
+      `p"a\\s''<s&1 é`, // YAML single quotes, as a snapshot writes an attribute
+      `p"a\\\\s\\'<s&1 é`, // a script string in single quotes
+      'p&quot;a\\s&#39;&lt;s&amp;1 é', 'p"a\\s\'&lt;s&amp;1 é',
+      encodeURIComponent(cfg.D365_PASSWORD), new URLSearchParams({ p: cfg.D365_PASSWORD }).toString().slice(2),
+      'p\\"a\\\\s\'<s&1 \\u00e9',
+    ];
+    for (const form of forms) assert.equal(redactSecrets(cfg, `value "${form}" end`), 'value "***" end', form);
+  });
+
+  it('scrubs the longer of two secrets first, so no rest of it stays', () => {
+    assert.equal(redactSecrets({ D365_PASSWORD: 'abc12345', AZDO_PAT: 'abc12345-and-more' }, 'x abc12345-and-more y'), 'x *** y');
+  });
+
   it('scrubs token shapes that are not configured, and leaves ordinary text alone', () => {
     const cfg = {};
     assert.equal(redactSecrets(cfg, 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345'), 'Authorization: ***');

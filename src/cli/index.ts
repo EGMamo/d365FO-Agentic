@@ -22,6 +22,7 @@ import { normalizeOpenAiBaseUrl } from '../llm/openai.js';
 import { allowedHosts, assertSafeEnvironment, describeEnvironment } from '../d365fo/environment.js';
 import { environmentForChild, lockedKeys, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
 import { lockedMessage } from '../profiles/secrets.js';
+import { checkResults } from '../reporting/results-file.js';
 import { readSavedResults } from '../reporting/saved.js';
 import { agentHome } from '../profiles/paths.js';
 import { ProfileError } from '../profiles/store.js';
@@ -489,7 +490,7 @@ program
   .option('--output <dir>', 'Output directory', './reports')
   .action(async (opts: { input: string; output: string }) => {
     const raw = await import('node:fs').then((m) => m.promises.readFile(resolve(opts.input), 'utf8'));
-    const results = JSON.parse(raw) as TestResult[];
+    const results = checkResults(JSON.parse(raw));
     await mkdir(resolve(opts.output), { recursive: true });
     const paths = await writeReports(resolve(opts.output), results);
     console.log(`Reports:\n  ${paths.html}\n  ${paths.json}\n  ${paths.junit}`);
@@ -612,7 +613,7 @@ program
       if (opts.open) await openBrowser(existing);
       return;
     }
-    const ui = await startUiServer({ home, port: opts.port, childEnv: environmentForChild });
+    const ui = await startUiServer({ home, port: opts.port, childEnv: environmentForChild, removeOldTraces: true });
     console.log(`Settings app running at ${ui.url} (this computer only). Press Ctrl+C to stop.`);
     console.log(`Profiles are stored in ${home}`);
     if (opts.open && !(await openBrowser(ui.openUrl))) console.log(`Could not open a browser. Open this address yourself: ${ui.openUrl}`);

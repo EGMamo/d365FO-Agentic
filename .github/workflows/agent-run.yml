@@ -33,9 +33,9 @@ jobs:
       PRIVATE_REPO: ${{ github.event.repository.private == true }}
       AGENT_VERBOSE: 'false'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -98,7 +98,7 @@ jobs:
 
       - name: Upload the counts
         if: always() && github.event.repository.private != true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: agent-counts
           path: ${{ runner.temp }}/counts.json
@@ -108,7 +108,7 @@ jobs:
 
       - name: Upload the reports
         if: always() && github.event.repository.private == true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: agent-reports
           # Traces can hold session cookies and stay on the runner; see docs/d365fo.md.

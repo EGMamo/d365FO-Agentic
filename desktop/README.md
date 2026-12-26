@@ -17,7 +17,7 @@ The desktop stages the built Node service, web pages, examples, shell, and pinne
 
 The packaged desktop needs **no Python, uv, Open WebUI, Docker, or first-launch Chat download**. The first browser test run may still download the Playwright browser. Browser sign-in uses the bundled Playwright CLI under Electron, without a system Node/npm installation.
 
-The settings service owns model credentials, application operations, Chat persistence, and run processes. Live runs and uploads requested by Chat require a native desktop confirmation showing the actual target. Chat and the page actions share the same executor and reservation policy; see [../docs/chat.md](../docs/chat.md). Quitting while a run is in progress asks first, then stops the run and waits for its partial results to be saved.
+The settings service owns model credentials, application operations, Chat persistence, and run processes. Live runs, uploads, environment switches and stops requested by Chat require a native desktop confirmation showing the actual target. Chat and the page actions share the same executor and reservation policy; see [../docs/chat.md](../docs/chat.md). Quitting while a run is in progress asks first, then stops the run and waits for its partial results to be saved.
 
 On a corporate network the app trusts the operating system's certificate store (for TLS-inspecting proxies) and uses the system proxy when it is one fixed proxy; see [../docs/providers.md](../docs/providers.md#corporate-networks).
 
@@ -42,7 +42,7 @@ The release workflow still tests and publishes installers on macOS and Windows o
 
 Signed tags need the credentials checked by `scripts/check-release.mjs`: a macOS Developer ID plus notarization settings, or a Windows code-signing certificate. Development builds are unsigned where necessary. Do not create a distribution tag from an unverified installation.
 
-There is no automatic update feed. Keep the previous signed installer, close the app, and install the new signed version over it. Validate an upgrade and rollback with a copy of existing settings/conversation data before distribution. Release approval also requires the real sandbox checks in [../docs/sandbox-checklist.md](../docs/sandbox-checklist.md); passing a diagnostic smoke test alone is insufficient.
+There is no automatic update feed. Keep the previous signed installer, close the app, and install the new signed version over it. The first start of a new version deletes the browser recordings (traces) of runs made with earlier versions; the runs, reports and screenshots stay. If the Open WebUI folder of a very old version is still there, the app asks once whether to delete it. Validate an upgrade and rollback with a copy of existing settings/conversation data before distribution. Release approval also requires the real sandbox checks in [../docs/sandbox-checklist.md](../docs/sandbox-checklist.md); passing a diagnostic smoke test alone is insufficient.
 
 ## Historical chat files
 

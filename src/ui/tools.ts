@@ -47,7 +47,7 @@ export function openApiSpec(serverUrl: string): Record<string, unknown> {
       '/profiles/active': {
         post: {
           operationId: 'use_profile',
-          summary: 'Choose the profile (environment) that later runs and uploads use.',
+          summary: 'Choose the profile (environment) that later runs and uploads use. The user is asked to confirm it.',
           requestBody: jsonBody(obj({ name: { ...str, description: 'Profile name exactly as listed by list_profiles.' } }, ['name'])),
           responses: ok('The profile now in use'),
         },
@@ -114,7 +114,7 @@ export function openApiSpec(serverUrl: string): Record<string, unknown> {
         },
       },
       '/runs/current/stop': {
-        post: { operationId: 'stop_run', summary: 'Stop the run that is in progress.', responses: ok('Whether a run was stopped') },
+        post: { operationId: 'stop_run', summary: 'Stop the run that is in progress, after the user confirms it.', responses: ok('Whether a run was stopped') },
       },
       '/results': {
         get: {

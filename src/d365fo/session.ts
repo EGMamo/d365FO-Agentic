@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import type { AppConfig } from '../config/index.js';
 import { packageCommand } from '../runtime/bundled.js';
 import { commandLaunch } from '../runtime/find-command.js';
-import { toolEnvironment } from '../mcp/manager.js';
+import { toolEnvironment } from '../runtime/tool-environment.js';
 
 /** Must match the Playwright version used by the pinned desktop MCP. */
 export const PLAYWRIGHT_SESSION_PACKAGE = 'playwright@1.64.0-alpha-1789764292000';

@@ -94,7 +94,7 @@ export class OpenAiCompatibleProvider implements LlmProvider {
         body: JSON.stringify(body),
         signal: req.signal,
       },
-      { timeoutMs: this.opts.timeoutMs ?? 120_000, maxRetries: this.opts.maxRetries ?? 2, retryBaseMs: this.opts.retryBaseMs ?? 800 },
+      { timeoutMs: this.opts.timeoutMs ?? 120_000, maxRetries: this.opts.maxRetries ?? 2, retryBaseMs: this.opts.retryBaseMs ?? 800, sameServer: true },
     );
     const raw = await res.text();
     req.signal?.throwIfAborted();

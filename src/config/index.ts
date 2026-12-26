@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { DEFAULT_MODEL } from '../profiles/ai.js';
 import { productionIssue } from '../d365fo/environment.js';
 import { parsePrice } from '../llm/pricing.js';
+import { API_URL_RULE, isAllowedApiUrl } from '../llm/endpoint.js';
 
 /**
  * Central configuration loaded from environment variables. All secrets and
@@ -277,7 +278,7 @@ export function validateForRun(cfg: AppConfig): string[] {
       if (!cfg.ANTHROPIC_API_KEY && !cfg.ANTHROPIC_AUTH_TOKEN) {
         issues.push(cfg.ANTHROPIC_BASE_URL ? 'ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is required for the custom Claude API URL' : 'ANTHROPIC_API_KEY is required for provider=anthropic');
       }
-      if (cfg.ANTHROPIC_BASE_URL && !isHttpUrl(cfg.ANTHROPIC_BASE_URL)) issues.push(`ANTHROPIC_BASE_URL is not a valid http(s) URL: ${cfg.ANTHROPIC_BASE_URL}`);
+      if (cfg.ANTHROPIC_BASE_URL && !isAllowedApiUrl(cfg.ANTHROPIC_BASE_URL)) issues.push(`ANTHROPIC_BASE_URL ${API_URL_RULE}: ${cfg.ANTHROPIC_BASE_URL}`);
       if (cfg.LLM_API_FORMAT === 'openai' && !cfg.ANTHROPIC_BASE_URL) issues.push('LLM_API_FORMAT=openai needs the gateway address in ANTHROPIC_BASE_URL');
       break;
   }
@@ -297,11 +298,3 @@ export function validateForRun(cfg: AppConfig): string[] {
 }
 
 export function activeModel(cfg: AppConfig): string { return cfg.LLM_MODEL; }
-
-function isHttpUrl(v: string): boolean {
-  try {
-    return ['http:', 'https:'].includes(new URL(v).protocol);
-  } catch {
-    return false;
-  }
-}

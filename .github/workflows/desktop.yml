@@ -32,9 +32,9 @@ jobs:
             signing: WINDOWS
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -60,15 +60,24 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run dist
 
-      - name: Build signed release installer
-        if: startsWith(github.ref, 'refs/tags/')
+      # One step per system, so each build is handed only its own signing secrets.
+      - name: Build signed release installer (macOS)
+        if: startsWith(github.ref, 'refs/tags/') && matrix.signing == 'MACOS'
         working-directory: desktop
         env:
-          CSC_LINK: ${{ matrix.signing == 'MACOS' && secrets.MACOS_CSC_LINK || secrets.WINDOWS_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ matrix.signing == 'MACOS' && secrets.MACOS_CSC_KEY_PASSWORD || secrets.WINDOWS_CSC_KEY_PASSWORD }}
+          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npm run dist:release
+
+      - name: Build signed release installer (Windows)
+        if: startsWith(github.ref, 'refs/tags/') && matrix.signing == 'WINDOWS'
+        working-directory: desktop
+        env:
+          CSC_LINK: ${{ secrets.WINDOWS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CSC_KEY_PASSWORD }}
         run: npm run dist:release
 
       - name: Check the bundled Playwright starts under the app's Electron
@@ -87,7 +96,7 @@ jobs:
 
       - name: Keep packaged-app smoke evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-smoke-${{ matrix.os }}
           path: |
@@ -100,7 +109,7 @@ jobs:
         continue-on-error: true
 
       # Pull requests only check that the installer builds; tag and manual builds keep it.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.event_name != 'pull_request'
         with:
           name: installer-${{ matrix.os }}

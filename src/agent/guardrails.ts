@@ -1,5 +1,6 @@
 import type { AppConfig } from '../config/index.js';
 import { checkNavigation } from '../d365fo/environment.js';
+import { outsideCompany } from './company-scope.js';
 
 /**
  * Code-level tool policy. The model is only shown tools on this allowlist and any
@@ -96,6 +97,7 @@ export class Guardrails {
     if (server === 'playwright' && typeof args.url === 'string') {
       return checkNavigation(this.cfg, args.url, legalEntity ?? this.cfg.D365_COMPANY);
     }
+    if (server === 'd365') return outsideCompany(args, legalEntity ?? this.cfg.D365_COMPANY);
     return undefined;
   }
 }

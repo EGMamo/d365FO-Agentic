@@ -70,6 +70,18 @@ const COMPANY = /^[A-Za-z0-9]{1,4}$/;
 
 export interface ODataQuery { entity: string; select?: string; filter?: string; orderby?: string; top?: number; company?: string }
 
+/** Whether each bracket and quote of a filter is closed inside it, so it stays one condition when joined to another. */
+function closesItself(filter: string): boolean {
+  const outside = filter.replace(/'(?:[^']|'')*'/g, ' ');
+  if (outside.includes("'")) return false;
+  let depth = 0;
+  for (const c of outside) {
+    if (c === '(') depth++;
+    else if (c === ')' && --depth < 0) return false;
+  }
+  return depth === 0;
+}
+
 /** The query URL, or why the query is not allowed. */
 export function buildODataUrl(origin: string, q: ODataQuery): string {
   if (!ENTITY.test(q.entity ?? '')) throw new ODataSignInError(`'${String(q.entity).slice(0, 60)}' is not a data entity name (letters, digits and underscores, e.g. VendorsV2).`);
@@ -81,6 +93,7 @@ export function buildODataUrl(origin: string, q: ODataQuery): string {
   if (company && !COMPANY.test(company)) throw new ODataSignInError('`company` must be a company id such as USMF.');
   let filter = q.filter?.trim();
   if (filter && !FILTER.test(filter)) throw new ODataSignInError("`filter` has characters OData filters do not need. Use field names, quoted values, eq/ne/gt/ge/lt/le/and/or/not, startswith() and contains().");
+  if (filter && !closesItself(filter)) throw new ODataSignInError('`filter` must close the brackets and quotes it opens, and no others.');
   const top = q.top === undefined ? 10 : Number(q.top);
   if (!Number.isInteger(top) || top < 1) throw new ODataSignInError(`\`top\` must be a whole number from 1 to ${MAX_TOP}.`);
   if (company) filter = `dataAreaId eq '${company.toUpperCase()}'${filter ? ` and (${filter})` : ''}`;
