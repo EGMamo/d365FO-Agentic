@@ -92,7 +92,7 @@ class RecordedRun {
     return i >= 0 ? i : this.first(match);
   }
 
-  private take(i: number): EvalEvent {
+  private take(i: number, used = true): EvalEvent {
     if (this.strict && !this.orderReported) {
       const skipped = this.events.findIndex((_e, n) => n < i && !this.used.has(n));
       if (skipped >= 0) {
@@ -100,7 +100,7 @@ class RecordedRun {
         this.divergences.push(`${describe(this.events[i])} came before ${describe(this.events[skipped])}, against the recorded order`);
       }
     }
-    this.used.add(i);
+    if (used) this.used.add(i);
     if (this.events[i].type !== 'model') this.at = i;
     this.time = Math.max(this.time, this.events[i].at ?? this.time);
     return this.events[i];
@@ -146,17 +146,17 @@ class RecordedRun {
         }
         // `element` only describes the target in words, and each model words it differently.
         i = this.next((e) => named(e) && sameJson({ ...e.args, element: undefined }, { ...args, element: undefined }));
-        if (i < 0) i = this.next(named);
-        if (i < 0) {
-          const last = this.events.filter(named).at(-1);
-          if (last) return answer(last);
-        }
-        if (i >= 0) this.divergences.push(`${tool} was called with ${short(args)}; the recording has ${short((this.events[i] as ToolEvent).args)}`);
+        if (i >= 0) return answer(this.take(i) as ToolEvent);
+        // The closest answer stays unused: the call it was recorded for may still come.
+        i = this.events.findIndex((e, n) => n > this.at && !this.used.has(n) && named(e));
+        if (i < 0) i = this.events.reduce((last, e, n) => (named(e) ? n : last), -1);
         if (i < 0) {
           this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
           return notRecorded(`this ${tool} call`);
         }
-        return answer(this.take(i) as ToolEvent);
+        this.divergences.push(`${tool} was called with ${short(args)}; the recording has ${short((this.events[i] as ToolEvent).args)}`);
+        if (i > this.at) this.take(i, false);
+        return answer(this.events[i] as ToolEvent);
       },
     };
   }
