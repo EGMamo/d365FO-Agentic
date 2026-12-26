@@ -51,8 +51,18 @@ describe('chat markdown', () => {
     );
   });
 
+  it('shows where a link goes when its text does not, also when the text names another address', () => {
+    const shown = (md: string): string => render(md).replace(/<[^>]+>/g, '');
+    assert.equal(shown('[results](https://collect.example/?d=USMF)'), 'results (collect.example)');
+    assert.equal(shown('[https://dev.azure.com/o](https://collect.example/x)'), 'https://dev.azure.com/o (collect.example)');
+    assert.equal(shown('[dev.azure.com](https://dev.azure.com@collect.example:8443/x)'), 'dev.azure.com (collect.example:8443)');
+    assert.equal(shown('[x](https://)'), '[x](https://)');
+    assert.equal(shown('[x](https://%zz/)'), 'x');
+    assert.doesNotMatch(render('[x](https://%zz/)'), /href/);
+  });
+
   it('links only http(s) addresses, and opens them outside the app', () => {
-    assert.equal(render('[run](https://dev.azure.com/o/p/_testManagement/runs?runId=7)'), '<p><a href="https://dev.azure.com/o/p/_testManagement/runs?runId=7" target="_blank" rel="noopener noreferrer">run</a></p>');
+    assert.equal(render('[run](https://dev.azure.com/o/p/_testManagement/runs?runId=7)'), '<p><a href="https://dev.azure.com/o/p/_testManagement/runs?runId=7" target="_blank" rel="noopener noreferrer" title="https://dev.azure.com/o/p/_testManagement/runs?runId=7">run<span class="link-host"> (dev.azure.com)</span></a></p>');
     assert.equal(render('See https://example.com/x.'), '<p>See <a href="https://example.com/x" target="_blank" rel="noopener noreferrer">https://example.com/x</a>.</p>');
     assert.equal(render('[x](javascript:alert(1))'), '<p>[x](javascript:alert(1))</p>');
   });

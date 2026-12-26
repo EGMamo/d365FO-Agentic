@@ -1036,6 +1036,7 @@ describe('atomic job reservations and native tool approval', () => {
       await entered.promise;
       assert.deepEqual(shown, {
         kind: 'run', profile: 'Alpha', environment: { url: 'https://alpha.sandbox.operations.dynamics.com', company: 'GBSI' },
+        legalEntities: [{ company: 'GBSI', cases: ['TC-1', 'TC-2'] }],
         source: { type: 'local', folder: join(dir, 'cases') }, cases: ['TC-1', 'TC-2'],
       });
       assert.equal((await call('/tools/profiles/active', 'POST', { name: 'Beta' })).status, 409);

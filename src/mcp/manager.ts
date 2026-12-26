@@ -3,6 +3,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { fileURLToPath } from 'node:url';
 import { findWindowsCommand, NO_WORKING_FOLDER } from '../runtime/find-command.js';
+import { fetchSameServer } from '../utils/http.js';
 import { toolEnvironment } from '../runtime/tool-environment.js';
 import { existsSync } from 'node:fs';
 import { win32 } from 'node:path';
@@ -104,7 +105,7 @@ export class McpManager {
               fetch: async (input: string | URL, init?: RequestInit) => {
                 const headers = new Headers(init?.headers);
                 headers.set('authorization', `Bearer ${await token(init?.signal ?? undefined)}`);
-                return fetch(input, { ...init, headers });
+                return fetchSameServer(input, { ...init, headers });
               },
             }
           : {}),

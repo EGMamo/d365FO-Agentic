@@ -164,13 +164,26 @@
 
   /** Renders parsed blocks with `h(tag, props, ...children)`, which must create elements and text nodes only. */
   function renderMarkdown(input, h) {
+    // The text of a link is the model's, so where it leads is shown beside it unless the text is that address.
+    const link = (t) => {
+      let url;
+      try {
+        url = new URL(t.href);
+      } catch {
+        return inline(t.children);
+      }
+      const props = { href: t.href, target: '_blank', rel: 'noopener noreferrer' };
+      const plain = t.children.length === 1 && t.children[0].text === t.href && !url.username && !url.password;
+      if (plain) return [h('a', props, ...inline(t.children))];
+      return [h('a', { ...props, title: t.href }, ...inline(t.children), h('span', { class: 'link-host' }, ` (${url.host})`))];
+    };
     const inline = (tokens) =>
       tokens.flatMap((t) => {
         if (t.type === 'text') return t.text.split('\n').flatMap((part, n) => (n ? [h('br'), part] : [part])).filter((p) => p !== '');
         if (t.type === 'code') return [h('code', {}, t.text)];
         if (t.type === 'strong') return [h('strong', {}, ...inline(t.children))];
         if (t.type === 'em') return [h('em', {}, ...inline(t.children))];
-        if (t.type === 'link') return [h('a', { href: t.href, target: '_blank', rel: 'noopener noreferrer' }, ...inline(t.children))];
+        if (t.type === 'link') return link(t);
         return [];
       });
     const list = (items, from, level, ordered, start) => {

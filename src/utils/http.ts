@@ -2,6 +2,8 @@ export interface ResilientRequestOptions {
   timeoutMs: number;
   maxRetries: number;
   retryBaseMs: number;
+  /** Follow redirects on the same server only (see fetchSameServer). */
+  sameServer?: boolean;
 }
 
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
@@ -22,7 +24,7 @@ export async function fetchWithResilience(
     // The caller's signal (a stopped run or chat) cancels the request; the per-attempt timeout only retries it.
     const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal;
     try {
-      const response = await fetch(url, { ...init, signal });
+      const response = await (opts.sameServer ? fetchSameServer : fetch)(url, { ...init, signal });
       if (response.ok) return response;
       if (attempt <= opts.maxRetries && RETRYABLE_STATUS.has(response.status)) {
         const delay = retryDelayMs(response, opts.retryBaseMs, attempt);
@@ -102,3 +104,30 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     else signal?.addEventListener('abort', stop, { once: true });
   });
 }
+
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 5;
+
+/**
+ * `fetch` for a request that carries a key or a conversation: a redirect is followed on the same server only. The
+ * built-in `fetch` would repeat the headers (all but Authorization) and the body to whichever server the answer names.
+ */
+export const fetchSameServer: typeof fetch = async (input, init) => {
+  if (input instanceof Request) throw new TypeError('fetchSameServer takes an address, not a Request.');
+  let url = new URL(input);
+  let options: RequestInit = { ...init, redirect: 'manual' };
+  for (let followed = 0; ; followed++) {
+    const response = await fetch(url, options);
+    const location = REDIRECTS.has(response.status) ? response.headers.get('location') : null;
+    if (!location) return response;
+    await response.body?.cancel().catch(() => undefined);
+    const next = new URL(location, url);
+    if (next.origin !== url.origin) {
+      throw new Error(`${url.origin} answered with a redirect to another server (${next.origin}). It was not followed, because the request carries a key. Use the address of the final server.`);
+    }
+    if (followed >= MAX_REDIRECTS) throw new Error(`${url.origin} answered with too many redirects.`);
+    // As browsers do: 303, and 301 or 302 to a POST, are followed with a GET.
+    if (response.status === 303 || (response.status < 303 && options.method?.toUpperCase() === 'POST')) options = { ...options, method: 'GET', body: undefined };
+    url = next;
+  }
+};

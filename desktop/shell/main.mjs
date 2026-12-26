@@ -152,12 +152,26 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+/** What each action Chat can ask for is called in the question: the sentence and the button that allows it. */
+const TOOL_ACTIONS = {
+  run: ['Allow Chat to run these tests in F&O?', 'Run tests'],
+  rerun: ['Allow Chat to run these tests in F&O?', 'Run tests'],
+  upload: ['Allow Chat to upload these results to Azure DevOps?', 'Upload results'],
+  switch: ['Allow Chat to switch the environment?', 'Switch environment'],
+  stop: ['Allow Chat to stop the job in progress?', 'Stop'],
+};
+
 async function approveToolAction(action) {
-  if (quitting || !win || win.isDestroyed()) return false;
-  const upload = action.kind === 'upload';
+  if (quitting || !win || win.isDestroyed() || !Object.hasOwn(TOOL_ACTIONS, action.kind)) return false;
+  const [message, button] = TOOL_ACTIONS[action.kind];
+  const companies = action.legalEntities?.length ? action.legalEntities : undefined;
   const details = [
-    `Environment: ${action.profile || 'None selected'}`,
-    ...(action.environment ? [`F&O address: ${action.environment.url}`, `Legal entity: ${action.environment.company}`] : []),
+    ...(action.kind === 'switch' ? [`In use now: ${action.from || 'None selected'}`] : []),
+    `${action.kind === 'switch' ? 'New environment' : 'Environment'}: ${action.profile || 'None selected'}`,
+    ...(action.environment ? [`F&O address: ${action.environment.url}`] : []),
+    ...(companies?.length === 1 ? [`Legal entity: ${companies[0].company}`] : []),
+    ...(companies?.length > 1 ? companies.map((c) => `Legal entity ${c.company}: ${c.cases.join(', ')}`) : []),
+    ...(action.environment && !companies ? [`Legal entity: ${action.environment.company}`] : []),
     ...(action.source?.type === 'local' ? [`Cases folder: ${action.source.folder}`] : []),
     ...(action.source?.type === 'devops' ? [`DevOps plan/suite: ${action.source.plan || 'default'} / ${action.source.suite || 'default'}`] : []),
     ...(action.cases?.length ? [`Cases: ${action.cases.join(', ')}`] : []),
@@ -167,9 +181,8 @@ async function approveToolAction(action) {
     ...(action.plan ? [`Upload plan: ${action.plan}`] : []),
   ];
   const result = await dialog.showMessageBox(win, {
-    type: 'question', buttons: ['Cancel', upload ? 'Upload results' : 'Run tests'], defaultId: 0, cancelId: 0,
-    message: upload ? 'Allow Chat to upload these results to Azure DevOps?' : 'Allow Chat to run these tests in F&O?',
-    detail: details.join('\n'), noLink: true,
+    type: 'question', buttons: ['Cancel', button], defaultId: 0, cancelId: 0,
+    message, detail: details.join('\n'), noLink: true,
   });
   return !quitting && result.response === 1;
 }

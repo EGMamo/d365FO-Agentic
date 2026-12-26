@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { it } from 'node:test';
-import { AiSettings, isAllowedApiUrl } from './ai.js';
+import { isAllowedApiUrl } from '../llm/endpoint.js';
+import { AiSettings } from './ai.js';
 import { MASK, ProfileStore } from './store.js';
 
 it('backs up legacy configuration, prefers the chat connection, preserves profile IDs, and migrates once', async () => {
