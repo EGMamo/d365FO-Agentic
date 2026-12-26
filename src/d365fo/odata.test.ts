@@ -81,6 +81,22 @@ describe('ODataClient', () => {
     await assert.rejects(client.query({ entity: 'VendorsV2', filter: 'Foo eq 1' }), /answered 400: Could not find a property named 'Foo'/);
   });
 
+  it('reads an entity without a company field unfiltered, and says so', async () => {
+    const urls: string[] = [];
+    globalThis.fetch = (async (url: string) => {
+      urls.push(url);
+      return url.includes('dataAreaId') ? json({ error: { message: "Could not find a property named 'dataAreaId' on type 'SharedThing'." } }, 400) : json({ value: [{ Id: 'A1' }] });
+    }) as typeof fetch;
+    const client = new ODataClient(cfg, source);
+    const result = await client.query({ entity: 'SharedThings', filter: "Id eq 'A1'", company: 'USMF' });
+    assert.deepEqual(result.rows, [{ Id: 'A1' }]);
+    assert.match(result.note ?? '', /no company field[\s\S]*not limited to USMF/);
+    assert.match(decodeURIComponent(urls[1]), /\$filter=Id eq 'A1'$/);
+    // The query's own use of the field is its mistake to hear about.
+    await assert.rejects(client.query({ entity: 'SharedThings', filter: "dataAreaId eq 'usmf'", company: 'USMF' }), /answered 400/);
+    assert.equal(urls.length, 3);
+  });
+
   it('reports the reason F&O keeps in innererror and never forwards its stack trace', async () => {
     const body = { error: { code: '', message: 'An error has occurred.', innererror: { message: "Could not find a property named 'NoSuchField' on type 'VendorV2'.", type: 'Microsoft.OData.Core.ODataException', stacktrace: '   at Microsoft.OData.Core.UriParser.Parsers.EndPathBinder' } } };
     globalThis.fetch = (async () => json(body, 400)) as typeof fetch;

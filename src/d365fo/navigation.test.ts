@@ -116,6 +116,10 @@ describe('navigation search results', () => {
     assert.equal(pickNavigationOption(options, 'Item arrival', ['Inventory management', 'Journal entries', 'Item arrival'])?.ref, 'e903');
     assert.equal(pickNavigationOption(options, 'Arrival overview', ['Procurement and sourcing']), undefined);
     assert.equal(pickNavigationOption(options, 'Arrival', []), undefined);
+    const deep = (...paths: string[]) => paths.map((p, i) => ({ text: `Release lines ${p}`, ref: `d${i}`, selected: false }));
+    assert.equal(pickNavigationOption(deep('Sales > Orders > Processing'), 'Release lines', ['Sales', 'Orders'])?.ref, 'd0');
+    assert.equal(pickNavigationOption(deep('Sales > Orders > Processing', 'Sales > Orders > Other'), 'Release lines', ['Sales', 'Orders']), undefined);
+    assert.equal(pickNavigationOption(deep('Purchase > Orders > Processing'), 'Release lines', ['Sales', 'Orders']), undefined);
   });
 
   it('takes the first pick of F&O when the step wrote no path', () => {

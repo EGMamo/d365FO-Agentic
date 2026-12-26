@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AppConfig } from '../config/index.js';
 import type { TestCase } from '../testing/types.js';
-import { baseSystemPrompt, caseActionRules, dialogTitleHasStepWords, isLineStep, stepActionLine, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, caseActionRules, dialogTitleHasStepWords, isLineStep, pathPages, stepActionLine, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 
 const cfg = {
   D365_BASE_URL: 'https://x.example', D365_COMPANY: 'USMF', AGENT_JUDGE_UNSET: true, AGENT_IGNORE_USER_ROLE: true,
@@ -91,5 +91,13 @@ describe('stepNamesDialog', () => {
     assert.equal(stepNamesDialog('Create purchase order', step3), true);
     assert.equal(stepNamesDialog('Delete record', step3), false);
     assert.equal(stepNamesDialog('', step3), false);
+  });
+});
+
+describe('pathPages', () => {
+  it('takes the page a step navigates to, and no path inside the open form', () => {
+    assert.deepEqual(pathPages('Navigate to: Sales > Orders > All orders. Then select Line details > Delivery.'), ['All orders']);
+    assert.deepEqual(pathPages('Go to Sales > Setup > Terms and select New.'), ['Terms']);
+    assert.deepEqual(pathPages('Select Actions > Approve, then open Line details > Delivery.'), []);
   });
 });

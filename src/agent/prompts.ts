@@ -99,9 +99,9 @@ export function dialogTitleHasStepWords(title: string, stepWords: string): boole
   return words.every((word) => tokens.some((token) => same(word, token)));
 }
 
-/** The pages a step names by a menu path ("A > B > Caption"): the last part of each path. */
+/** The pages a step names by a menu path ("Navigate to: A > B > Caption"): the last part of each. A path inside the open form is no page. */
 export function pathPages(action: string): string[] {
-  return [...action.matchAll(/(?:[^>.;,\n]+>)+\s*([^>.;,\n]+)/g)].map((m) => m[1].split(/\s+(?:and|then)\s+/i)[0].replace(/["'“”‘’]/g, '').trim()).filter((p) => normalizeCaption(p));
+  return [...action.matchAll(/\b(?:navigate|go) to\b:?(?:[^>.;,\n]+>)+\s*([^>.;,\n]+)/gi)].map((m) => m[1].split(/\s+(?:and|then)\s+/i)[0].replace(/["'“”‘’]/g, '').trim()).filter((p) => normalizeCaption(p));
 }
 
 /**
