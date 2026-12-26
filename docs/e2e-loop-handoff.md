@@ -4,7 +4,7 @@ State as of 2026-12-03. This is for whoever continues the loop: run the Azure De
 
 ## Where the test cases are
 
-- Azure DevOps organisation `ETIC-FnO-Tech`, project `D365-Agentic-ERP`, **test plan 23**.
+- Azure DevOps organisation `<your organisation>`, project `<your project>`, **test plan 23**.
 - **Suite 24** (10 cases, TC-S2P-072 to -129) and **suite 35** "Source-to-Pay E2E v5" (35 cases, TC-S2P-E2E-001 to -047).
 - `.env` still names plan 8 / suite 9, which no longer exist. Pass `--plan 23 --suite <id>` on every run and leave `.env` alone.
 - Cases chain: a later case says "the purchase order number assigned in TC-S2P-083". Suite 24 dependency order (case ids in brackets): 072 [34], 073 [27], 083 [30] → 088 [29] → 093 [25] → 094 [26] / 095 [33] → 118 [28] → 119 [32], 129 [31]. Suite 35 chains: 001→006, 013→018, 036→041, 007→012, 031→035, 042→047. Run in that order and fix the head of a chain first; a downstream block is not a separate bug.
@@ -21,7 +21,7 @@ env -u ANTHROPIC_BASE_URL AGENT_VERBOSE=true node dist/cli/index.js run --plan 2
 
 - **`env -u ANTHROPIC_BASE_URL`**: some shells set it, and it overrides the gateway in the desktop app's saved settings (symptom: HTTP 401).
 - Copy `dist/` first (`cp -R dist /tmp/run-dist`) if you will keep editing source while a run goes, because `npm run build` cleans `dist/`.
-- A run needs network access to dev.azure.com, `nl-fo-uup.operations.eu.dynamics.com`, `login.microsoftonline.com`, the LLM gateway, and write access to `~/Library/Application Support/d365fo-agentic` (OData token cache). In a sandboxed shell, lift the sandbox for the run.
+- A run needs network access to dev.azure.com, `<your F&O host>`, `login.microsoftonline.com`, the LLM gateway, and write access to `~/Library/Application Support/d365fo-agentic` (OData token cache). In a sandboxed shell, lift the sandbox for the run.
 - Run results land in `reports/results.json`; copy them aside after each run. `AGENT_VERBOSE=true` logs every tool call. Never commit `reports/`.
 - The saved D365 session is usually stale. The app now signs in itself with the configured test account (see below); you only need `session-login` if MFA is required.
 
