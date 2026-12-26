@@ -510,15 +510,16 @@ describe('judging step by step', () => {
     const f = await fixtureOf();
     const page = (text: string) => ({ type: 'tool' as const, server: 'playwright', tool: 'browser_snapshot', args: {}, result: { content: [{ type: 'text', text }], isError: false } });
     const model = (response: LlmCompleteResponse) => ({ type: 'model' as const, response });
-    const look = (id: string) => model(call('playwright__browser_snapshot', {}, id));
+    const look = (id: string, args = {}) => model(call('playwright__browser_snapshot', args, id));
     f.testCase.steps.push({ index: 2, action: 'Post it', expected: 'Posted' });
     // The run that was recorded read no page in its first turn: its build answered that call itself.
     f.events = [
-      look('a'), look('b'), page('Order form open'),
+      look('a', { target: 'e1' }), look('b'), page('Order form open'),
       model(call('report_step', { index: 1, status: 'passed', verified: true, observed: 'form' }, 'r1')),
-      look('c'), page('Order posted'),
+      look('c'), page('Order posted'), look('d', { target: 'e9' }),
       model(call('report_step', { index: 2, status: 'passed', verified: true, observed: 'posted' }, 'r2')),
       model(call('finish_test', { outcome: 'passed' }, 'f')),
+      model(call('finish_test', { outcome: 'passed' }, 'f2')),
     ];
     const { checks, problems, divergences } = await stepChecks(f);
     assert.deepEqual(problems, []);
@@ -526,7 +527,8 @@ describe('judging step by step', () => {
     assert.match(read[0], /Order form open/);
     assert.doesNotMatch(read[0], /Order posted/, 'step 1 must not see the page of step 2');
     assert.match(read[1], /Order posted/);
-    assert.equal(divergences.length, 1);
+    assert.equal(read[1].match(/Order posted/g)?.length, 1, 'a call that was not recorded gets no answer of an earlier turn');
+    assert.deepEqual(divergences.map((d) => d.match(/target":"(\w+)/)?.[1]), ['e1', 'e9']);
   });
 
   it('uses only confirmed steps, and names one that was never reported', async () => {

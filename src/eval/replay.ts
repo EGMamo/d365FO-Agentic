@@ -165,9 +165,10 @@ class RecordedRun {
           this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
           return notRecorded(`this ${tool} call`);
         }
-        // The closest answer stays unused: the call it was recorded for may still come.
+        // The closest answer stays unused: the call it was recorded for may still come. Following the recorded answers,
+        // one from an earlier turn would show another action's result.
         i = this.next(named);
-        if (i < 0) {
+        if (i < 0 || (this.onAnswer && i <= this.at)) {
           this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
           return notRecorded(`this ${tool} call`);
         }
