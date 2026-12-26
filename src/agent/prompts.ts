@@ -110,6 +110,11 @@ export function stepNamesDialog(title: string, stepText: string): boolean {
   return words.every((word) => tokens.has(word) || [...tokens].some((token) => token.length >= 4 && word.length >= 4 && (token.startsWith(word) || word.startsWith(token))));
 }
 
+/** Whether the step itself is to reassign something: "do not reassign it" is not. */
+export function asksToReassign(action: string): boolean {
+  return /(?<!(?:\bnot|n['’]t|\bnever|\bwithout|\bcannot|\bno)\s+(?:\S+\s+){0,3})\breassign\b/i.test(action);
+}
+
 /** What to do with an approval F&O assigned to another user, when the run may take it over. */
 const REASSIGN_APPROVAL =
   'This run may take over approvals. When a step needs an approval and F&O offers the signed-in user no approval action because the work item is assigned to someone else, do not report `no_access` yet: open the workflow history of that document, reassign its pending work item to the signed-in user, go back to the document and do the approval. Pick the user by user ID, not by display name: it is the submitter the workflow history shows for this document. Check that F&O filled in a name for that ID before you confirm. Do this only for a document this case submitted, and for no other work item. If the workflow then assigns a further approval to someone else, do the same for that one. Say in `observed` who the approval was assigned to and that it was reassigned. Report `no_access` only when F&O refuses the reassignment or the approval. When the step\'s expected result is who the approver is, report that from the original assignment, before reassigning.';

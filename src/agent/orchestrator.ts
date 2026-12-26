@@ -20,14 +20,14 @@ import type { OpenedPages } from '../d365fo/opened-pages.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, type RecordedRow } from './query-match.js';
-import { baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { asksToReassign, baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails, modelInputSchema } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
 import { planBudget, type CaseBudget } from './budget.js';
 import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, consentAsked, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
-import { UNREADABLE } from './destructive.js';
+import { HANDS_OVER, UNREADABLE } from './destructive.js';
 import { appendRecording, recordGap, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
 import { addOpenedToSpec, replayProjectConfig } from '../replay/spec.js';
 import { loadReplayPlan, readStepResult, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
@@ -957,7 +957,7 @@ export class AgentOrchestrator {
         };
       }
     }
-    let denied = this.guardrails.checkCall(server, toolName, args, ctx.tc.legalEntity) ?? (server === 'playwright' ? this.reassignment(toolName, args, ctx) : undefined);
+    let denied = this.guardrails.checkCall(server, toolName, args, ctx.tc.legalEntity);
     if (!denied && server === 'playwright') {
       try {
         denied = await this.destructiveCall(toolName, args, ctx);
@@ -968,16 +968,6 @@ export class AgentOrchestrator {
     }
     if (denied) return this.refuseCall(call.name, denied, ctx);
     return this.runTool(call, server, toolName, args, ctx, opts);
-  }
-
-  /** Why a click may not hand work to another user: the run does not take over approvals, and the step does not ask for it. */
-  private reassignment(toolName: string, args: Record<string, unknown>, ctx: DispatchContext): string | undefined {
-    if (toolName !== 'browser_click' || this.cfg.AGENT_REASSIGN_APPROVALS) return undefined;
-    const target = String(args.target ?? args.ref ?? '');
-    if (!/reassign/i.test(`${String(args.element ?? '')} ${target} ${this.seenRefs.get(target) ?? ''}`)) return undefined;
-    const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
-    if (/reassign/i.test(`${active?.action ?? ''} ${active?.expected ?? ''}`)) return undefined;
-    return 'reassigning work to another user is off for this run (set AGENT_REASSIGN_APPROVALS=true to allow it)';
   }
 
   /** Notes a call the policy refuses, and tells the model. */
@@ -994,12 +984,15 @@ export class AgentOrchestrator {
   }
 
   /**
-   * Why a browser call may not run because it looks destructive on the page, unless the run allows that.
+   * Why a browser call may not run because it looks destructive on the page, or would hand work to another user, unless
+   * the run (or, for the second, the step) asks for that.
    * Throws UncheckedTarget when the browser could not say what the call would press: that is a failed call, which can
    * be put right (a mistyped selector), and not one the policy refuses.
    */
   private async destructiveCall(toolName: string, args: Record<string, unknown>, ctx: DispatchContext): Promise<string | undefined> {
-    if (ctx.guard.allowDestructive) return undefined;
+    const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
+    const refused = { destructive: !ctx.guard.allowDestructive, reassign: !this.cfg.AGENT_REASSIGN_APPROVALS && !asksToReassign(active?.action ?? '') };
+    if (!refused.destructive && !refused.reassign) return undefined;
     let unread = '';
     const look = async (target?: string): Promise<{ text: string; isError: boolean }> => {
       try {
@@ -1014,10 +1007,11 @@ export class AgentOrchestrator {
       }
     };
     // A diagnostic sends no action to the page, so there is nothing to look up.
-    const why = await this.tools.destructive.check(toolName, args, this.cfg.AGENT_DRY_RUN ? undefined : look);
+    const why = await this.tools.destructive.check(toolName, args, this.cfg.AGENT_DRY_RUN ? undefined : look, refused);
     if (!why) return undefined;
     if (this.tools.offSite) return `the browser is on '${this.tools.offSite}', which this run may not use. Go back to F&O with browser_navigate, browser_navigate_back or browser_tabs`;
     if (why === UNREADABLE && unread) throw new UncheckedTarget(`Nothing was done: ${UNREADABLE}. The browser said: ${unread}`);
+    if (why.endsWith(HANDS_OVER)) return `${why}; reassigning work is off (set AGENT_REASSIGN_APPROVALS=true to allow it)`;
     return `${why}; destructive actions are off (set AGENT_ALLOW_DESTRUCTIVE=true to allow them)`;
   }
 

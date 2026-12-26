@@ -743,14 +743,22 @@ describe('what a browser call tells the model', () => {
   });
 
   it('reassigns work to another user only when the run or the step asks for it', async () => {
-    const page = snapshot('- button "Reassign" [ref=e5]');
-    const clicks = async (over: Partial<AppConfig>, action?: string) => {
-      const { asked } = await run([['playwright__browser_snapshot', {}], ['playwright__browser_click', { target: 'e5' }]], () => ({ content: page, isError: false }), over, action);
-      return asked.filter((c) => c.tool === 'browser_click').length;
+    const sent = async (call: [string, Record<string, unknown>], over: Partial<AppConfig> = {}, action?: string, caption = 'Reassign') => {
+      const button = `- button "${caption}" [active] [ref=e5]`;
+      const { asked, seen } = await run([call], () => ({ content: snapshot(button), isError: false }), over, action);
+      if (!asked.some((c) => c.tool === call[0].slice(12))) assert.match(seen[0], /AGENT_REASSIGN_APPROVALS/);
+      return asked.some((c) => c.tool === call[0].slice(12));
     };
-    assert.equal(await clicks({}), 0);
-    assert.equal(await clicks({ AGENT_REASSIGN_APPROVALS: true }), 1);
-    assert.equal(await clicks({}, 'Reassign the work item to a colleague'), 1);
+    const click: [string, Record<string, unknown>] = ['playwright__browser_click', { target: 'e5' }];
+    assert.equal(await sent(click), false, 'a ref the agent has not been shown');
+    assert.equal(await sent(['playwright__browser_click', { target: 'getByRole("button").nth(0)' }]), false, 'a locator without the caption');
+    assert.equal(await sent(['playwright__browser_press_key', { key: 'Enter' }]), false, 'the focused button');
+    assert.equal(await sent(click, {}, undefined, 'Neu zuweisen'), false, 'another language');
+    assert.equal(await sent(click, { AGENT_ALLOW_DESTRUCTIVE: true }), false);
+    assert.equal(await sent(click, {}, 'Approve the request. Do not reassign it.'), false);
+    assert.equal(await sent(click, { AGENT_REASSIGN_APPROVALS: true }), true);
+    assert.equal(await sent(click, {}, 'Reassign the work item to a colleague'), true);
+    assert.equal(await sent(click, {}, undefined, 'Assigned to'), true);
   });
 
   it('finds a control again when its ref came with an opened page', async () => {
