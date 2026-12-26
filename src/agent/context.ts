@@ -66,10 +66,11 @@ function sizeOf(m: LlmMessage): number {
 
 /**
  * Whether resending the stale results from the cache has cost at least one rewrite of the history. `staleFrom` maps each
- * result to the message that made it stale; every model turn after that one resent it. Sizes are in characters on both
+ * result to the message that made it stale; every model turn after that one resent it. `after` is the history a collapse
+ * would send. Sizes are in characters on both
  * sides, so only the ratio of the two prices matters.
  */
-function rewritePaysOff(messages: LlmMessage[], staleFrom: Map<number, number>, price: ModelPrice): boolean {
+function rewritePaysOff(messages: LlmMessage[], after: LlmMessage[], staleFrom: Map<number, number>, price: ModelPrice): boolean {
   const extra = price.cacheWrite - price.cacheRead;
   if (extra <= 0) return true;
   const sizes = messages.map(sizeOf);
@@ -82,7 +83,7 @@ function rewritePaysOff(messages: LlmMessage[], staleFrom: Map<number, number>, 
   for (const [i, from] of staleFrom) resent += sizes[i] * turnsAfter[from];
 
   // The whole history counts as rewritten: the provider only finds cached prefixes that end close to a change.
-  const rewritten = sizes.reduce((sum, n, i) => sum + (staleFrom.has(i) ? 0 : n), 0);
+  const rewritten = after.reduce((sum, m) => sum + sizeOf(m), 0);
   return resent * price.cacheRead >= rewritten * extra;
 }
 
@@ -104,19 +105,17 @@ export function compactHistory(messages: LlmMessage[], keepRecent: number, price
   const latest = snapshots.at(-1);
   const collapse = new Set<number>([...stale, ...repeatedPayloads(messages), ...bulky.slice(0, Math.max(0, bulky.length - keepRecent))]);
   if (latest !== undefined) collapse.delete(latest);
+  // The model's signed reasoning is bound to the exact history before it. Once that history changes, later turns are
+  // rebuilt from their text and tool calls instead, which the API accepts; reasoning from later turns is kept again.
+  const after = withoutProviderContent(messages.map((m, i) => (collapse.has(i) ? { ...m, content: stub(m) } : m)));
   if (price) {
     // A snapshot is stale from the next snapshot on; any other result once `keepRecent` later ones have come in.
     const staleFrom = new Map([...collapse].map((i): [number, number] => {
       const nextSnapshot = snapshots[snapshots.indexOf(i) + 1];
       return [i, snapshots.includes(i) ? nextSnapshot : bulky[Math.min(bulky.indexOf(i) + keepRecent, bulky.length - 1)]];
     }));
-    if (!rewritePaysOff(messages, staleFrom, price)) return 0;
+    if (!rewritePaysOff(messages, after, staleFrom, price)) return 0;
   }
-  for (const i of collapse) messages[i] = { ...messages[i], content: stub(messages[i]) };
-  // The model's signed reasoning is bound to the exact history before it. Once that history changes, later turns are
-  // rebuilt from their text and tool calls instead, which the API accepts; reasoning from later turns is kept again.
-  messages.forEach((m, i) => {
-    if (m.providerContent !== undefined) messages[i] = withoutProviderContent([m])[0];
-  });
+  messages.splice(0, messages.length, ...after);
   return collapse.size;
 }

@@ -213,6 +213,14 @@ describe('compactHistory with a price', () => {
     assert.ok(long.peak < 450_000, `peak ${long.peak}`);
   });
 
+  it('does not count reasoning a collapse drops as rewritten', () => {
+    const withReasoning = (length: number) => snapshots(10).map((m) => (m.role === 'assistant'
+      ? { ...m, providerContent: [{ type: 'thinking', thinking: 'x'.repeat(length), signature: 'sig' }] }
+      : m.role === 'tool' ? { ...m, content: m.content.padEnd(8000, 'x') } : m));
+    assert.equal(compactHistory(withReasoning(8000), 3, cached), compactHistory(withReasoning(10), 3, cached));
+    assert.equal(compactHistory(withReasoning(8000), 3, cached), 9);
+  });
+
   it('keeps a model with a cheaper short-prompt tier inside that tier', () => {
     const haiku = priceFor('claude-haiku-5-5')!;
     const msgs = snapshots(3).map((m) => (m.role === 'tool' ? { ...m, content: m.content.padEnd(80_000, 'x') } : m));
