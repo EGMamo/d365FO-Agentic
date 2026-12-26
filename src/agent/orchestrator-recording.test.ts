@@ -92,16 +92,17 @@ describe('safe standalone recording and capture', () => {
   });
 
   it('leaves a step that used a document of an earlier case to the agent when the case is replayed', async () => {
-    const spec = async (value: string) => {
+    const spec = async (value: string, code = "await page.getByRole('row', { name: 'DOC-7' }).click();") => {
       const { result } = await harness([
         call('playwright__browser_click', { target: 'New' }),
         call('report_step', { index: 1, status: 'passed' }),
         call('finish_test', { outcome: 'passed' }),
-      ], { ...tc, priorValues: [{ from: 'Create it', name: 'Number', value, named: false }] }, codeResult("await page.getByRole('row', { name: 'DOC-7' }).click();"));
+      ], { ...tc, priorValues: [{ from: 'Create it', name: 'Number', value, named: false }] }, codeResult(code));
       return readFile(result.specFile!, 'utf8');
     };
     assert.match(await spec('DOC-7'), /could not be recorded/);
     assert.match(await spec('DOC-8'), /DOC-7/);
+    assert.match(await spec('DOC-8', "await page.getByRole('row').nth(2).click();"), /could not be recorded/);
   });
 
   it('finds a value in recorded code whatever its length and escaping', () => {

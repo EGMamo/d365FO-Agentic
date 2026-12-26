@@ -69,6 +69,11 @@ export function usesValue(line: string, value: string): boolean {
   return new RegExp(`(?<![\\p{L}\\p{N}])${wanted.replace(/[.*+?^${}()|[\]\\/]/g, (c) => `\\${c}`)}(?![\\p{L}\\p{N}])`, 'u').test(code);
 }
 
+/** Whether a recorded line picks a control by its position, which says nothing about the record that is there. */
+export function picksByPosition(line: string): boolean {
+  return /\.(?:nth|first|last)\(|\bnth=|:nth-|:(?:first|last)-(?:child|of-type)/.test(line);
+}
+
 /** Marks the current step as incomplete: something was done that the recording does not hold. */
 export function recordGap(recording: RecordingState, tc: TestCase, reported: Array<{ index: number }>): void {
   addLines(recording, tc, reported, [NOT_RECORDED]);
