@@ -169,6 +169,35 @@ describe('scrubbing', () => {
     assert.equal(fixtureProblem(fixture), undefined);
   });
 
+  it('serves the page as it was after the last recorded action, not an earlier one the run did not read', async () => {
+    // The recording read the page before and after going back; the replayed run reads it only after.
+    const { fixture } = scrubCapture(await makeCapture(passingTurns()), { expect: 'passed' });
+    const page = (text: string) => ({ content: [{ type: 'text', text }], isError: false });
+    const tool = (name: string, args: Record<string, unknown>, text: string) => ({ type: 'tool' as const, server: 'playwright', tool: name, args, result: page(text) });
+    fixture.events = [tool('browser_snapshot', {}, 'Draft'), tool('browser_navigate_back', {}, 'went back'), tool('browser_snapshot', {}, 'Order saved')];
+    fixture.tools.playwright.push({ server: 'playwright', name: 'browser_navigate_back', description: 'back', inputSchema: { type: 'object' } });
+    const shown: string[] = [];
+    const turns = [call('playwright__browser_navigate_back', {}, 'k'), call('playwright__browser_snapshot', {}, 's'), call('finish_test', { outcome: 'blocked' }, 'f')];
+    await replayFixture(fixture, {
+      llm: { name: 'x', async complete(req) { shown.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift() ?? call('finish_test', { outcome: 'blocked' }); } },
+    });
+    assert.match(shown.join('\n'), /Order saved/);
+    assert.doesNotMatch(shown.join('\n'), /Draft/);
+  });
+
+  it('finds the recorded call on the same target when the model describes it in other words', async () => {
+    const { fixture } = scrubCapture(await makeCapture(passingTurns()), { expect: 'passed' });
+    const hover = (target: string, element: string, text: string) => ({ type: 'tool' as const, server: 'playwright', tool: 'browser_hover', args: { target, element }, result: { content: [{ type: 'text', text }], isError: false } });
+    fixture.events = [hover('e1', 'Lines tab', 'Lines shown'), hover('e2', 'Vendor tab', 'Vendor shown')];
+    fixture.tools.playwright.push({ server: 'playwright', name: 'browser_hover', description: 'hover', inputSchema: { type: 'object' } });
+    const shown: string[] = [];
+    const turns = [call('playwright__browser_hover', { target: 'e2', element: 'The Vendor tab of the order' }, 'c'), call('finish_test', { outcome: 'blocked' }, 'f')];
+    await replayFixture(fixture, {
+      llm: { name: 'x', async complete(req) { shown.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift() ?? call('finish_test', { outcome: 'blocked' }); } },
+    });
+    assert.match(shown.join('\n'), /Vendor shown/);
+  });
+
   it('keeps the scrubbed run replayable: the recorded calls still match', async () => {
     const { fixture } = scrubCapture(await makeCapture(passingTurns()), { expect: 'passed' });
     const r = await replayFixture(fixture);
@@ -242,6 +271,17 @@ describe('scrubbing', () => {
     } as unknown as Capture;
     const { fixture, report } = scrubCapture(capture, { expect: 'passed' });
     assert.equal(fixture.testCase.url, 'https://dev.azure.com/example-org/Example%20Project/_workitems/edit/7');
+    assert.deepEqual(report.leaks, []);
+  });
+
+  it('replaces a name right after a URL escape, such as the F&O host in a sign-in link', () => {
+    const capture = {
+      kind: 'capture', version: 1, capturedAt: '2026-12-19T00:00:00.000Z', testCase: { id: 'X', source: 'local', title: 't', steps: [] }, config: {}, mcpServers: [], tools: {},
+      events: [{ type: 'tool', server: 'playwright', tool: 'browser_snapshot', args: {}, result: { content: 'https://login.example.com/?wreply=https%3A%2F%2Fprivate-uat.sandbox.operations.dynamics.com%2F', isError: false } }],
+      observed: { outcome: 'passed', steps: [] }, context: { d365BaseUrl: 'https://private-uat.sandbox.operations.dynamics.com' },
+    } as unknown as Capture;
+    const { fixture, report } = scrubCapture(capture, { expect: 'passed' });
+    assert.match(stringsIn(fixture).join('\n'), /https%3A%2F%2Ffno-env\.sandbox\.operations\.dynamics\.com%2F/);
     assert.deepEqual(report.leaks, []);
   });
 

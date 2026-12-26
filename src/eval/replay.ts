@@ -71,6 +71,8 @@ function describe(e: EvalEvent): string {
  */
 class RecordedRun {
   private used = new Set<number>();
+  /** The browser or OData answer served last: the page the case is on in the recording. */
+  private at = -1;
   private orderReported = false;
   /** The recorded run's time: when the last answer served came back. */
   private time = 0;
@@ -79,6 +81,15 @@ class RecordedRun {
 
   private first(match: (e: EvalEvent) => boolean): number {
     return this.events.findIndex((e, n) => !this.used.has(n) && match(e));
+  }
+
+  /**
+   * The next unused answer after the one served last, or else the first one before it. Answers the run skipped show
+   * the page as it was earlier, so an unread one must not be served as the page of now.
+   */
+  private next(match: (e: EvalEvent) => boolean): number {
+    const i = this.events.findIndex((e, n) => n > this.at && !this.used.has(n) && match(e));
+    return i >= 0 ? i : this.first(match);
   }
 
   private take(i: number): EvalEvent {
@@ -90,6 +101,7 @@ class RecordedRun {
       }
     }
     this.used.add(i);
+    if (this.events[i].type !== 'model') this.at = i;
     this.time = Math.max(this.time, this.events[i].at ?? this.time);
     return this.events[i];
   }
@@ -124,15 +136,17 @@ class RecordedRun {
       },
       callTool: async (server, tool, args) => {
         const named = (e: EvalEvent): e is ToolEvent => e.type === 'tool' && e.server === server && e.tool === tool;
-        let i = this.first((e) => named(e) && sameJson(e.args, args));
+        let i = this.next((e) => named(e) && sameJson(e.args, args));
         if (i >= 0) return answer(this.take(i) as ToolEvent);
         if (this.strict) {
-          i = this.first(named);
+          i = this.next(named);
           if (i >= 0) this.divergences.push(`${tool} was called with ${short(args)}; the recording has ${short((this.events[i] as ToolEvent).args)}`);
           this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
           return notRecorded(`this ${tool} call`);
         }
-        i = this.first(named);
+        // `element` only describes the target in words, and each model words it differently.
+        i = this.next((e) => named(e) && sameJson({ ...e.args, element: undefined }, { ...args, element: undefined }));
+        if (i < 0) i = this.next(named);
         if (i < 0) {
           const last = this.events.filter(named).at(-1);
           if (last) return answer(last);
@@ -150,7 +164,7 @@ class RecordedRun {
   odata(): Pick<ODataClient, 'query'> {
     return {
       query: async (query) => {
-        const i = this.first((e) => e.type === 'odata' && sameJson(e.query, query));
+        const i = this.next((e) => e.type === 'odata' && sameJson(e.query, query));
         if (i < 0) {
           this.divergences.push(`OData query ${short(query)} is not in the recording`);
           throw new ODataSignInError('Replay: this query is not in the recording.');
