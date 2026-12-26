@@ -1251,11 +1251,12 @@ export class AgentOrchestrator {
     const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v : undefined);
     const company = text(args.company)?.trim();
     // Same rule as for page links: a case stays inside its legal entity.
-    if (company && ctx.tc.legalEntity && company.toLowerCase() !== ctx.tc.legalEntity.toLowerCase()) {
-      const note = this.clean(`${ODATA_TOOL_NAME}: company ${company} is not the test's legal entity ${ctx.tc.legalEntity}`, LIMITS.blockNote);
+    const own = ctx.tc.legalEntity ?? this.cfg.D365_COMPANY;
+    if (company && own && company.toLowerCase() !== own.toLowerCase()) {
+      const note = this.clean(`${ODATA_TOOL_NAME}: company ${company} is not the test's legal entity ${own}`, LIMITS.blockNote);
       ctx.policyBlocks.push(note);
       console.warn(`[guardrail] blocked ${note}`);
-      return { content: JSON.stringify({ error: `Blocked by policy: company ${company} is not this test's legal entity (${ctx.tc.legalEntity}). Retrying will not help.` }), policyBlocked: true };
+      return { content: JSON.stringify({ error: `Blocked by policy: company ${company} is not this test's legal entity (${own}). Retrying will not help.` }), policyBlocked: true };
     }
     try {
       this.odata ??= new ODataClient(this.cfg);

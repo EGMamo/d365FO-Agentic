@@ -9,6 +9,13 @@ const cfg = { D365_BASE_URL: `${ORIGIN}/` } as AppConfig;
 const source: ODataTokenSource = { mode: 'browser', async token() { return 'tok'; } };
 
 describe('buildODataUrl', () => {
+  it('refuses a filter that closes a bracket or a quote it did not open, so it cannot widen the company', () => {
+    for (const filter of ["A eq 1) or (B eq 2", "A eq 1)", "(A eq 1", "A eq 'x", "A eq 'it''s') or (B eq 'y'"]) {
+      assert.throws(() => buildODataUrl(ORIGIN, { entity: 'VendorsV2', filter, company: 'USMF' }), /brackets and quotes/, filter);
+    }
+    assert.match(buildODataUrl(ORIGIN, { entity: 'VendorsV2', filter: "(A eq ')' or B eq 'it''s (') and contains(C,'x')", company: 'USMF' }), /dataAreaId/);
+  });
+
   it('builds a read-only query under /data with encoded options', () => {
     assert.equal(
       buildODataUrl(ORIGIN, { entity: 'VendorsV2', select: 'VendorAccountNumber, VendorGroupId', filter: "VendorAccountNumber eq 'US-101'", orderby: 'VendorAccountNumber desc', top: 5, company: 'usmf' }),
