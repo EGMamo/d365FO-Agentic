@@ -72,7 +72,11 @@ describe('case action rules', () => {
   });
 
   it('puts one line from the step in the user prompt and does not restate a catalog', () => {
+    assert.doesNotMatch(baseSystemPrompt(cfg), /take over approvals/);
+    assert.match(baseSystemPrompt({ ...cfg, AGENT_REASSIGN_APPROVALS: true }), /take over approvals[\s\S]*only for a document this case submitted/);
+    assert.match(testCaseUserPrompt(tc('Approve it'), [], [], [], undefined, true, undefined, true), /take over approvals/);
     const prompt = testCaseUserPrompt(tc('Go to the page named in this step'), [], [], [], undefined, true);
+    assert.doesNotMatch(prompt, /take over approvals/);
     assert.match(prompt, /Open the form this step names: Go to the page named in this step/);
     assert.doesNotMatch(prompt, /Supplier requests|SystemDefinedNewButton|earlier cases of this run|Work items assigned to me/);
     assert.match(prompt, /on the document already open/);

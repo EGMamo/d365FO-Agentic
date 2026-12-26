@@ -110,6 +110,10 @@ export function stepNamesDialog(title: string, stepText: string): boolean {
   return words.every((word) => tokens.has(word) || [...tokens].some((token) => token.length >= 4 && word.length >= 4 && (token.startsWith(word) || word.startsWith(token))));
 }
 
+/** What to do with an approval F&O assigned to another user, when the run may take it over. */
+const REASSIGN_APPROVAL =
+  'This run may take over approvals. When a step needs an approval and F&O offers the signed-in user no approval action because the work item is assigned to someone else, do not report `no_access` yet: open the workflow history of that document, reassign its pending work item to the signed-in user, go back to the document and do the approval. Pick the user by user ID, not by display name: it is the submitter the workflow history shows for this document. Check that F&O filled in a name for that ID before you confirm. Do this only for a document this case submitted, and for no other work item. If the workflow then assigns a further approval to someone else, do the same for that one. Say in `observed` who the approval was assigned to and that it was reassigned. Report `no_access` only when F&O refuses the reassignment or the approval. When the step\'s expected result is who the approver is, report that from the original assignment, before reassigning.';
+
 /** The four rules, stated once, for every case. */
 export function caseActionRules(): string {
   return [
@@ -174,6 +178,7 @@ export function baseSystemPrompt(cfg: AppConfig): string {
           `${fillFromErpEnabled(cfg) ? '14' : '13'}. Some cases name a user role or another user to act as (for example "User Role = Category Head", a role left as TBC, "Sign in as a named person", "sign in as the approver"). A person named in the step is not a second account. Do not block the case, do not report it before you try, and do not look for other credentials: do those steps as the user who is signed in, and say so in \`observed\` ("done as the signed-in user, not as <name>"). Do the approval action the step names, on the document already open. Report \`cause: "no_access"\` only after F&O itself refuses the action for lack of permission.`,
         ]
       : []),
+    ...(cfg.AGENT_REASSIGN_APPROVALS ? ['', REASSIGN_APPROVAL] : []),
     ...(cfg.AGENT_USAGE_METER === true
       ? [
           '',
@@ -198,6 +203,8 @@ export function testCaseUserPrompt(
   actAsSignedIn = false,
   /** Steps the saved recording already ran (replay first), and the step the agent starts at. */
   handoff?: { replayed: number[]; next: number; reason: string },
+  /** Repeat the rule for approvals assigned to someone else, for the same reason. */
+  reassignApprovals = false,
 ): string {
   const first = tc.steps.find((s) => !preBlocked.some((b) => b.index === s.index) && !handoff?.replayed.includes(s.index));
   const actionLine = first ? stepActionLine(first.action) : '';
@@ -267,6 +274,7 @@ export function testCaseUserPrompt(
           '',
         ]
       : []),
+    ...(reassignApprovals ? [REASSIGN_APPROVAL, ''] : []),
     ...(handoff
       ? [
           handoff.replayed.length

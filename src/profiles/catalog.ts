@@ -66,6 +66,14 @@ export const FIELD_CATALOG: FieldSpec[] = [
   },
   {
     group: 'Dynamics 365 F&O',
+    key: 'AGENT_REASSIGN_APPROVALS',
+    label: 'Take over approvals',
+    options: ['', 'false', 'true'],
+    advanced: true,
+    help: 'true (test environments only): when a step needs an approval that F&O assigned to someone else, the agent reassigns that work item to the signed-in user, approves it and notes it in the result. It does this only for documents the case itself submitted. The signed-in user must be allowed to reassign work items, and the workflow must let a submitter approve. The result shows that the approval works, not that the right approver was picked. false (default): such a step is blocked as no access.',
+  },
+  {
+    group: 'Dynamics 365 F&O',
     key: 'AGENT_FILL_FROM_ERP',
     label: 'Fill unset data from F&O',
     options: ['', 'true', 'false'],
