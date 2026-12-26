@@ -3,7 +3,7 @@
 Chat and Tests share the connection under **Settings → AI connection**. You can skip the key in the first-run wizard and return here before starting a run.
 
 1. Choose **Claude (Anthropic)** for the Messages API or **Local or OpenAI-compatible** for a chat completions endpoint that supports function calling.
-2. Leave **API URL** empty for Anthropic. For a company gateway use HTTPS. A server running on your own computer can use HTTP on loopback, such as `http://127.0.0.1:11434/v1`.
+2. Leave **API URL** empty for Anthropic. For a company gateway use HTTPS. A server running on your own computer can use HTTP on loopback, such as `http://127.0.0.1:11434/v1`. The key is sent to that server only: an answer that redirects to another server is an error, so enter the final address.
 3. Enter the **API key or token** accepted by that endpoint. The app requires a value even for a local server with authentication turned off. In that case, enter `local`. Under **Advanced connection settings**, use **Gateway bearer token** for gateways that expect `Authorization: Bearer`. This token takes precedence over the API key with the OpenAI-compatible format.
 4. Choose **Discover models** or enter the exact **Model** name the endpoint provides. The default for Claude is `claude-opus-5-5`. Claude Opus 4.5 retires on 22 January 2027; **Test connection** and `doctor` warn while it is selected.
 5. Choose **Save**, then **Test connection** to send a real model request. Save errors preserve your entries.
