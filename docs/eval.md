@@ -91,6 +91,20 @@ Accuracy 91.7% (11/12), false passes 1, false fails 0, diverged 1
 With `--with-model`, divergences are expected (the model may take another path) and a call that is not in the
 recording gets the closest recorded result or an error, so read accuracy and false passes, not divergences.
 
+## Judging one step at a time
+
+A model that drives a whole recorded case soon takes another path and gets pages from another moment, so its verdict can
+say more about the recording than about the model. The hill-climbing script therefore judges each step on its own by
+default: the current prompt and tools, with everything the recorded run had read when it first reported that step, and
+one model call for the verdict. Nothing the recorded run concluded about that step is shown.
+
+Every step of a fixture confirmed as `passed` is judged. For a failed or blocked case, list the steps whose verdict a
+person confirmed, by hand in the fixture:
+
+```json
+"expected": { "outcome": "failed", "steps": [[4, "failed"]] }
+```
+
 ## Improving the score
 
 To tune the prompt, tool descriptions, model or effort round by round, follow

@@ -40,7 +40,7 @@ export interface ReplayResult {
   divergences: string[];
 }
 
-function rebuild(e: RecordedError): Error {
+export function rebuild(e: RecordedError): Error {
   if (e.name === 'LlmUnavailableError') return new LlmUnavailableError(e.message, e.status);
   if (e.name === 'LlmHttpError' && e.status !== undefined) return new LlmHttpError(e.message, e.status);
   const err = e.name === 'ODataSignInError' ? new ODataSignInError(e.message) : new Error(e.message);

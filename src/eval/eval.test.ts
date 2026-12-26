@@ -12,6 +12,7 @@ import { behaviourConfig, fixtureProblem, loadFixtures, stringsIn, type Capture,
 import { EvalRecorder } from './record.js';
 import { evalFailed, replayFixture, runEval } from './replay.js';
 import { parseTerms, scrubCapture } from './scrub.js';
+import { confirmedSteps, judgeStep, stepChecks } from './step-checks.js';
 import { syntheticFixtures } from './synthetic.js';
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'evals', 'fixtures');
@@ -460,5 +461,72 @@ describe('replay', () => {
     assert.equal(blocked.mode, 'model');
     assert.equal(blocked.correct, 1);
     assert.equal(evalFailed(blocked), false);
+  });
+});
+
+describe('judging step by step', () => {
+  const twoReports = () => [
+    call('playwright__browser_snapshot', {}, 's1'),
+    call('report_step', { index: 1, status: 'failed', observed: 'an earlier answer the model must not see' }, 'r1'),
+    call('report_step', { index: 1, status: 'passed', verified: true, observed: 'Order SO-55120 saved for Acme Widgets' }, 'r2'),
+    call('finish_test', { outcome: 'passed' }, 'f'),
+  ];
+  const fixtureOf = async () => scrubCapture(await makeCapture(twoReports(), 'Saved order'), { expect: 'passed' }).fixture;
+
+  it('asks for the verdict at the first report, with the pages read and without any recorded verdict', async () => {
+    const f = await fixtureOf();
+    const { checks, problems } = await stepChecks(f);
+    assert.deepEqual(problems, []);
+    assert.deepEqual(checks.map((c) => [c.id, c.step, c.expected]), [[`${f.id}#step1`, 1, 'passed']]);
+    const { messages, system, tools } = checks[0].request;
+    const sent = JSON.stringify(messages);
+    assert.match(sent, /Saved order/);
+    assert.doesNotMatch(sent, /an earlier answer/);
+    assert.match(messages.at(-1)!.content, /Judge step 1 now/);
+    assert.ok(system && tools?.some((t) => t.name === 'report_step'));
+  });
+
+  it('sends no signed reasoning and no cancelled signal', async () => {
+    const f = await fixtureOf();
+    for (const e of f.events) if (e.type === 'model' && e.response) e.response.providerContent = [{ type: 'thinking', thinking: 'x', signature: 'y' }];
+    const [check] = (await stepChecks(f)).checks;
+    assert.ok(check.request.messages.some((m) => m.role === 'assistant'));
+    assert.ok(check.request.messages.every((m) => m.providerContent === undefined));
+    assert.equal(check.request.signal, undefined);
+  });
+
+  it('keeps a recorded model error in its place, so later answers still meet their own request', async () => {
+    const f = await fixtureOf();
+    // The call that sizes the budget failed, and the run went on with the default budget.
+    f.config.AGENT_AUTO_BUDGET = true;
+    f.events.unshift({ type: 'model', error: { name: 'Error', message: 'overloaded', status: 529 } });
+    const { checks, problems } = await stepChecks(f);
+    assert.deepEqual(problems, []);
+    const asked = checks[0].request.messages.flatMap((m) => m.toolCalls ?? []).map((c) => c.name);
+    assert.deepEqual(asked, ['playwright__browser_snapshot'], 'the reading before the report is there, and the failed call is not');
+  });
+
+  it('uses only confirmed steps, and names one that was never reported', async () => {
+    const f = await fixtureOf();
+    f.testCase.steps.push({ index: 2, action: 'Post it', expected: 'Posted' });
+    assert.deepEqual(confirmedSteps(f), [[1, 'passed'], [2, 'passed']]);
+    assert.match((await stepChecks(f)).problems.join(), /step 2 has no recorded report/);
+    f.expected = { outcome: 'failed' };
+    assert.deepEqual(confirmedSteps(f), []);
+    f.expected.steps = [[1, 'failed']];
+    assert.equal(fixtureProblem(f), undefined);
+    assert.deepEqual((await stepChecks(f)).checks.map((c) => c.expected), ['failed']);
+    f.expected.steps = [[7, 'failed']];
+    assert.match(fixtureProblem(f) ?? '', /expected.steps/);
+  });
+
+  it('reads the verdict from either reporting tool, and none when the step was not judged', async () => {
+    const [check] = (await stepChecks(await fixtureOf())).checks;
+    const judge = (res: LlmCompleteResponse) => judgeStep(check, { name: 'x', complete: async () => res });
+    assert.deepEqual(await judge(call('report_step', { index: 1, status: 'failed', observed: 'Draft' })), { status: 'failed', verified: false, observed: 'Draft' });
+    assert.equal((await judge(call('report_steps', { steps: [{ index: 1, status: 'blocked' }] }))).status, 'blocked');
+    assert.equal((await judge(call('report_step', { index: 1, status: ' Pass ' }))).status, 'passed', 'the wordings the agent accepts count');
+    assert.deepEqual(await judge(call('report_step', { index: 2, status: 'passed' })), {});
+    assert.deepEqual(await judge(call('playwright__browser_snapshot', {})), {});
   });
 });
