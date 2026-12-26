@@ -714,7 +714,7 @@ export class AgentOrchestrator {
       progress: holds.progress,
       placeholders: placeholdersByStep(findPlaceholders(tc).filter((p) => !notMissing.has(`${p.step}|${p.text}`))),
       browser: { changed: Boolean(replay?.changed), acted: false },
-      verdicts: { preflight: new Set([...preBlocked.map((s) => s.index), ...split.cannotCheck.map((p) => p.step)]), derived: new Map(), converted: [], confirmAsked: false },
+      verdicts: { preflight: new Set([...preBlocked.map((s) => s.index), ...split.cannotCheck.map((p) => p.step)]), derived: new Map(), converted: [], confirmAsked: false, refused: new Set(), unreportedAsked: false },
       fill: { values: new Map(), seen: [] },
       ...(this.cfg.AGENT_DRY_RUN ? {} : { evidence: new PageEvidence() }),
       signal,

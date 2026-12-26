@@ -157,7 +157,7 @@ describe('assertion discipline', () => {
   });
 
   it('refuses a pass when a required action without an expected result was never reported', async () => {
-    const { result } = await run([call('begin_step', { index: 2 }), snapshot(), call('report_step', checked), finish()], {}, shows('Saved'));
+    const { result } = await run([call('begin_step', { index: 2 }), snapshot(), call('report_step', checked), finish(), finish()], {}, shows('Saved'));
     assert.equal(result.outcome, 'blocked');
     assert.match(result.errorMessage ?? '', /required step 1/);
   });

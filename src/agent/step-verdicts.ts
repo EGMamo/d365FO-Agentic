@@ -41,6 +41,10 @@ export interface VerdictState {
   converted: number[];
   /** finish_test was already kept open once for such failures. */
   confirmAsked: boolean;
+  /** Steps whose last report was refused, so they still have no verdict from it. */
+  refused: Set<number>;
+  /** finish_test was held once for the steps without a verdict. */
+  unreportedAsked: boolean;
 }
 
 /** What recording a verdict reads and changes. */
@@ -126,6 +130,18 @@ export function finishTest(args: Record<string, unknown>, ctx: VerdictContext, c
       }),
     };
   }
+  const open = unreported(ctx, outcome);
+  if (open.length && !ctx.verdicts.unreportedAsked) {
+    ctx.verdicts.unreportedAsked = true;
+    return {
+      content: JSON.stringify({
+        ok: false,
+        testStillOpen: true,
+        note: `Step ${open.join(', ')} ${open.length > 1 ? 'have' : 'has'} no verdict yet${open.some((i) => ctx.verdicts.refused.has(i)) ? ' (a refused report records nothing)' : ''}. Report what really happened in each, as passed only if it was done and checked. Then call finish_test again.`,
+      }),
+      needsRead: true,
+    };
+  }
   const errorMessage = typeof args.errorMessage === 'string' ? clean(args.errorMessage, LIMITS.error) : undefined;
   const summary = typeof args.summary === 'string' ? clean(args.summary, LIMITS.summary) : '';
   if (summary) ctx.learnings.push(summary);
@@ -138,6 +154,26 @@ export function finishTest(args: Record<string, unknown>, ctx: VerdictContext, c
 }
 
 /**
+ * Steps that were left out by mistake when the case ends: their report was refused, a later step has a verdict, or the
+ * case is said to have passed. Steps after the one that stopped the case were simply not reached.
+ */
+function unreported(ctx: VerdictContext, outcome: StepStatus): number[] {
+  const order = ctx.tc.steps.map((s) => s.index);
+  const last = Math.max(-1, ...ctx.steps.map((s) => order.indexOf(s.index)));
+  return order.filter((index, at) => !ctx.steps.some((s) => s.index === index) && (ctx.verdicts.refused.has(index) || (ctx.steps.length > 0 && (at < last || outcome === 'passed'))));
+}
+
+/** Records one step verdict, and remembers a refused one until the step has a verdict. */
+function recordStep(args: Record<string, unknown>, ctx: VerdictContext, tool: 'report_step' | 'report_steps', clean: Clean): ReturnType<typeof validateAndRecord> {
+  const r = validateAndRecord(args, ctx, tool, clean);
+  const index = Number(args.index);
+  if ('error' in r) {
+    if (ctx.tc.steps.some((s) => s.index === index)) ctx.verdicts.refused.add(index);
+  } else ctx.verdicts.refused.delete(index);
+  return r;
+}
+
+/**
  * Validates and records one step verdict (report_step, or one entry of report_steps).
  *
  * Two corrections keep the verdicts honest without costing model turns:
@@ -146,7 +182,7 @@ export function finishTest(args: Record<string, unknown>, ctx: VerdictContext, c
  *   The model can still record a defect of its own with `independent: true`.
  * - A step blocked for missing data blocks every not-yet-reported step that uses the same placeholder.
  */
-function recordStep(
+function validateAndRecord(
   args: Record<string, unknown>,
   ctx: VerdictContext,
   tool: 'report_step' | 'report_steps',

@@ -19,7 +19,7 @@ function context(): VerdictContext {
     guard: { authStop: () => undefined } as unknown as AttemptGuard,
     progress: { step: undefined, formOpen: false, observations: 0 },
     placeholders: new Map(),
-    verdicts: { preflight: new Set(), derived: new Map(), converted: [], confirmAsked: false },
+    verdicts: { preflight: new Set(), derived: new Map(), converted: [], confirmAsked: false, refused: new Set(), unreportedAsked: false },
     learnings: [],
   };
 }
@@ -61,6 +61,23 @@ describe('step verdicts', () => {
     assert.equal(second.done, true);
     assert.equal(second.outcome, 'blocked');
     assert.deepEqual(ctx.learnings, ['Stopped at step 1']);
+  });
+
+  it('keeps finish_test open once for steps left without a verdict', () => {
+    const ends = (reports: Array<Record<string, unknown>>, outcome: string) => {
+      const ctx = context();
+      ctx.tc.steps[1].expected = 'Saved';
+      for (const r of reports) reportStep(r, ctx, clean);
+      const first = finishTest({ outcome }, ctx, clean);
+      if (!first.done) assert.equal(finishTest({ outcome }, ctx, clean).done, true, 'asked only once');
+      return first.done ? 'ended' : JSON.parse(first.content).note;
+    };
+    const passed = (index: number) => ({ index, status: 'passed' });
+    assert.match(ends([passed(1), passed(2)], 'blocked'), /^Step 2 has no verdict yet \(a refused report/);
+    assert.match(ends([{ index: 3, status: 'blocked' }], 'blocked'), /^Step 1, 2 have no verdict yet\. /);
+    assert.match(ends([passed(1)], 'passed'), /^Step 2, 3 have/);
+    assert.equal(ends([passed(1), { index: 2, status: 'blocked', cause: 'other' }], 'blocked'), 'ended', 'a later step was not reached');
+    assert.equal(ends([], 'blocked'), 'ended');
   });
 
   it('report_steps records each entry and marks the call errored only when every entry fails', () => {

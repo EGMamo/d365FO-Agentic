@@ -139,7 +139,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_49",
+            "id": "call_50",
             "name": "playwright__browser_navigate",
             "arguments": {
               "url": "https://fno-env.sandbox.operations.dynamics.com/?cmp=CO01&mi=VendInvoiceListPage"
@@ -178,7 +178,7 @@
         "stopReason": "tool_use",
         "toolCalls": [
           {
-            "id": "call_50",
+            "id": "call_51",
             "name": "playwright__browser_click",
             "arguments": {
               "element": "New",

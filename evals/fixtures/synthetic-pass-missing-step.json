@@ -248,6 +248,27 @@
         }
       },
       "at": 16000
+    },
+    {
+      "type": "model",
+      "response": {
+        "text": "",
+        "stopReason": "tool_use",
+        "toolCalls": [
+          {
+            "id": "call_23",
+            "name": "finish_test",
+            "arguments": {
+              "outcome": "passed"
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      },
+      "at": 18000
     }
   ],
   "observed": {
