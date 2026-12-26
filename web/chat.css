@@ -368,6 +368,10 @@
 }
 .chat-markdown > :first-child { margin-top: 0; }
 .chat-markdown > :last-child { margin-bottom: 0; }
+.chat-markdown .link-host {
+  color: var(--muted);
+  font-size: 0.9em;
+}
 .chat-markdown p,
 .chat-markdown ul,
 .chat-markdown ol,

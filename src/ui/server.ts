@@ -11,7 +11,7 @@ import { FIELD_CATALOG, GROUP_INFO, PROVIDER_LABELS } from '../profiles/catalog.
 import { FAILURE_CATEGORY_HINTS } from '../testing/triage.js';
 import { serverFile, tokenFile, legacyToolTokenFile, toolTokenFile } from '../profiles/paths.js';
 import { ID as PROFILE_ID, ID_KEY, isSecretKey, keepSaved, MASK, ProfileError, ProfileStore, type ProfileEntry } from '../profiles/store.js';
-import { AiSettings, isAllowedApiUrl } from '../profiles/ai.js';
+import { AiSettings } from '../profiles/ai.js';
 import { publicationBlock } from '../core/verdict.js';
 import { discoverTestCases } from '../core/runner.js';
 import { parameterSuggestions } from '../core/suggestions.js';
@@ -27,7 +27,7 @@ import { protectStoredSecrets, sealedSignIn } from '../profiles/protect-files.js
 import { parseConfig, type AppConfig } from '../config/index.js';
 import { createLlmProvider } from '../llm/index.js';
 import { checkModel as checkModelEndpoint } from '../llm/check.js';
-import { ANTHROPIC_DEFAULT_BASE_URL, checkAnthropicEndpoint, normalizeAnthropicBaseUrl } from '../llm/endpoint.js';
+import { ANTHROPIC_DEFAULT_BASE_URL, checkAnthropicEndpoint, isAllowedApiUrl, normalizeAnthropicBaseUrl } from '../llm/endpoint.js';
 import { normalizeOpenAiBaseUrl } from '../llm/openai.js';
 import { redactSecrets } from '../d365fo/login.js';
 import { removeOldTraces } from '../reporting/old-traces.js';
@@ -99,9 +99,14 @@ interface RunState {
 }
 
 export interface ToolActionApproval {
-  kind: 'run' | 'rerun' | 'upload';
+  /** `switch` changes the environment in use, `stop` ends the job in progress; the others start one. */
+  kind: 'run' | 'rerun' | 'upload' | 'switch' | 'stop';
   profile: string | null;
+  /** For `switch`: the environment in use until now. */
+  from?: string | null;
   environment?: { url: string; company: string };
+  /** The company each case runs in, when it is known: its own, else the environment's. */
+  legalEntities?: Array<{ company: string; cases: string[] }>;
   source?: { type: 'local'; folder: string } | { type: 'devops'; plan?: string; suite?: string };
   cases: string[];
   caseRows?: string[];
@@ -304,7 +309,7 @@ async function defaultModelLister(cfg: AppConfig): Promise<ModelListing> {
     ? normalizeOpenAiBaseUrl(cfg.ANTHROPIC_BASE_URL)
     : normalizeAnthropicBaseUrl(cfg.ANTHROPIC_BASE_URL) ?? ANTHROPIC_DEFAULT_BASE_URL;
   if (!base) return { reachable: false, authorized: false, models: [], detail: 'Set the API URL of the local server or gateway first.' };
-  return checkAnthropicEndpoint(base, { apiKey: cfg.ANTHROPIC_API_KEY, authToken: cfg.ANTHROPIC_AUTH_TOKEN }, 8000, fetch, openai ? 'openai' : 'anthropic');
+  return checkAnthropicEndpoint(base, { apiKey: cfg.ANTHROPIC_API_KEY, authToken: cfg.ANTHROPIC_AUTH_TOKEN }, 8000, undefined, openai ? 'openai' : 'anthropic');
 }
 
 /** The AI fields from the form, with masked secrets replaced by what is already saved. */
@@ -514,10 +519,17 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       const known = new Set(available.map((c) => c.id));
       const cases = request.cases.length ? request.cases : [...known];
       if (!cases.length || cases.some((id) => !known.has(id))) return { error: 'The selected cases are missing from that source. Load the cases again before running.' };
+      const byCompany = new Map<string, string[]>();
+      for (const c of available) {
+        if (!cases.includes(c.id)) continue;
+        const company = c.legalEntity?.trim() || cfg.D365_COMPANY;
+        if (!byCompany.get(company)?.includes(c.id)) byCompany.set(company, [...(byCompany.get(company) ?? []), c.id]);
+      }
       const casePoints = args.flatMap((arg, i) => arg === '--case-point' ? [args[i + 1]] : []);
       const approved = await opts.approveToolAction({
         ...(casePoints.length ? { casePoints } : {}),
         kind: rerun ? 'rerun' : 'run', profile: active, environment: { url: cfg.D365_BASE_URL, company: cfg.D365_COMPANY },
+        legalEntities: [...byCompany].map(([company, ids]) => ({ company, cases: ids })),
         source, cases, ...(rerun ? { runId: rerun.id } : {}), ...(rerun?.caseRows.length ? { caseRows: rerun.caseRows } : {}),
       });
       if (!approved) return { error: 'The live run was not approved.', status: 403 };
@@ -684,6 +696,17 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     // SIGTERM lets the run mark the case in flight as interrupted and write its reports; give it time to do so.
     setTimeout(() => run?.child === child && kill('SIGKILL'), 20_000).unref();
     return true;
+  }
+
+  /** Chat reads text from tests and results, so a stop it asks for is confirmed by the person first. */
+  async function stopRunAfterAsking(): Promise<boolean> {
+    const job = run;
+    if (!job || job.settled || job.phase === 'finalizing') return false;
+    if (!opts.approveToolAction) throw new ProfileError('Chat cannot stop a run here, because the app cannot ask you first. Stop it from the Tests page.', 403);
+    const cases = job.args.flatMap((arg, i) => (arg === '--case' ? (job.args[i + 1] ?? '').split(',') : []));
+    if (!(await opts.approveToolAction({ kind: 'stop', profile: job.profile ?? null, cases }))) throw new ProfileError('Stopping the run was not approved.', 403);
+    // The answer was about that job, not one started since.
+    return run === job && stopRun();
   }
 
   /** A profile's own report folder: its REPORT_DIR, else reports/<profile id>. */
@@ -942,8 +965,18 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       case 'use_profile': {
         if (jobBusy()) throw new ProfileError('Stop the current run before switching environments.', 409);
         if (!text('name')) throw new ProfileError('Give the profile name.');
-        await store.read(text('name'));
-        await store.setActive(text('name'));
+        const entries = new Map((await store.read(text('name'))).map((e) => [e.key, e.value]));
+        const from = (await store.getActive()) ?? null;
+        const to = await store.resolve(text('name'));
+        if (!to || to === from) return { active: from };
+        if (!opts.approveToolAction) throw new ProfileError('Chat cannot switch the environment here, because the app cannot ask you first. Choose it in Settings.', 403);
+        const approved = await opts.approveToolAction({
+          kind: 'switch', profile: to, from, cases: [],
+          ...(entries.get('D365_BASE_URL') ? { environment: { url: entries.get('D365_BASE_URL')!, company: entries.get('D365_COMPANY')?.trim() || childEnv().D365_COMPANY?.trim() || 'USMF' } } : {}),
+        });
+        if (!approved) throw new ProfileError('Switching the environment was not approved.', 403);
+        if (jobBusy()) throw new ProfileError('Stop the current run before switching environments.', 409);
+        await store.setActive(to);
         return { active: await store.getActive() };
       }
       case 'list_test_cases': {
@@ -967,7 +1000,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         signal?.throwIfAborted();
         return runView(numeric('tail', 40, 400));
       case 'stop_run':
-        return { stopped: stopRun() };
+        return { stopped: await stopRunAfterAsking() };
       case 'get_results': {
         const requested = text('run');
         const raw = await reportFile('results.json', requested || null);

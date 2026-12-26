@@ -162,7 +162,7 @@ describe('custom Claude API URL', () => {
     assert.equal(ok.ANTHROPIC_BASE_URL, 'https://gw.example/anthropic');
     assert.deepEqual(validateForRun(ok).filter((i) => /ANTHROPIC/.test(i)), []);
     assert.equal(createLlmProvider(ok).name, 'anthropic');
-    assert.match(validateForRun(env({ ANTHROPIC_BASE_URL: 'gw.example' })).join('\n'), /ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is required for the custom Claude API URL[\s\S]*not a valid http\(s\) URL/);
+    assert.match(validateForRun(env({ ANTHROPIC_BASE_URL: 'gw.example' })).join('\n'), /ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is required for the custom Claude API URL[\s\S]*must be an HTTPS address/);
     assert.match(validateForRun(env({})).join('\n'), /ANTHROPIC_API_KEY is required for provider=anthropic/);
   });
 

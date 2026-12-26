@@ -7,6 +7,7 @@ import type {
   LlmToolCall,
 } from './types.js';
 import { ANTHROPIC_DEFAULT_BASE_URL, normalizeAnthropicBaseUrl } from './endpoint.js';
+import { fetchSameServer } from '../utils/http.js';
 import { effortFor, type Effort } from './models.js';
 
 const EPHEMERAL = { cache_control: { type: 'ephemeral' } } as const;
@@ -80,8 +81,8 @@ export class AnthropicProvider implements LlmProvider {
     client?: AnthropicClientLike;
   }) {
     // Node's own fetch, not the SDK's bundled HTTP agent: it honours the proxy and system certificates set up by
-    // configureNetwork (src/net/network.ts).
-    this.client = opts.client ?? (new ConfiguredAnthropic({ ...anthropicClientOptions(opts), fetch: globalThis.fetch }) as unknown as AnthropicClientLike);
+    // configureNetwork (src/net/network.ts). It follows redirects on the same server only.
+    this.client = opts.client ?? (new ConfiguredAnthropic({ ...anthropicClientOptions(opts), fetch: fetchSameServer }) as unknown as AnthropicClientLike);
     this.model = opts.model;
     this.defaultMaxTokens = opts.maxTokens;
     this.defaultEffort = opts.effort;
