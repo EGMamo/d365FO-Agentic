@@ -8,7 +8,7 @@ import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { MENU_ITEM_FILE } from '../d365fo/navigation.js';
 import type { ODataClient } from '../d365fo/odata.js';
 import { LlmHttpError, LlmUnavailableError } from '../llm/errors.js';
-import type { LlmProvider } from '../llm/types.js';
+import type { LlmCompleteRequest, LlmCompleteResponse, LlmProvider } from '../llm/types.js';
 import type { McpTools } from '../mcp/manager.js';
 import type { StepStatus } from '../testing/types.js';
 import { loadFixtures, verdictOf, type EvalEvent, type Fixture, type RecordedError, type Verdict } from './fixture.js';
@@ -30,6 +30,11 @@ export interface ReplayOptions {
   llm?: LlmProvider;
   /** Settings that pick and shape the model in `model` mode (LLM_*), laid over the fixture's. */
   llmConfig?: Partial<AppConfig>;
+  /**
+   * Follows the recorded answers with the current settings, and shows each request with the answer it gets. Every turn
+   * is held to the pages recorded for it, so a call the recording does not have cannot shift the pages of later turns.
+   */
+  onAnswer?: (req: LlmCompleteRequest, res: LlmCompleteResponse) => void;
 }
 
 export interface ReplayResult {
@@ -40,7 +45,7 @@ export interface ReplayResult {
   divergences: string[];
 }
 
-export function rebuild(e: RecordedError): Error {
+function rebuild(e: RecordedError): Error {
   if (e.name === 'LlmUnavailableError') return new LlmUnavailableError(e.message, e.status);
   if (e.name === 'LlmHttpError' && e.status !== undefined) return new LlmHttpError(e.message, e.status);
   const err = e.name === 'ODataSignInError' ? new ODataSignInError(e.message) : new Error(e.message);
@@ -74,10 +79,21 @@ class RecordedRun {
   /** The browser or OData answer served last: the page the case is on in the recording. */
   private at = -1;
   private orderReported = false;
+  /** When following the recorded answers: where the next one stands, which this turn's calls must not pass. */
+  private end = Infinity;
   /** The recorded run's time: when the last answer served came back. */
   private time = 0;
 
-  constructor(private events: EvalEvent[], private tools: Fixture['tools'], private toolsListedAt: Record<string, number>, private strict: boolean, private divergences: string[]) {}
+  constructor(private events: EvalEvent[], private tools: Fixture['tools'], private toolsListedAt: Record<string, number>, private strict: boolean, private divergences: string[], private onAnswer?: ReplayOptions['onAnswer']) {
+    if (onAnswer) this.turnFrom(-1);
+  }
+
+  /** Starts the turn after the answer at `i`: its calls come before the next recorded answer. */
+  private turnFrom(i: number): void {
+    this.at = i;
+    const next = this.events.findIndex((e, n) => n > i && e.type === 'model');
+    this.end = next < 0 ? this.events.length : next;
+  }
 
   private first(match: (e: EvalEvent) => boolean): number {
     return this.events.findIndex((e, n) => !this.used.has(n) && match(e));
@@ -88,7 +104,7 @@ class RecordedRun {
    * model run the latest one up to now is served again instead; a strict replay takes the skipped one and reports the order.
    */
   private next(match: (e: EvalEvent) => boolean): number {
-    const i = this.events.findIndex((e, n) => n > this.at && !this.used.has(n) && match(e));
+    const i = this.events.findIndex((e, n) => n > this.at && n < this.end && !this.used.has(n) && match(e));
     if (i >= 0) return i;
     return this.strict ? this.first(match) : this.events.reduce((last, e, n) => (n <= this.at && match(e) ? n : last), -1);
   }
@@ -115,14 +131,16 @@ class RecordedRun {
   llm(): LlmProvider {
     return {
       name: 'recording',
-      complete: async () => {
+      complete: async (req) => {
         const i = this.first((e) => e.type === 'model');
         if (i < 0) {
           this.divergences.push('the run asked the model more often than recorded');
           throw new LlmUnavailableError('Replay: no recorded model answer is left.');
         }
         const e = this.take(i) as ModelEvent;
+        if (this.onAnswer) this.turnFrom(i);
         if (e.error) throw rebuild(e.error);
+        this.onAnswer?.(req, e.response!);
         return structuredClone(e.response!);
       },
     };
@@ -202,17 +220,18 @@ function replayConfig(f: Fixture, dir: string, llmConfig: Partial<AppConfig> = {
 
 export async function replayFixture(f: Fixture, opts: ReplayOptions = {}): Promise<ReplayResult> {
   const divergences: string[] = [];
-  const run = new RecordedRun(f.events, f.tools ?? {}, f.toolsListedAt ?? {}, !opts.llm, divergences);
+  const strict = !opts.llm && !opts.onAnswer;
+  const run = new RecordedRun(f.events, f.tools ?? {}, f.toolsListedAt ?? {}, strict, divergences, opts.llm ? undefined : opts.onAnswer);
   const dir = await mkdtemp(join(tmpdir(), 'd365fo-eval-'));
   try {
-    const cfg = replayConfig(f, dir, opts.llm ? opts.llmConfig : {});
+    const cfg = replayConfig(f, dir, strict ? {} : opts.llmConfig);
     if (f.menuItems) {
       await mkdir(cfg.KB_DIR, { recursive: true });
       await writeFile(join(cfg.KB_DIR, MENU_ITEM_FILE), JSON.stringify(f.menuItems), 'utf8');
     }
     const orchestrator = new AgentOrchestrator({ cfg, llm: opts.llm ?? run.llm(), mcp: run.mcp(), mcpServers: f.mcpServers, odata: run.odata(), ...(run.clock() ? { clock: run.clock() } : {}) });
     const result = await orchestrator.runTestCase(structuredClone(f.testCase));
-    if (!opts.llm) {
+    if (strict) {
       if (run.unused('model')) divergences.push(`${run.unused('model')} recorded model answer(s) were not used`);
       if (run.unused('tool')) divergences.push(`${run.unused('tool')} recorded browser call(s) were not made`);
       if (run.unused('odata')) divergences.push(`${run.unused('odata')} recorded OData quer(ies) were not made`);

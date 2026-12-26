@@ -3,7 +3,7 @@ import type { AppConfig } from '../config/index.js';
 import { withoutProviderContent, type LlmCompleteRequest, type LlmCompleteResponse, type LlmProvider } from '../llm/types.js';
 import type { StepStatus } from '../testing/types.js';
 import type { Fixture } from './fixture.js';
-import { rebuild, replayFixture } from './replay.js';
+import { replayFixture } from './replay.js';
 
 /**
  * One step of a recorded run, judged on its own. The model gets what the agent had read when it first reported the
@@ -45,33 +45,25 @@ export function confirmedSteps(f: Fixture): Array<[number, StepStatus]> {
 const ask = (step: number) =>
   `The reading for step ${step} is done. Judge step ${step} now, only on what was read above: call report_step once, for step ${step}, and no other tool.`;
 
-/** Replays the recorded answers, free, and keeps the request that led to each confirmed step's first report. */
-export async function stepChecks(f: Fixture, llmConfig: Partial<AppConfig> = {}): Promise<{ checks: StepCheck[]; problems: string[] }> {
+/**
+ * Replays the recorded answers, free, and keeps the request that led to each confirmed step's first report.
+ * `divergences` are calls the recording does not have; the step they belong to was read with less than the run had.
+ */
+export async function stepChecks(f: Fixture, llmConfig: Partial<AppConfig> = {}): Promise<{ checks: StepCheck[]; problems: string[]; divergences: string[] }> {
   const wanted = new Map(confirmedSteps(f));
-  const answers = f.events.flatMap((e) => (e.type === 'model' ? [e] : []));
   const found = new Map<number, StepCheck>();
-  let next = 0;
-  const recorded: LlmProvider = {
-    name: 'recording',
-    async complete(req) {
-      const answer = answers[next++];
-      // A failed call keeps its place: the run carried on after it, and skipping it would shift every later answer.
-      if (answer?.error) throw rebuild(answer.error);
-      const res = answer?.response;
-      if (!res) throw new Error('Replay: no recorded model answer is left.');
-      for (const [step, expected] of wanted) {
-        if (found.has(step) || !reportOf(res, step)) continue;
-        const { signal: _signal, ...rest } = req;
-        // Reasoning is signed for the text it was given with, which scrubbing changed.
-        const messages = [...withoutProviderContent(structuredClone(req.messages)), { role: 'user' as const, content: ask(step) }];
-        found.set(step, { id: `${f.id}#step${step}`, step, expected, request: { ...structuredClone(rest), messages } });
-      }
-      return structuredClone(res);
-    },
+  const onAnswer = (req: LlmCompleteRequest, res: LlmCompleteResponse) => {
+    for (const [step, expected] of wanted) {
+      if (found.has(step) || !reportOf(res, step)) continue;
+      const { signal: _signal, ...rest } = req;
+      // Reasoning is signed for the text it was given with, which scrubbing changed.
+      const messages = [...withoutProviderContent(structuredClone(req.messages)), { role: 'user' as const, content: ask(step) }];
+      found.set(step, { id: `${f.id}#step${step}`, step, expected, request: { ...structuredClone(rest), messages } });
+    }
   };
-  const { error } = await replayFixture(f, { llm: recorded, llmConfig });
+  const { error, divergences } = await replayFixture(f, { onAnswer, llmConfig });
   const problems = [...wanted.keys()].filter((s) => !found.has(s)).map((s) => `${f.id}: step ${s} has no recorded report${error ? ` (${error})` : ''}`);
-  return { checks: [...found.values()].sort((a, b) => a.step - b.step), problems };
+  return { checks: [...found.values()].sort((a, b) => a.step - b.step), problems, divergences };
 }
 
 export async function judgeStep(check: StepCheck, llm: LlmProvider): Promise<StepAnswer> {

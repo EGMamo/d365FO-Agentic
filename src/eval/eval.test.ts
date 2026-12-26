@@ -506,6 +506,29 @@ describe('judging step by step', () => {
     assert.deepEqual(asked, ['playwright__browser_snapshot'], 'the reading before the report is there, and the failed call is not');
   });
 
+  it('shows each turn its own recorded pages, though an earlier call is not in the recording', async () => {
+    const f = await fixtureOf();
+    const page = (text: string) => ({ type: 'tool' as const, server: 'playwright', tool: 'browser_snapshot', args: {}, result: { content: [{ type: 'text', text }], isError: false } });
+    const model = (response: LlmCompleteResponse) => ({ type: 'model' as const, response });
+    const look = (id: string) => model(call('playwright__browser_snapshot', {}, id));
+    f.testCase.steps.push({ index: 2, action: 'Post it', expected: 'Posted' });
+    // The run that was recorded read no page in its first turn: its build answered that call itself.
+    f.events = [
+      look('a'), look('b'), page('Order form open'),
+      model(call('report_step', { index: 1, status: 'passed', verified: true, observed: 'form' }, 'r1')),
+      look('c'), page('Order posted'),
+      model(call('report_step', { index: 2, status: 'passed', verified: true, observed: 'posted' }, 'r2')),
+      model(call('finish_test', { outcome: 'passed' }, 'f')),
+    ];
+    const { checks, problems, divergences } = await stepChecks(f);
+    assert.deepEqual(problems, []);
+    const read = checks.map((c) => c.request.messages.filter((m) => m.role === 'tool').map((m) => m.content).join('\n'));
+    assert.match(read[0], /Order form open/);
+    assert.doesNotMatch(read[0], /Order posted/, 'step 1 must not see the page of step 2');
+    assert.match(read[1], /Order posted/);
+    assert.equal(divergences.length, 1);
+  });
+
   it('uses only confirmed steps, and names one that was never reported', async () => {
     const f = await fixtureOf();
     f.testCase.steps.push({ index: 2, action: 'Post it', expected: 'Posted' });
