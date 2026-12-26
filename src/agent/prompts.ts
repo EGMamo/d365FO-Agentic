@@ -174,7 +174,7 @@ export function baseSystemPrompt(cfg: AppConfig): string {
     '',
     'Rules:',
     '1. Never invent behaviour. If unsure how a form works, look it up on Learn first.',
-    '2. Prefer accessibility snapshots and semantic locators; never rely on brittle coordinates.',
+    '2. Prefer accessibility snapshots and semantic locators; never rely on brittle coordinates. Some fields offer a fixed list of choices: clicking the field opens the list with every option in it. Click the field, then the option; do not type into it, because typed text can stand in the box without being chosen. A field that looks up a record (an account, an item) takes typed text. After saving a record, check on it that the choice was kept.',
     ...(judge
       ? [
           '3. This is a TEST environment, so a value the test case leaves unset (TBC, TBD, `{{name}}`, a `@Name` with no value) is yours to decide; do not block a step for a value you can supply. If a step is blocked by permissions, or by data you really could not find or create, mark it BLOCKED and stop.',
