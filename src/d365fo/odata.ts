@@ -65,7 +65,7 @@ const FIELD = '[A-Za-z_][A-Za-z0-9_]{0,80}';
 const SELECT = new RegExp(`^${FIELD}(\\s*,\\s*${FIELD}){0,39}$`);
 const ORDERBY = new RegExp(`^${FIELD}(\\s+(asc|desc))?(\\s*,\\s*${FIELD}(\\s+(asc|desc))?){0,4}$`, 'i');
 /** Letters, digits, spaces and the few symbols OData filters use. No `&`, `#`, `?`, `$`, backslash or line breaks, so nothing can add a query option. */
-const FILTER = /^[A-Za-z0-9_ '.,()\-:+%*]{1,500}$/;
+const FILTER = /^[A-Za-z0-9_ '.,()\-:+%*@]{1,500}$/;
 const COMPANY = /^[A-Za-z0-9]{1,4}$/;
 
 export interface ODataQuery { entity: string; select?: string; filter?: string; orderby?: string; top?: number; company?: string }
@@ -167,6 +167,22 @@ export class ODataClient {
     while (rows.length > 1 && JSON.stringify(rows).length > MAX_RESULT_CHARS) rows = rows.slice(0, Math.ceil(rows.length / 2));
     const note = rows.length < all.length ? `Showing ${rows.length} of ${all.length} rows to keep the answer small; pass \`select\` with fewer fields.` : all.length === Math.min(Number(q.top ?? 10), MAX_TOP) ? 'There may be more rows; narrow `filter` or raise `top` (at most 25).' : undefined;
     return { entity: q.entity, count: rows.length, rows, ...(note ? { note } : {}) };
+  }
+
+  /**
+   * The F&O user ID of the account that reads the data, when that is the account the tests sign in with. The Azure CLI
+   * can be signed in as someone else, so it gives none. Never throws: a run goes on without it.
+   */
+  async signedInUser(signal?: AbortSignal): Promise<string | undefined> {
+    if (this.source.mode === 'azure-cli') return undefined;
+    try {
+      const account = tokenAccount(await this.source.token(signal));
+      if (!account) return undefined;
+      const { rows } = await this.query({ entity: 'SystemUsers', select: 'UserID', filter: `Alias eq '${account.replace(/'/g, "''")}'`, top: 2 }, signal);
+      return rows.length === 1 && typeof rows[0].UserID === 'string' && rows[0].UserID ? rows[0].UserID : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Whether the sign-in works: gets a token and reads one row. For the setup check. */

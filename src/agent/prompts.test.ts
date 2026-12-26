@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AppConfig } from '../config/index.js';
 import type { TestCase } from '../testing/types.js';
-import { baseSystemPrompt, caseActionRules, dialogTitleHasStepWords, isLineStep, pathPages, stepActionLine, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, caseActionRules, dialogTitleHasStepWords, isLineStep, pathPages, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
 
 const cfg = {
   D365_BASE_URL: 'https://x.example', D365_COMPANY: 'USMF', AGENT_JUDGE_UNSET: true, AGENT_IGNORE_USER_ROLE: true,
@@ -44,6 +44,16 @@ describe('case action rules', () => {
     assert.equal(stepSearchWords('Navigate to: One module > Another area > Words the step wrote. Then stop.', 'Other caption'), 'Words the step wrote');
     assert.equal(stepSearchWords('Open the page named here', 'page named here'), 'page named here');
     assert.equal(stepSearchWords('Check the total', 'Asked caption'), 'Asked caption');
+  });
+
+  it('ends the path where the step goes on, and searches for another page once the named one was open', () => {
+    const action = 'Navigate to: Sales > Orders > Orders prepared by me, open the order, then select Actions > Approve. Check it in Order history.';
+    assert.equal(stepSearchWords(action, 'Work items'), 'Orders prepared by me');
+    assert.equal(stepSearchWords(action, 'Orders'), 'Orders prepared by me');
+    assert.equal(stepSearchWords(action, 'Order history'), 'Order history');
+    assert.equal(stepSearchWords(action, 'Common > Work items', true), 'Work items');
+    assert.deepEqual(stepModulePath(action, 'Orders prepared by me'), ['Sales', 'Orders']);
+    assert.deepEqual(stepModulePath('Navigate to: Sales > Orders > All orders then select New > Line.', 'All orders'), ['Sales', 'Orders']);
   });
 
   it('keeps a dialog whose title contains the step words, and rejects one that does not', () => {

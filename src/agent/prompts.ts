@@ -50,19 +50,29 @@ export function stepActionLine(action: string, opts?: { recordOpen?: boolean; ha
   return '';
 }
 
+/** The parts of the path a step writes after "Navigate to:". It ends where the step goes on: at a full stop, a comma or "then". */
+function navigatePath(action: string): string[] {
+  const nav = /navigate to:\s*([^.]*)/i.exec(action.replace(/\s+/g, ' '))?.[1] ?? '';
+  const first = nav.indexOf('>') + 1;
+  const path = nav.slice(0, first) + nav.slice(first).split(/[,;]|\sthen\s/i)[0];
+  return path.split('>').map((part) => part.trim()).filter(Boolean);
+}
+
 /**
  * The page words in the current step, for the navigation search when no caption matches exactly.
  * A path uses its last segment, which is the page name the step wrote. No catalog is consulted.
+ * Once that page was open (`reached`), or when the step names the asked page elsewhere, the asked page is meant.
  */
-export function stepSearchWords(action: string, asked = ''): string {
+export function stepSearchWords(action: string, asked = '', reached = false): string {
   const text = action.replace(/\s+/g, ' ').trim();
-  const nav = /navigate to:\s*([^.]*)/i.exec(text);
-  if (nav?.[1]) {
-    const parts = nav[1].split('>').map((part) => part.trim()).filter(Boolean);
-    const last = (parts[parts.length - 1] ?? '').replace(/[,;].*$/, '').trim();
-    if (last) return last.slice(0, 80);
+  const want = (asked.split('>').pop() ?? '').replace(/\s+/g, ' ').trim();
+  const path = navigatePath(action);
+  const last = path[path.length - 1];
+  if (last) {
+    const names = (s: string): boolean => s.toLowerCase().includes(want.toLowerCase());
+    const another = want && (reached || (names(text) && !path.some(names)));
+    return (another ? want : last).slice(0, 80);
   }
-  const want = asked.replace(/\s+/g, ' ').trim();
   if (want && text.toLowerCase().includes(want.toLowerCase())) return want.slice(0, 80);
   const starts = [openInstruction(action), action.search(/\bgo to\b/i)].filter((at) => at >= 0);
   const asks = starts.length ? action.slice(Math.min(...starts)).replace(/\s+/g, ' ') : '';
@@ -75,11 +85,8 @@ export function stepSearchWords(action: string, asked = ''): string {
 
 /** The module path before the page caption in "Navigate to: A > B > Caption", when the step wrote that caption. */
 export function stepModulePath(action: string, caption: string): string[] {
-  const nav = /navigate to:\s*([^.]*)/i.exec(action.replace(/\s+/g, ' '));
-  if (!nav?.[1]) return [];
-  const parts = nav[1].split('>').map((part) => part.trim()).filter(Boolean);
-  const last = (parts[parts.length - 1] ?? '').replace(/[,;].*$/, '').trim();
-  return last.toLowerCase() === caption.trim().toLowerCase() ? parts.slice(0, -1) : [];
+  const path = navigatePath(action);
+  return path[path.length - 1]?.toLowerCase() === caption.trim().toLowerCase() ? path.slice(0, -1) : [];
 }
 
 /**
@@ -122,7 +129,7 @@ export function asksToReassign(action: string): boolean {
 
 /** What to do with an approval F&O assigned to another user, when the run may take it over. */
 const REASSIGN_APPROVAL =
-  'This run may take over approvals. When a document this case submitted is pending with someone else, waiting or refreshing does not approve it: once the submission itself shows, report the step that submitted it, and go on. When a step needs an approval and F&O offers the signed-in user no approval action because the work item is assigned to someone else, do not report `no_access` yet: open the workflow history of that document, reassign its pending work item to the signed-in user, go back to the document and do the approval. Pick the user by user ID, not by display name: it is the submitter the workflow history shows for this document. Check that F&O filled in a name for that ID before you confirm. Do this only for a document this case submitted, and for no other work item. If the workflow then assigns a further approval to someone else, do the same for that one. Say in `observed` who the approval was assigned to and that it was reassigned. Report `no_access` only when F&O refuses the reassignment or the approval. When the step\'s expected result is who the approver is, report that from the original assignment, before reassigning.';
+  'This run may take over approvals. When a document this case submitted is pending with someone else, waiting or refreshing does not approve it: once the submission itself shows, report the step that submitted it, and go on. When a step needs an approval and F&O offers the signed-in user no approval action because the work item is assigned to someone else, do not report `no_access` yet: open the workflow history of that document, reassign its pending work item to the signed-in user, go back to the document and do the approval. Pick the user by user ID, not by display name: it is the submitter the workflow history shows for this document, whose ID can differ from the name shown. Check that F&O filled in a name for that ID before you confirm. Do this only for a document this case submitted, and for no other work item. If the workflow then assigns a further approval to someone else, do the same for that one. Say in `observed` who the approval was assigned to and that it was reassigned. Report `no_access` only when F&O refuses the reassignment or the approval. When the step\'s expected result is who the approver is, report that from the original assignment, before reassigning.';
 
 /** Shown with a page that offers to reassign work, when the run may take over approvals. */
 export const PENDING_APPROVAL_NOTE =
