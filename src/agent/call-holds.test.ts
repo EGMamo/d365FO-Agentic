@@ -41,6 +41,18 @@ describe('CallHolds', () => {
     assert.equal(h.refusedInARow, 0);
   });
 
+  it('lets a check of an earlier step read more than one page after the last step succeeded', () => {
+    const { h } = holds();
+    const steps = [passed(1)];
+    h.ran('report_step', {}, { content: '{}' }, 1, new Set(), steps);
+    assert.match(h.hold(SNAPSHOT, {}, 1, steps)?.signature ?? '', /^succeeded:/);
+    h.needRead();
+    assert.equal(h.hold(SNAPSHOT, {}, 1, steps), undefined);
+    h.ran(CLICK, {}, { content: '' }, 1, new Set([1]), steps);
+    assert.equal(h.hold(SNAPSHOT, {}, 1, steps), undefined);
+    assert.ok(h.hold(SNAPSHOT, {}, 1, steps), 'the same page read twice is still held');
+  });
+
   it('holds page reads after a step succeeded, until the next step begins', () => {
     const { h } = holds();
     const steps: StepResult[] = [];
