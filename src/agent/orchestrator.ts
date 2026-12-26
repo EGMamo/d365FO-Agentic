@@ -957,7 +957,7 @@ export class AgentOrchestrator {
         };
       }
     }
-    let denied = this.guardrails.checkCall(server, toolName, args, ctx.tc.legalEntity);
+    let denied = this.guardrails.checkCall(server, toolName, args, ctx.tc.legalEntity) ?? (server === 'playwright' ? this.reassignment(toolName, args, ctx) : undefined);
     if (!denied && server === 'playwright') {
       try {
         denied = await this.destructiveCall(toolName, args, ctx);
@@ -968,6 +968,16 @@ export class AgentOrchestrator {
     }
     if (denied) return this.refuseCall(call.name, denied, ctx);
     return this.runTool(call, server, toolName, args, ctx, opts);
+  }
+
+  /** Why a click may not hand work to another user: the run does not take over approvals, and the step does not ask for it. */
+  private reassignment(toolName: string, args: Record<string, unknown>, ctx: DispatchContext): string | undefined {
+    if (toolName !== 'browser_click' || this.cfg.AGENT_REASSIGN_APPROVALS) return undefined;
+    const target = String(args.target ?? args.ref ?? '');
+    if (!/reassign/i.test(`${String(args.element ?? '')} ${target} ${this.seenRefs.get(target) ?? ''}`)) return undefined;
+    const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
+    if (/reassign/i.test(`${active?.action ?? ''} ${active?.expected ?? ''}`)) return undefined;
+    return 'reassigning work to another user is off for this run (set AGENT_REASSIGN_APPROVALS=true to allow it)';
   }
 
   /** Notes a call the policy refuses, and tells the model. */

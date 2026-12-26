@@ -671,7 +671,7 @@ describe('unrelated dialog', () => {
 describe('what a browser call tells the model', () => {
   const snapshot = (...lines: string[]) => ['### Page', '- Page URL: https://x/?cmp=USMF&mi=Form', '- Page Title: Open record -- App', '### Snapshot', '```yaml', ...lines, '```'].join('\n');
   /** Runs the calls one per turn against a fake browser; returns what the model was sent, what the browser was asked, and the result. */
-  async function run(calls: Array<[string, Record<string, unknown>]>, answer: (tool: string, args: Record<string, unknown>) => { content: string; isError: boolean } | undefined) {
+  async function run(calls: Array<[string, Record<string, unknown>]>, answer: (tool: string, args: Record<string, unknown>) => { content: string; isError: boolean } | undefined, over: Partial<AppConfig> = {}, action = 'Check the balance') {
     const dir = await mkdtemp(join(tmpdir(), 'orch-'));
     const asked: Array<{ tool: string; args: Record<string, unknown> }> = [];
     const turns: LlmCompleteResponse[] = [
@@ -679,13 +679,13 @@ describe('what a browser call tells the model', () => {
       { text: '', stopReason: 'tool_use', toolCalls: [{ id: 'f', name: 'finish_test', arguments: { outcome: 'passed' } }] },
     ];
     let seen: string[] = [];
-    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, AGENT_FNO_AUTO_WAIT: false, PW_TRACE: 'off' } as AppConfig;
+    const cfg = { LLM_PROVIDER: 'anthropic', AGENT_DRY_RUN: false, AGENT_VERBOSE: false, AGENT_MAX_STEPS: 20, REPORT_DIR: dir, D365_BASE_URL: 'https://x', D365_COMPANY: 'USMF', AGENT_RECORD_TESTS: false, AGENT_FNO_AUTO_WAIT: false, PW_TRACE: 'off', ...over } as AppConfig;
     const llm = { name: 'fake', async complete(req: { messages: LlmMessage[] }) { seen = req.messages.filter((m) => m.role === 'tool').map((m) => m.content); return turns.shift()!; } };
     const mcp = {
       async listTools() { return []; },
       async callTool(_s: string, tool: string, args: Record<string, unknown> = {}) { asked.push({ tool, args }); return answer(tool, args) ?? { content: 'ok', isError: false }; },
     };
-    const step: TestCase = { id: 'T1', source: 'local', title: 'A case', steps: [{ index: 1, action: 'Check the balance' }] };
+    const step: TestCase = { id: 'T1', source: 'local', title: 'A case', steps: [{ index: 1, action }] };
     const res = await new AgentOrchestrator({ cfg, llm, mcp, mcpServers: ['playwright'] } as never).runTestCase(step);
     return { seen, asked, res };
   }
@@ -740,6 +740,17 @@ describe('what a browser call tells the model', () => {
       return { content: page, isError: false };
     });
     assert.match(seen[0], /F&O said: "Errors The form does not exist\."/);
+  });
+
+  it('reassigns work to another user only when the run or the step asks for it', async () => {
+    const page = snapshot('- button "Reassign" [ref=e5]');
+    const clicks = async (over: Partial<AppConfig>, action?: string) => {
+      const { asked } = await run([['playwright__browser_snapshot', {}], ['playwright__browser_click', { target: 'e5' }]], () => ({ content: page, isError: false }), over, action);
+      return asked.filter((c) => c.tool === 'browser_click').length;
+    };
+    assert.equal(await clicks({}), 0);
+    assert.equal(await clicks({ AGENT_REASSIGN_APPROVALS: true }), 1);
+    assert.equal(await clicks({}, 'Reassign the work item to a colleague'), 1);
   });
 
   it('finds a control again when its ref came with an opened page', async () => {
