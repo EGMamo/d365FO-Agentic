@@ -6,6 +6,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { AgentOrchestrator } from './orchestrator.js';
 import { withTargets } from './orchestrator.fakes.js';
+import { usesValue } from '../replay/recording.js';
 import type { AppConfig } from '../config/index.js';
 import type { LlmCompleteResponse } from '../llm/types.js';
 import type { TestCase } from '../testing/types.js';
@@ -101,6 +102,13 @@ describe('safe standalone recording and capture', () => {
     };
     assert.match(await spec('DOC-7'), /could not be recorded/);
     assert.match(await spec('DOC-8'), /DOC-7/);
+  });
+
+  it('finds a value in recorded code whatever its length and escaping', () => {
+    for (const [line, value] of [["fill('42')", '42'], ["fill('O\\'Brien')", "O'Brien"], ['fill("a \\"b\\" c")', 'a "b" c'], ["fill('one\\ntwo')", 'one\ntwo'], ["fill('caf\\u00e9')", 'café'], ["fill('C\\\\D')", 'C\\D'], ["fill('-5')", '-5']])
+      assert.equal(usesValue(line, value), true, line);
+    assert.equal(usesValue("fill('1420')", '42'), false);
+    assert.equal(usesValue("fill('x')", ' '), false);
   });
 
   it('reads code only from the code section of the result itself, not from page text in it', async () => {

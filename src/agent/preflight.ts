@@ -12,10 +12,12 @@ export type PreflightMode = 'block' | 'partial' | 'off';
 /**
  * generate: a new value the step creates. config: covered by the run settings. missing: existing data or setup nobody
  * named. lookup: existing master or setup data that reading F&O can find (an active vendor, an item, a warehouse).
+ * earlier: a value an earlier case of the run recorded, offered only when there are any.
  * not_placeholder: ordinary wording that only looks like one ("the order is ready to be confirmed").
  */
-export type PlaceholderKind = 'generate' | 'config' | 'missing' | 'lookup' | 'not_placeholder';
+export type PlaceholderKind = 'generate' | 'config' | 'missing' | 'lookup' | 'earlier' | 'not_placeholder';
 const KINDS: readonly PlaceholderKind[] = ['generate', 'config', 'missing', 'lookup', 'not_placeholder'];
+const KINDS_WITH_EARLIER: readonly PlaceholderKind[] = [...KINDS, 'earlier'];
 
 export interface PreflightOptions {
   /** A user role (or another user to act as) is covered by the signed-in user instead of being missing data. */
@@ -128,7 +130,7 @@ export function isDescriptive(text: string): boolean {
   return !/^(?:TBC|TBD|TBA|to be (?:confirmed|defined|decided|determined|advised))$/i.test(text.trim());
 }
 
-const CLASSIFY_TOOL: LlmTool = {
+const classifyTool = (kinds: readonly PlaceholderKind[]): LlmTool => ({
   name: 'classify_placeholders',
   description: 'Record the kind of every listed placeholder.',
   inputSchema: {
@@ -142,13 +144,17 @@ const CLASSIFY_TOOL: LlmTool = {
           required: ['id', 'kind'],
           properties: {
             id: { type: 'integer' },
-            kind: { type: 'string', enum: [...KINDS] },
+            kind: { type: 'string', enum: [...kinds] },
           },
         },
       },
     },
   },
-};
+});
+
+/** Added when earlier cases of the run recorded values: one of them is not missing, though this case did not create it. */
+const EARLIER_KIND =
+  'One more kind, which goes before the others: - earlier: the case means something an earlier case of this run made or used, and a value listed under "Recorded by earlier cases" is that thing. The names need not be written the same way. It is not missing, although this case did not create it. When no listed value is the thing meant, do not use this kind: judge it by the rules above.';
 
 /** The classifier's instructions. What counts as `config`, `lookup` and `missing` depends on the run's settings. */
 export function classifySystem(opts: PreflightOptions = {}): string {
@@ -228,21 +234,25 @@ export async function preflightCase(tc: TestCase, llm: LlmProvider, signal?: Abo
     if (!unique[slot].steps.includes(p.step)) unique[slot].steps.push(p.step);
     slotOf[i] = slot;
   });
+  const prior = tc.priorValues ?? [];
+  const allowed = prior.length ? KINDS_WITH_EARLIER : KINDS;
+  const tool = classifyTool(allowed);
   const prompt = [
     `Test case #${tc.id}: ${tc.title}`,
     '',
     'Placeholders:',
     ...unique.map(({ rep, steps }, id) => `${id}. "${rep.text}" (in the ${rep.where}) — ${stepText(rep).slice(0, 600)}${steps.length > 1 ? ` [also used in ${steps.map((s) => (s === 0 ? 'the preconditions' : `step ${s}`)).join(', ')}]` : ''}`),
+    ...(prior.length ? ['', 'Recorded by earlier cases of this run, newest first:', ...prior.map((v) => `- ${v.from}: ${v.name} = ${v.value}`)] : []),
   ].join('\n');
 
   const askedAt = Date.now();
   // About 25 tokens per answer entry, plus room for the model to think first; a cut-off answer would be no answer.
   const maxTokens = Math.min(8192, 2048 + unique.length * 100);
-  const response = await llm.complete({ system: classifySystem(opts), messages: [{ role: 'user', content: prompt }], tools: [CLASSIFY_TOOL], maxTokens, effort: 'low', signal });
+  const response = await llm.complete({ system: prior.length ? `${classifySystem(opts)}\n${EARLIER_KIND}` : classifySystem(opts), messages: [{ role: 'user', content: prompt }], tools: [tool], maxTokens, effort: 'low', signal });
   usage.modelMs = Date.now() - askedAt;
   addCall(usage, response.usage, opts.price);
 
-  const call = response.toolCalls.find((c) => c.name === CLASSIFY_TOOL.name);
+  const call = response.toolCalls.find((c) => c.name === tool.name);
   const list = call && Array.isArray(call.arguments?.placeholders) ? (call.arguments.placeholders as unknown[]) : undefined;
   if (!list) {
     const cut = response.stopReason === 'max_tokens';
@@ -252,7 +262,7 @@ export async function preflightCase(tc: TestCase, llm: LlmProvider, signal?: Abo
   for (const item of list) {
     const r = item as { id?: unknown; kind?: unknown };
     const id = typeof r.id === 'string' && /^\d+$/.test(r.id) ? Number(r.id) : r.id;
-    if (typeof id === 'number' && KINDS.includes(r.kind as PlaceholderKind)) kinds.set(id, r.kind as PlaceholderKind);
+    if (typeof id === 'number' && allowed.includes(r.kind as PlaceholderKind)) kinds.set(id, r.kind as PlaceholderKind);
   }
   // A placeholder the model left out is not blocked on: only a stated "missing" stops a case. With role handling on,
   // the model is told roles are `config`; a role it calls missing anyway still stops the case, as the setting says.

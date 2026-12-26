@@ -28,7 +28,7 @@ import { planBudget, type CaseBudget } from './budget.js';
 import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, consentAsked, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
 import { HANDS_OVER, UNREADABLE, offersReassign } from './destructive.js';
-import { appendRecording, recordGap, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
+import { appendRecording, recordGap, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest, usesValue } from '../replay/recording.js';
 import { addOpenedToSpec, replayProjectConfig } from '../replay/spec.js';
 import { loadReplayPlan, readStepResult, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
 import { valuesForRow } from '../devops/parameters.js';
@@ -1076,7 +1076,7 @@ export class AgentOrchestrator {
       ctx.signal?.throwIfAborted();
       if (fno && RECORDABLE_BROWSER_TOOLS.has(toolName) && !res.isError && !this.cfg.AGENT_DRY_RUN && this.cfg.AGENT_RECORD_TESTS !== false) {
         // Typed again later, an earlier case's value would open the record of that run: leave the step to the agent.
-        const borrowed = ctx.tc.priorValues?.some((v) => !v.named && v.value.length >= 3 && ranCode.some((line) => line.includes(v.value)));
+        const borrowed = ctx.tc.priorValues?.some((v) => !v.named && ranCode.some((line) => usesValue(line, v.value)));
         if (borrowed) recordGap(ctx.recording, ctx.tc, ctx.steps);
         else appendRecording(ctx.recording, ctx.tc, ctx.steps, ranCode);
       }
