@@ -531,6 +531,25 @@ describe('judging step by step', () => {
     assert.deepEqual(divergences.map((d) => d.match(/target":"(\w+)/)?.[1]), ['e1', 'e9']);
   });
 
+  it('does not answer a call with a page of an earlier turn, even for the same call', async () => {
+    const f = await fixtureOf();
+    const look = (id: string, element: string) => ({ type: 'model' as const, response: call('playwright__browser_snapshot', { element }, id) });
+    // The second turn asks for the same page in other words, and the recording has no answer for that.
+    f.events = [
+      look('a', 'the form'),
+      { type: 'tool', server: 'playwright', tool: 'browser_snapshot', args: { element: 'the form' }, result: { content: [{ type: 'text', text: 'Order form open' }], isError: false } },
+      look('b', 'the order form'),
+      { type: 'model', response: call('report_step', { index: 1, status: 'passed', verified: true, observed: 'form' }, 'r1') },
+      { type: 'model', response: call('finish_test', { outcome: 'passed' }, 'f') },
+      { type: 'model', response: call('finish_test', { outcome: 'passed' }, 'f2') },
+    ];
+    const { checks, divergences } = await stepChecks(f);
+    const read = checks[0].request.messages.filter((m) => m.role === 'tool').map((m) => m.content);
+    assert.match(read[0], /Order form open/);
+    assert.match(read[1], /is not in the recording/);
+    assert.equal(divergences.length, 1);
+  });
+
   it('uses only confirmed steps, and names one that was never reported', async () => {
     const f = await fixtureOf();
     f.testCase.steps.push({ index: 2, action: 'Post it', expected: 'Posted' });

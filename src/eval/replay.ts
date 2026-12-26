@@ -79,7 +79,8 @@ class RecordedRun {
   /** The browser or OData answer served last: the page the case is on in the recording. */
   private at = -1;
   private orderReported = false;
-  /** When following the recorded answers: where the next one stands, which this turn's calls must not pass. */
+  /** When following the recorded answers: the ones this turn stands between. Its calls get no answer from outside. */
+  private start = -1;
   private end = Infinity;
   /** The recorded run's time: when the last answer served came back. */
   private time = 0;
@@ -90,7 +91,7 @@ class RecordedRun {
 
   /** Starts the turn after the answer at `i`: its calls come before the next recorded answer. */
   private turnFrom(i: number): void {
-    this.at = i;
+    this.at = this.start = i;
     const next = this.events.findIndex((e, n) => n > i && e.type === 'model');
     this.end = next < 0 ? this.events.length : next;
   }
@@ -106,7 +107,7 @@ class RecordedRun {
   private next(match: (e: EvalEvent) => boolean): number {
     const i = this.events.findIndex((e, n) => n > this.at && n < this.end && !this.used.has(n) && match(e));
     if (i >= 0) return i;
-    return this.strict ? this.first(match) : this.events.reduce((last, e, n) => (n <= this.at && match(e) ? n : last), -1);
+    return this.strict ? this.first(match) : this.events.reduce((last, e, n) => (n > this.start && n <= this.at && match(e) ? n : last), -1);
   }
 
   private take(i: number, used = true): EvalEvent {
@@ -165,10 +166,9 @@ class RecordedRun {
           this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
           return notRecorded(`this ${tool} call`);
         }
-        // The closest answer stays unused: the call it was recorded for may still come. Following the recorded answers,
-        // one from an earlier turn would show another action's result.
+        // The closest answer stays unused: the call it was recorded for may still come.
         i = this.next(named);
-        if (i < 0 || (this.onAnswer && i <= this.at)) {
+        if (i < 0) {
           this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
           return notRecorded(`this ${tool} call`);
         }
