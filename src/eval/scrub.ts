@@ -35,8 +35,8 @@ export interface ScrubReport {
 interface Term { original: string; replacement: string; label: string; pattern: RegExp }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** The term as a whole word: not inside a longer word or number. */
-const wordPattern = (s: string) => new RegExp(`(?<![A-Za-z0-9])${escape(s)}(?![A-Za-z0-9])`, 'gi');
+/** The term as a whole word: not inside a longer word or number. A URL escape before it (`%2Fhost`) is no part of a word. */
+const wordPattern = (s: string) => new RegExp(`(?:(?<![A-Za-z0-9])|(?<=%[0-9A-F]{2}))${escape(s)}(?![A-Za-z0-9])`, 'gi');
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const GUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
