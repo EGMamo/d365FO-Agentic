@@ -3,7 +3,8 @@ import { hostOf } from '../d365fo/environment.js';
 import { TOKEN_PATTERNS } from '../d365fo/login.js';
 import type { StepStatus } from '../testing/types.js';
 import { recordingName } from './record.js';
-import { secretForms, SECRET_PLACEHOLDER, type Capture, type Fixture } from './fixture.js';
+import { secretForms } from '../d365fo/login.js';
+import { SECRET_PLACEHOLDER, type Capture, type Fixture } from './fixture.js';
 
 /**
  * Turns a raw capture into a fixture that can be shared: names of the environment, the account, the company,
@@ -67,7 +68,8 @@ class Replacer {
     const o = original?.trim();
     if (!o || o.length < minLength || o.toLowerCase() === replacement.toLowerCase()) return;
     // Also as it reads in a URL (an Azure DevOps project name in a work-item link), with the replacement encoded alike.
-    const forms: Array<[string, string]> = [...secretForms(o).map((f) => [f, replacement] as [string, string]), [encodeURIComponent(o), encodeURIComponent(replacement)]];
+    const encoded = encodeURIComponent(o);
+    const forms: Array<[string, string]> = secretForms(o).map((f) => [f, f === encoded && f !== o ? encodeURIComponent(replacement) : replacement]);
     for (const [form, value] of forms) {
       if (this.terms.some((t) => t.original.toLowerCase() === form.toLowerCase())) continue;
       this.terms.push({ original: form, replacement: value, label, pattern: wordPattern(form) });

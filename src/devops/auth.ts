@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import type { AppConfig } from '../config/index.js';
 import { commandLaunch } from '../runtime/find-command.js';
+import { toolEnvironment } from '../runtime/tool-environment.js';
 
 /**
  * How the agent signs in to Azure DevOps: a personal access token, or the Microsoft work account the
@@ -56,7 +57,7 @@ export const runAz: AzRunner = (args, opts = {}) =>
     const child = spawn(launch.command, launch.args, {
       shell: launch.shell,
       cwd: homedir(),
-      env: { ...process.env, ...launch.env },
+      env: toolEnvironment(process.env, launch.env),
       stdio: opts.interactive ? 'inherit' : ['ignore', 'pipe', 'pipe'],
       windowsHide: !opts.interactive,
     });

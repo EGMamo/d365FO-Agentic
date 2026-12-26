@@ -2,10 +2,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { fileURLToPath } from 'node:url';
-import { SECRET_NAME } from '../config/dotenv-check.js';
-import { SECRET_KEYS } from '../d365fo/login.js';
-import { UNLOCKED_ENV } from '../profiles/secrets.js';
 import { findWindowsCommand, NO_WORKING_FOLDER } from '../runtime/find-command.js';
+import { toolEnvironment } from '../runtime/tool-environment.js';
 import { existsSync } from 'node:fs';
 import { win32 } from 'node:path';
 
@@ -39,20 +37,6 @@ export interface McpToolDescriptor {
 
 /** The part of the manager a test run uses: what an eval recording wraps and a replay stands in for. */
 export type McpTools = Pick<McpManager, 'listTools' | 'callTool'>;
-
-/**
- * The environment a tool server (and the browser it starts) gets: this process's own, without the keys, tokens and
- * passwords it holds. By now those are in the environment (from the profile, `.env` or what the app unlocked), and a
- * browser tool needs none of them. Proxy and certificate settings stay.
- */
-export function toolEnvironment(env: NodeJS.ProcessEnv = process.env, extra: Record<string, string> = {}): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined || key === UNLOCKED_ENV || SECRET_NAME.test(key) || (SECRET_KEYS as readonly string[]).includes(key)) continue;
-    out[key] = value;
-  }
-  return { ...out, ...extra };
-}
 
 /**
  * How a stdio server is started. Outside Windows it goes through `shield.js`, which keeps the terminal's Ctrl+C

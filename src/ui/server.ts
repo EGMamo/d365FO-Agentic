@@ -23,7 +23,7 @@ import { compareResults, MAX_WAIT_SECONDS, nextStep, openApiSpec, rerunSelection
 import { AzureDevOpsClient } from '../devops/client.js';
 import { environmentForChild } from '../config/load-env.js';
 import { SecretBox, UNLOCKED_ENV, type SecretCipher } from '../profiles/secrets.js';
-import { protectStoredSecrets } from '../profiles/protect-files.js';
+import { protectStoredSecrets, sealedSignIn } from '../profiles/protect-files.js';
 import { parseConfig, type AppConfig } from '../config/index.js';
 import { createLlmProvider } from '../llm/index.js';
 import { checkModel as checkModelEndpoint } from '../llm/check.js';
@@ -330,12 +330,19 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   const cliPath = opts.cliPath ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'cli', 'index.js');
   const repoRoot = opts.root ?? defaultRepoRoot();
   const baseChildEnv = opts.childEnv ?? environmentForChild;
-  // A command the app starts reads its profile from disk but cannot decrypt it; it is handed what the app unlocked.
   const childEnv = (): NodeJS.ProcessEnv => {
     const env = { ...baseChildEnv() };
     delete env[UNLOCKED_ENV];
-    const unlocked = secrets.unlocked();
-    return Object.keys(unlocked).length ? { ...env, [UNLOCKED_ENV]: JSON.stringify(unlocked) } : env;
+    return env;
+  };
+  /**
+   * The environment of a command. It reads its profile from disk but cannot decrypt it, so it is handed what the app
+   * unlocked: the secrets of that profile and of the AI connection, never those of another profile.
+   */
+  const commandEnv = async (profile?: string): Promise<NodeJS.ProcessEnv> => {
+    const own = [...await ai.sealedValues(), ...(profile ? [...await store.sealedValues(profile), ...await sealedSignIn(opts.home, await store.idOf(profile))] : [])];
+    const unlocked = secrets.unlocked(new Set(own));
+    return Object.keys(unlocked).length ? { ...childEnv(), [UNLOCKED_ENV]: JSON.stringify(unlocked) } : childEnv();
   };
   const caseFiles = new TestCaseFiles(repoRoot);
   let run: RunState | undefined;
@@ -417,8 +424,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   };
 
   /** Starts the CLI as a child so a run reads the current profile, and streams its stdout/stderr back. */
-  function runCli(args: string[], active?: string): ChildProcess {
-    const env: NodeJS.ProcessEnv = { ...childEnv(), FORCE_COLOR: '0', NO_COLOR: '1', D365FO_ORIGIN: 'app' };
+  function runCli(args: string[], given: NodeJS.ProcessEnv, active?: string): ChildProcess {
+    const env: NodeJS.ProcessEnv = { ...given, FORCE_COLOR: '0', NO_COLOR: '1', D365FO_ORIGIN: 'app' };
     env.D365FO_AGENT_HOME = store.home;
     env.D365FO_PROFILE = active ?? 'none';
     if (args[0] === 'run') env.AGENT_DRY_RUN = String(args.includes('--dry-run'));
@@ -591,7 +598,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     onDone?: (state: RunState) => Promise<void>,
   ): Promise<StartResult> {
     if (active) await store.idOf(active); // older profiles get their id (and report folder) before the run reads the file
-    const secrets = active ? await profileSecrets(store, active, childEnv()) : (await ai.read(true)).filter((e) => isSecretKey(e.key)).map((e) => e.value);
+    const env = await commandEnv(active);
+    const secrets = active ? await profileSecrets(store, active, env) : (await ai.read(true)).filter((e) => isSecretKey(e.key)).map((e) => e.value);
     if (state.stopRequested) return { error: 'The job was stopped before it started.' };
     state.profile = active;
     state.args = args;
@@ -612,7 +620,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       if (saved) state.savedAs = saved[1];
     };
     push(`$ d365fo-agent ${args.join(' ')}`);
-    const child = runCli(args, active);
+    const child = runCli(args, env, active);
     state.child = child;
     for (const stream of [child.stdout, child.stderr]) {
       let buf = '';
@@ -709,7 +717,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     }
   }
   async function checkProfile(name: string): Promise<{ exitCode: number | null; output: string }> {
-    const result = await runDoctor(store, name, cliPath, childEnv());
+    const result = await runDoctor(store, name, cliPath, await commandEnv(name));
     await protectAgain();
     try {
       const checks = await readChecks();
@@ -765,7 +773,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     const id = await store.idOf(name);
     const file = join(opts.home, 'sessions', `${id}.json`);
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-    const result = await runProfileCommand('session-login', 15 * 60_000, store, name, cliPath, childEnv(), ['--output', file]);
+    const result = await runProfileCommand('session-login', 15 * 60_000, store, name, cliPath, await commandEnv(name), ['--output', file]);
     if (result.exitCode !== 0 || !existsSync(file)) return result;
     const entries = (await store.read(name)).filter((e) => e.key !== 'D365_STORAGE_STATE');
     await store.write(name, [...entries, { key: 'D365_STORAGE_STATE', value: file }], 'replace');
@@ -1101,9 +1109,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         if (m[2] === '/check' && method === 'POST') return send(res, 200, await checkProfile(name));
         if (m[2] === '/session-login' && method === 'POST') return send(res, 200, await sessionLogin(name));
         // Opens the Microsoft sign-in in the browser and waits for it (up to 5 minutes), then checks the project.
-        if (m[2] === '/devops-login' && method === 'POST') return send(res, 200, await runProfileCommand('devops-login', 300_000, store, name, cliPath, childEnv()));
+        if (m[2] === '/devops-login' && method === 'POST') return send(res, 200, await runProfileCommand('devops-login', 300_000, store, name, cliPath, await commandEnv(name)));
         if (m[2] === '/d365-data-login' && method === 'POST') {
-          const result = await runProfileCommand('d365-data-login', 360_000, store, name, cliPath, childEnv());
+          const result = await runProfileCommand('d365-data-login', 360_000, store, name, cliPath, await commandEnv(name));
           await protectAgain();
           return send(res, 200, result);
         }

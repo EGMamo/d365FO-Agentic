@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { AppConfig } from '../config/index.js';
 import { packageCommand } from '../runtime/bundled.js';
 import { commandLaunch } from '../runtime/find-command.js';
-import { toolEnvironment } from './manager.js';
+import { toolEnvironment } from '../runtime/tool-environment.js';
 
 /**
  * Playwright MCP drives a Playwright-managed browser that is downloaded

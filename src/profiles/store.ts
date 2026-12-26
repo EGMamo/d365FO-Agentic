@@ -184,6 +184,11 @@ export class ProfileStore {
     return this.parseOrdered(await readFile(this.fileFor(stored), 'utf8'));
   }
 
+  /** The encrypted values a profile's file holds, for handing a command only its own (see SecretBox.unlocked). */
+  async sealedValues(name: string): Promise<string[]> {
+    return (await this.stored(name)).map((e) => e.value).filter(isSealed);
+  }
+
   /** Entries ready to save: each secret encrypted where the computer can protect it. */
   private async sealed(entries: ProfileEntry[]): Promise<ProfileEntry[]> {
     return Promise.all(entries.map(async (e) => (isSecretKey(e.key) ? { key: e.key, value: await this.secrets.seal(e.value) } : e)));

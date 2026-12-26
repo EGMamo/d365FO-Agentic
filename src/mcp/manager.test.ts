@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { McpManager, toolEnvironment } from './manager.js';
+import { toolEnvironment } from '../runtime/tool-environment.js';
+import { McpManager } from './manager.js';
 
 function managerWith(client: object): McpManager {
   const manager = new McpManager();
