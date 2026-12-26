@@ -85,7 +85,7 @@ describe('values from an earlier case of the run', () => {
 
 describe('values given for the run', () => {
   it('reads a name and a value, which may itself contain an equals sign', () => {
-    assert.deepEqual(givenValues(['@Order = PO=1']), [{ from: 'Given when the run was started', name: 'Order', value: 'PO=1', named: false }]);
+    assert.deepEqual(givenValues(['@Order = PO=1']), [{ from: 'Given when the run was started', name: 'Order', value: 'PO=1', named: false, given: true }]);
     for (const bad of ['Order', '=PO-1', 'Order=', 'Order=a\nb']) assert.throws(() => givenValues([bad]), /--value takes a name and a value/);
   });
 });

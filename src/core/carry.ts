@@ -60,6 +60,6 @@ export function givenValues(pairs: readonly string[] = []): NonNullable<TestCase
     const name = pair.slice(0, Math.max(at, 0)).trim().replace(/^@/, '');
     const value = pair.slice(at + 1).trim();
     if (!name || !value || /[\r\n]/.test(pair)) throw new Error('--value takes a name and a value, such as --value "Order=PO-1".');
-    return { from: 'Given when the run was started', name, value, named: false };
+    return { from: 'Given when the run was started', name, value, named: false, given: true };
   });
 }
