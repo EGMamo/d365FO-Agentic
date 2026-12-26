@@ -99,7 +99,8 @@ describe('orchestrator tracing', () => {
   });
   it('carries on without a trace when tracing cannot start', async () => {
     const { result, called } = await run('failed', true);
-    assert.deepEqual(called, ['browser_start_tracing']);
+    // The failed start may still have begun, so it is stopped at the end.
+    assert.deepEqual(called, ['browser_start_tracing', 'browser_stop_tracing']);
     assert.equal(result.outcome, 'failed');
   });
 });
@@ -111,7 +112,7 @@ describe('tracing and sign-in', () => {
   const snapshot = { server: 'playwright', name: 'browser_snapshot', description: '', inputSchema: { properties: {} } };
 
   /** A fake browser whose trace file holds every call made while tracing, as a real trace does. */
-  async function signIn(opts: { failStop?: boolean | 'result' | 'always'; pageAfter?: string; modelFails?: boolean } = {}) {
+  async function signIn(opts: { failStop?: boolean | 'result' | 'always'; pageAfter?: string; modelFails?: boolean; start?: 'late' | 'refused' } = {}) {
     const dir = await mkdtemp(join(tmpdir(), 'orch-'));
     const out = join(traceOutputDir({ REPORT_DIR: dir }), 'traces');
     await mkdir(out, { recursive: true });
@@ -135,6 +136,9 @@ describe('tracing and sign-in', () => {
         // The app also reads the open forms' names with this tool; only the other calls matter here.
         if (String(args.code).includes('data-dyn-form-name')) return { content: '### Result\n[]', isError: false };
         called.push(tool);
+        if (tool === 'browser_start_tracing' && opts.start === 'late') { setTimeout(() => { tracing = join(out, 'late.trace'); }, 0); throw new Error('Request timed out'); }
+        if (tool === 'browser_start_tracing' && opts.start === 'refused') return { content: 'Error: no devtools', isError: true };
+        if (tool === 'browser_stop_tracing' && !tracing) return { content: '### Error\nError: Tracing is not started', isError: true };
         if (tool === 'browser_start_tracing') { tracing = join(out, `trace-${++n}.trace`); await writeFile(tracing, ''); await writeFile(tracing.replace(/\.trace$/, '.network'), ''); return { content: 'ok', isError: false }; }
         if (tool === 'browser_stop_tracing') { if (opts.failStop === 'always') throw new Error('stop failed');
           if (opts.failStop && n === 1 && called.filter((t) => t === tool).length === 1) { if (opts.failStop === 'result') return { content: 'Error: stop failed', isError: true }; throw new Error('stop failed'); }
@@ -165,8 +169,22 @@ describe('tracing and sign-in', () => {
     assert.deepEqual(kept, []);
   });
 
-  it('deletes the whole trace when it could not be stopped before the password was typed', async () => {
-    const { result, kept, text } = await signIn({ failStop: true });
+  it('does not type the password when a start without an answer cannot be ruled out', async () => {
+    const { called, kept, text } = await signIn({ start: 'late', failStop: 'always' });
+    assert.ok(!called.includes('browser_run_code_unsafe'));
+    assert.ok(!text.includes(PASSWORD));
+    assert.deepEqual(kept, []);
+  });
+
+  it('types the password when the browser said that no trace was started', async () => {
+    const { called, kept } = await signIn({ start: 'refused' });
+    assert.ok(called.includes('browser_run_code_unsafe'));
+    assert.deepEqual(kept, []);
+  });
+
+  it('does not type the password when the trace could not be stopped, and deletes the trace', async () => {
+    const { result, called, kept, text } = await signIn({ failStop: true });
+    assert.ok(!called.includes('browser_run_code_unsafe'));
     assert.ok(!text.includes(PASSWORD));
     assert.deepEqual(kept, []);
     assert.deepEqual(result.artifacts.filter(isTraceFile), []);
@@ -189,7 +207,7 @@ describe('tracing and sign-in', () => {
     assert.deepEqual(result.artifacts.filter(isTraceFile), []);
   });
 
-  it('deletes the trace when the model fails after a password was typed with tracing still on', async () => {
+  it('deletes the trace when the model fails with tracing still on', async () => {
     const { result, kept, text } = await signIn({ failStop: 'always', modelFails: true });
     assert.ok('thrown' in result, 'the attempt ends with the model error');
     assert.ok(!text.includes(PASSWORD));
