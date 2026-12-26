@@ -73,4 +73,12 @@ describe('values from an earlier case of the run', () => {
     assert.deepEqual(priorValuesFor(later, [local], 2), []);
     assert.deepEqual(priorValuesFor({ ...later, id: local.testCaseId }, [local]), []);
   });
+
+  it('takes a value from another company only when the case names the one that recorded it', () => {
+    const unnamed = { ...later, steps: [{ index: 1, action: 'Open the order from the previous case.' }] };
+    const elsewhere = { ...earlier, company: 'DEMF' };
+    assert.deepEqual(priorValuesFor(unnamed, [elsewhere], 1, 'USMF'), []);
+    assert.equal(priorValuesFor(unnamed, [elsewhere], 1, 'demf').length, 1);
+    assert.equal(priorValuesFor(later, [elsewhere], 1, 'USMF').length, 1);
+  });
 });

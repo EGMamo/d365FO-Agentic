@@ -247,6 +247,7 @@ program
   .option('--all-iterations', 'Run every Azure DevOps parameter row (default: only the first row)')
   .option('--case-point <id:point>', 'Choose one Azure test point per case (repeatable)', collect, [] as string[])
   .option('--case-row <id:row>', 'Restrict a case selected by --case to a data row (1-based, repeatable)', collect, [] as string[])
+  .option('--values-from <file>', 'Also give the cases the values that passed cases of an earlier run recorded: its results.json (repeatable)', collect, [] as string[])
   .option('--fail-on <outcomes>', 'Exit with code 2 when any case ends with one of these outcomes (comma-separated, e.g. failed,blocked)')
   .option('--dry-run', 'Skip state-changing browser actions (click/type/fill/...); navigation and snapshots still run')
   .option('--upload', 'Upload results to Azure DevOps after the run')
@@ -266,6 +267,7 @@ program
     allIterations?: boolean;
     caseRow: string[];
     casePoint: string[];
+    valuesFrom: string[];
     failOn?: string;
     dryRun?: boolean;
     upload?: boolean;
@@ -339,6 +341,7 @@ program
         sortByPriority: opts.sortByPriority,
         allIterations: opts.allIterations,
         caseRows: opts.caseRow, casePoints: opts.casePoint,
+        valuesFrom: opts.valuesFrom,
         history: {
           args: process.argv.slice(2), profile: profileSelection.name ?? null, model: modelSelection.name ?? null,
           modelId: modelSelection.id ?? null, origin: process.env.D365FO_ORIGIN === 'app' ? 'app' : 'cli', startedAt: runStartedAt,

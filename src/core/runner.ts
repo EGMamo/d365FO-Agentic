@@ -8,7 +8,7 @@ import type { AppConfig } from '../config/index.js';
 import { createLlmProvider } from '../llm/index.js';
 import { ensurePlaywrightBrowser } from '../mcp/playwright-browser.js';
 import { activeSessionFile } from '../d365fo/session.js';
-import { assertSafeEnvironment } from '../d365fo/environment.js';
+import { assertSafeEnvironment, hostOf } from '../d365fo/environment.js';
 import { buildDefaultManager } from '../mcp/registry.js';
 import { AgentOrchestrator } from '../agent/orchestrator.js';
 import { ODataClient, odataEnabled } from '../d365fo/odata.js';
@@ -20,6 +20,7 @@ import type { McpTools } from '../mcp/manager.js';
 import { priorValuesFor } from './carry.js';
 import { loadLocalTestCases } from '../testing/loader.js';
 import { writeReports } from '../reporting/reporters.js';
+import { readEarlierRuns } from '../reporting/saved.js';
 import type { TestCase, TestResult } from '../testing/types.js';
 import { AzureDevOpsClient } from '../devops/client.js';
 import { LlmUnavailableError } from '../llm/errors.js';
@@ -45,6 +46,8 @@ export interface RunExecutionOptions extends IterationOptions {
   dryRun?: boolean;
   upload?: boolean;
   casePoints?: string[];
+  /** results.json files of earlier runs whose passed cases supply values to this one, as if they had run first. */
+  valuesFrom?: string[];
   history?: Pick<RunMeta, 'profile' | 'args' | 'origin' | 'model' | 'modelId' | 'startedAt'>;
   onSaved?: (id: string) => void;
   /**
@@ -117,9 +120,11 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
   const baseMeta = {
     args: [], ...opts.history, startedAt, source,
     destination: cfg.AZDO_ORG_URL && cfg.AZDO_PROJECT ? cfg.AZDO_ORG_URL.replace(/\/$/, '') + '/' + encodeURIComponent(cfg.AZDO_PROJECT) : undefined,
-    company: cfg.D365_COMPANY, profileId: cfg.PROFILE_ID ?? null,
+    company: cfg.D365_COMPANY, environment: hostOf(cfg.D365_BASE_URL), profileId: cfg.PROFILE_ID ?? null,
     mode: (cfg.AGENT_DRY_RUN ? 'dry-run' : 'live') as 'dry-run' | 'live',
   };
+  const earlier = await readEarlierRuns(opts.valuesFrom ?? [], baseMeta, new Set(filtered.map((tc) => tc.id)));
+  if (opts.valuesFrom?.length) console.log(`Values from ${earlier.length} passed case(s) of earlier runs are available.`);
   if (filtered.length === 0) {
     // Same archive as a normal finish, so latest.json and the compatibility copies agree. No model, browser, or upload.
     const archive = await RunArchive.start(cfg.REPORT_DIR, startedAt);
@@ -170,7 +175,7 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
         : new AgentOrchestrator({ cfg: runCfg, llm, mcp, mcpServers });
 
       try {
-        execution = await runPlan(orchestrator, plan, console.log, opts.signal, archive, partialResults);
+        execution = await runPlan(orchestrator, plan, console.log, opts.signal, archive, partialResults, earlier, cfg.D365_COMPANY);
       } finally {
         await mcp.closeAll();
       }
@@ -295,6 +300,8 @@ async function runPlan(
   signal?: AbortSignal,
   archive?: RunArchive,
   results: TestResult[] = [],
+  earlier: readonly TestResult[] = [],
+  company?: string,
 ): Promise<Pick<RunExecutionResult, 'results' | 'aborted' | 'interrupted'>> {
   const total = plan.reduce((n, entry) => n + entry.rows.length, 0);
   const unit = total > plan.length ? 'iteration(s)' : 'case(s)';
@@ -308,7 +315,7 @@ async function runPlan(
         return { results, aborted: 'Run interrupted', interrupted: true };
       }
       const base = testCaseForIteration(original, row);
-      const prior = priorValuesFor(base, results, row + 1);
+      const prior = priorValuesFor(base, [...earlier, ...results], row + 1, base.legalEntity ?? company);
       const tc = prior.length ? { ...base, priorValues: prior } : base;
       const iteration = { row: row + 1, count: iterationCount(original) };
       log(`\n▶ Running [${tc.id}] ${tc.title}${iteration.count > 1 ? ` (row ${iteration.row}/${iteration.count})` : ''}`);

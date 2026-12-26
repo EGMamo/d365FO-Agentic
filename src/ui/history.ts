@@ -52,6 +52,8 @@ export interface RunMeta {
   /** Absent on older runs and jobs that failed before discovery. */
   source?: RunSource;
   company?: string;
+  /** The host name of the F&O environment. */
+  environment?: string;
   destination?: string;
   /** Run totals: durations and counts, and the estimated model cost (`costUsd`, `unpricedCases`, `priceSource`). */
   metrics?: Record<string, number | string>;
