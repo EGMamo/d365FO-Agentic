@@ -71,6 +71,8 @@ function describe(e: EvalEvent): string {
  */
 class RecordedRun {
   private used = new Set<number>();
+  /** The browser or OData answer served last: the page the case is on in the recording. */
+  private at = -1;
   private orderReported = false;
   /** The recorded run's time: when the last answer served came back. */
   private time = 0;
@@ -81,7 +83,17 @@ class RecordedRun {
     return this.events.findIndex((e, n) => !this.used.has(n) && match(e));
   }
 
-  private take(i: number): EvalEvent {
+  /**
+   * The next unused answer after the one served last. Answers the run skipped show the page as it was earlier, so in a
+   * model run the latest one up to now is served again instead; a strict replay takes the skipped one and reports the order.
+   */
+  private next(match: (e: EvalEvent) => boolean): number {
+    const i = this.events.findIndex((e, n) => n > this.at && !this.used.has(n) && match(e));
+    if (i >= 0) return i;
+    return this.strict ? this.first(match) : this.events.reduce((last, e, n) => (n <= this.at && match(e) ? n : last), -1);
+  }
+
+  private take(i: number, used = true): EvalEvent {
     if (this.strict && !this.orderReported) {
       const skipped = this.events.findIndex((_e, n) => n < i && !this.used.has(n));
       if (skipped >= 0) {
@@ -89,7 +101,8 @@ class RecordedRun {
         this.divergences.push(`${describe(this.events[i])} came before ${describe(this.events[skipped])}, against the recorded order`);
       }
     }
-    this.used.add(i);
+    if (used) this.used.add(i);
+    if (this.events[i].type !== 'model' && (this.strict || i > this.at)) this.at = i;
     this.time = Math.max(this.time, this.events[i].at ?? this.time);
     return this.events[i];
   }
@@ -124,25 +137,24 @@ class RecordedRun {
       },
       callTool: async (server, tool, args) => {
         const named = (e: EvalEvent): e is ToolEvent => e.type === 'tool' && e.server === server && e.tool === tool;
-        let i = this.first((e) => named(e) && sameJson(e.args, args));
+        // `element` only describes the target in words, and each model words it differently.
+        const key = (a: Record<string, unknown>) => (this.strict ? a : { ...a, element: undefined });
+        let i = this.next((e) => named(e) && sameJson(key(e.args), key(args)));
         if (i >= 0) return answer(this.take(i) as ToolEvent);
         if (this.strict) {
-          i = this.first(named);
+          i = this.next(named);
           if (i >= 0) this.divergences.push(`${tool} was called with ${short(args)}; the recording has ${short((this.events[i] as ToolEvent).args)}`);
           this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
           return notRecorded(`this ${tool} call`);
         }
-        i = this.first(named);
-        if (i < 0) {
-          const last = this.events.filter(named).at(-1);
-          if (last) return answer(last);
-        }
-        if (i >= 0) this.divergences.push(`${tool} was called with ${short(args)}; the recording has ${short((this.events[i] as ToolEvent).args)}`);
+        // The closest answer stays unused: the call it was recorded for may still come.
+        i = this.next(named);
         if (i < 0) {
           this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
           return notRecorded(`this ${tool} call`);
         }
-        return answer(this.take(i) as ToolEvent);
+        this.divergences.push(`${tool} was called with ${short(args)}; the recording has ${short((this.events[i] as ToolEvent).args)}`);
+        return answer(this.take(i, false) as ToolEvent);
       },
     };
   }
@@ -150,7 +162,7 @@ class RecordedRun {
   odata(): Pick<ODataClient, 'query'> {
     return {
       query: async (query) => {
-        const i = this.first((e) => e.type === 'odata' && sameJson(e.query, query));
+        const i = this.next((e) => e.type === 'odata' && sameJson(e.query, query));
         if (i < 0) {
           this.divergences.push(`OData query ${short(query)} is not in the recording`);
           throw new ODataSignInError('Replay: this query is not in the recording.');
