@@ -506,6 +506,50 @@ describe('judging step by step', () => {
     assert.deepEqual(asked, ['playwright__browser_snapshot'], 'the reading before the report is there, and the failed call is not');
   });
 
+  it('shows each turn its own recorded pages, though an earlier call is not in the recording', async () => {
+    const f = await fixtureOf();
+    const page = (text: string) => ({ type: 'tool' as const, server: 'playwright', tool: 'browser_snapshot', args: {}, result: { content: [{ type: 'text', text }], isError: false } });
+    const model = (response: LlmCompleteResponse) => ({ type: 'model' as const, response });
+    const look = (id: string, args = {}) => model(call('playwright__browser_snapshot', args, id));
+    f.testCase.steps.push({ index: 2, action: 'Post it', expected: 'Posted' });
+    // The run that was recorded read no page in its first turn: its build answered that call itself.
+    f.events = [
+      look('a', { target: 'e1' }), look('b'), page('Order form open'),
+      model(call('report_step', { index: 1, status: 'passed', verified: true, observed: 'form' }, 'r1')),
+      look('c'), page('Order posted'), look('d', { target: 'e9' }),
+      model(call('report_step', { index: 2, status: 'passed', verified: true, observed: 'posted' }, 'r2')),
+      model(call('finish_test', { outcome: 'passed' }, 'f')),
+      model(call('finish_test', { outcome: 'passed' }, 'f2')),
+    ];
+    const { checks, problems, divergences } = await stepChecks(f);
+    assert.deepEqual(problems, []);
+    const read = checks.map((c) => c.request.messages.filter((m) => m.role === 'tool').map((m) => m.content).join('\n'));
+    assert.match(read[0], /Order form open/);
+    assert.doesNotMatch(read[0], /Order posted/, 'step 1 must not see the page of step 2');
+    assert.match(read[1], /Order posted/);
+    assert.equal(read[1].match(/Order posted/g)?.length, 1, 'a call that was not recorded gets no answer of an earlier turn');
+    assert.deepEqual(divergences.map((d) => d.match(/target":"(\w+)/)?.[1]), ['e1', 'e9']);
+  });
+
+  it('does not answer a call with a page of an earlier turn, even for the same call', async () => {
+    const f = await fixtureOf();
+    const look = (id: string, element: string) => ({ type: 'model' as const, response: call('playwright__browser_snapshot', { element }, id) });
+    // The second turn asks for the same page in other words, and the recording has no answer for that.
+    f.events = [
+      look('a', 'the form'),
+      { type: 'tool', server: 'playwright', tool: 'browser_snapshot', args: { element: 'the form' }, result: { content: [{ type: 'text', text: 'Order form open' }], isError: false } },
+      look('b', 'the order form'),
+      { type: 'model', response: call('report_step', { index: 1, status: 'passed', verified: true, observed: 'form' }, 'r1') },
+      { type: 'model', response: call('finish_test', { outcome: 'passed' }, 'f') },
+      { type: 'model', response: call('finish_test', { outcome: 'passed' }, 'f2') },
+    ];
+    const { checks, divergences } = await stepChecks(f);
+    const read = checks[0].request.messages.filter((m) => m.role === 'tool').map((m) => m.content);
+    assert.match(read[0], /Order form open/);
+    assert.match(read[1], /is not in the recording/);
+    assert.equal(divergences.length, 1);
+  });
+
   it('uses only confirmed steps, and names one that was never reported', async () => {
     const f = await fixtureOf();
     f.testCase.steps.push({ index: 2, action: 'Post it', expected: 'Posted' });
