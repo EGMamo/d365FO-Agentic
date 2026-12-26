@@ -57,6 +57,14 @@ describe('case action rules', () => {
     const action = 'Open the page the step wrote';
     assert.equal(stepActionLine(action), `Open the form this step names: ${action}`);
     assert.equal(stepActionLine('Check the total'), '');
+    for (const describes of ['Pre-requisites: a paid record and another open transaction exist', 'Filter the posted and open lines', 'Check that no open, unpaid items are left']) {
+      assert.equal(stepActionLine(describes), '', describes);
+    }
+    for (const asks of ['Sign in. Open Some page', 'Select a record and open the details', 'Find the record, then open it', '1. Open Some page', 'Please open Some page', 'Select it. Then open Some page', 'PLEASE OPEN SOME PAGE', 'Search for it and open @Created', 'As @User, open @Created', 'Search for it and open 00042', 'Sign in\nOpen Some page', 'Go to Some page']) {
+      assert.match(stepActionLine(asks), /^Open the form/, asks);
+    }
+    assert.equal(stepSearchWords('Check one open record. Open the page named here, then stop'), 'page named here');
+    assert.equal(stepSearchWords('Go to First page. Open Second page'), 'First page');
     assert.equal(isLineStep('Add a line for the item'), true);
     assert.equal(stepActionLine('Add a line for the item'), '');
     assert.equal(stepActionLine('Add a line for the item', { recordOpen: true }), 'Add the line on the open record. Do not create a new header.');

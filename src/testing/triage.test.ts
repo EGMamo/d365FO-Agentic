@@ -35,7 +35,9 @@ describe('classifyFailure', () => {
   });
 
   it('uses the step cause the agent reported', () => {
-    assert.equal(classifyFailure(r({ outcome: 'blocked', steps: [{ index: 1, durationMs: 0, status: 'blocked', cause: 'no_access' }] })), 'not_found');
+    assert.equal(classifyFailure(r({ outcome: 'blocked', steps: [{ index: 1, durationMs: 0, status: 'blocked', cause: 'no_access' }] })), 'no_access');
+    assert.equal(classifyFailure(r({ outcome: 'failed', steps: [{ index: 1, durationMs: 0, status: 'failed', cause: 'no_access' }] })), 'no_access');
+    assert.equal(classifyFailure(r({ outcome: 'blocked', steps: [{ index: 1, durationMs: 0, status: 'blocked', cause: 'no_access' }, { index: 2, durationMs: 0, status: 'blocked', cause: 'not_found' }] })), 'not_found');
     assert.equal(classifyFailure(r({ outcome: 'blocked', steps: [{ index: 1, durationMs: 0, status: 'blocked', cause: 'sign_in' }] })), 'sign_in');
     assert.equal(classifyFailure(r({ outcome: 'blocked', steps: [{ index: 1, durationMs: 0, status: 'blocked', cause: 'missing_data' }] })), 'blocked');
   });
@@ -74,7 +76,7 @@ describe('classifyFailure', () => {
     assert.equal(hintsMayBeAtFault('not_found', [step('no_access')]), false);
     assert.equal(hintsMayBeAtFault('not_found', [step('no_access'), step('not_found')]), true);
     assert.equal(hintsMayBeAtFault('timeout', []), true);
-    for (const c of ['assertion', 'sign_in', 'budget', 'guardrail', 'infrastructure', 'blocked', undefined] as const) assert.equal(hintsMayBeAtFault(c, []), false, String(c));
+    for (const c of ['assertion', 'sign_in', 'budget', 'guardrail', 'infrastructure', 'blocked', 'no_access', undefined] as const) assert.equal(hintsMayBeAtFault(c, []), false, String(c));
   });
 
   it('summarises counts most common first, each with a hint', () => {

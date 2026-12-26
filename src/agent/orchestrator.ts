@@ -27,6 +27,7 @@ import { toUnavailable } from '../llm/errors.js';
 import { planBudget, type CaseBudget } from './budget.js';
 import { AttemptGuard, DEFAULT_MAX_TOKENS_PER_TEST, DEFAULT_TEST_TIMEOUT_MS, SCREENSHOT_NOTE, consentAsked, detectAuthProblem, detectUnreachable, isBrowserScreenshot, isDataQuery, type RunStop } from './run-guard.js';
 import { describeMissing, findPlaceholders, placeholdersByStep, preflightCase, preflightSteps, splitMissing, type PreflightReport } from './preflight.js';
+import { UNREADABLE } from './destructive.js';
 import { appendRecording, recordGap, beginRecordingStep, captureExpression, captureToolCode, extractPlaywrightCode, newRecording, RECORDABLE_BROWSER_TOOLS, recordingStep, validCaptureRequest } from '../replay/recording.js';
 import { addOpenedToSpec, replayProjectConfig } from '../replay/spec.js';
 import { loadReplayPlan, readStepResult, replayRecordedSteps, type ReplayOutcome } from '../replay/replay-first.js';
@@ -159,6 +160,9 @@ interface DispatchResult {
 /** Browser tools that are not form input, but leave the page the step was reading. */
 const PAGE_CHANGING_TOOLS = new Set(['browser_navigate', 'browser_navigate_back', 'browser_tabs']);
 
+/** The browser could not say what a call would press, so the call was not made. */
+class UncheckedTarget extends Error {}
+
 /** What a tool call can read and change: the attempt's results so far and its bookkeeping. */
 interface DispatchContext extends VerdictContext {
   artifactsDir: string;
@@ -166,10 +170,16 @@ interface DispatchContext extends VerdictContext {
   policyBlocks: string[];
   timeouts: string[];
   data: Record<string, string>;
-  /** The F&O form the browser is on, and the forms whose learned hints were already shown this attempt. */
-  page: { key?: string; hinted: Set<string> };
-  /** Set once a browser action that can change data was sent to the page. */
-  browser: { changed: boolean };
+  /**
+   * The F&O form the browser is on, the forms whose learned hints were already shown this attempt, and what a dialog
+   * said that was closed as the page opened.
+   */
+  page: { key?: string; hinted: Set<string>; dialogSaid?: string };
+  /**
+   * `changed`: a browser action that can change data was sent to the page. `acted`: something was pressed or typed since
+   * the page was opened, so a dialog on it may be one the agent opened.
+   */
+  browser: { changed: boolean; acted: boolean };
   fill: FillState;
   signal?: AbortSignal;
 }
@@ -460,7 +470,9 @@ export class AgentOrchestrator {
       for (let iter = 0; iter < maxTurns && !a.stopped && !signal?.aborted; iter++) {
         turns = iter + 1;
         ctx.verdicts.converted = [];
-        const compacted = compactHistory(messages, this.cfg.AGENT_CONTEXT_KEEP_RECENT ?? DEFAULT_CONTEXT_KEEP_RECENT);
+        // Waiting only pays when old results are really read from the cache; it can be off, or a gateway may not have one.
+        const cachePrice = usage.cacheReadTokens > 0 ? price : undefined;
+        const compacted = compactHistory(messages, this.cfg.AGENT_CONTEXT_KEEP_RECENT ?? DEFAULT_CONTEXT_KEEP_RECENT, cachePrice);
         if (this.cfg.AGENT_VERBOSE && compacted > 0) this.log(`context: collapsed ${compacted} older tool result(s)`);
         const overBudget = guard.checkBudgets();
         if (overBudget) {
@@ -701,7 +713,7 @@ export class AgentOrchestrator {
       page: { key: undefined, hinted: new Set<string>() },
       progress: holds.progress,
       placeholders: placeholdersByStep(findPlaceholders(tc).filter((p) => !notMissing.has(`${p.step}|${p.text}`))),
-      browser: { changed: Boolean(replay?.changed) },
+      browser: { changed: Boolean(replay?.changed), acted: false },
       verdicts: { preflight: new Set([...preBlocked.map((s) => s.index), ...split.cannotCheck.map((p) => p.step)]), derived: new Map(), converted: [], confirmAsked: false },
       fill: { values: new Map(), seen: [] },
       ...(this.cfg.AGENT_DRY_RUN ? {} : { evidence: new PageEvidence() }),
@@ -945,9 +957,15 @@ export class AgentOrchestrator {
         };
       }
     }
-    const denied =
-      this.guardrails.checkCall(server, toolName, args, ctx.tc.legalEntity) ??
-      (server === 'playwright' ? await this.destructiveCall(toolName, args, ctx) : undefined);
+    let denied = this.guardrails.checkCall(server, toolName, args, ctx.tc.legalEntity);
+    if (!denied && server === 'playwright') {
+      try {
+        denied = await this.destructiveCall(toolName, args, ctx);
+      } catch (e) {
+        if (!(e instanceof UncheckedTarget)) throw e;
+        return fail(this.clean(e.message, LIMITS.error));
+      }
+    }
     if (denied) return this.refuseCall(call.name, denied, ctx);
     return this.runTool(call, server, toolName, args, ctx, opts);
   }
@@ -965,22 +983,31 @@ export class AgentOrchestrator {
     };
   }
 
-  /** Why a browser call may not run because it looks destructive on the page, unless the run allows that. */
+  /**
+   * Why a browser call may not run because it looks destructive on the page, unless the run allows that.
+   * Throws UncheckedTarget when the browser could not say what the call would press: that is a failed call, which can
+   * be put right (a mistyped selector), and not one the policy refuses.
+   */
   private async destructiveCall(toolName: string, args: Record<string, unknown>, ctx: DispatchContext): Promise<string | undefined> {
     if (ctx.guard.allowDestructive) return undefined;
+    let unread = '';
     const look = async (target?: string): Promise<{ text: string; isError: boolean }> => {
       try {
         const res = await this.tools.call('playwright', 'browser_snapshot', target ? { target } : {}, this.cfg.AGENT_TOOL_TIMEOUT_MS, ctx.signal);
-        return { text: responseText(res.content), isError: res.isError };
+        const text = responseText(res.content);
+        if (res.isError) unread = text;
+        return { text, isError: res.isError };
       } catch (e) {
         ctx.signal?.throwIfAborted();
-        return { text: (e as Error).message, isError: true };
+        unread = (e as Error).message;
+        return { text: unread, isError: true };
       }
     };
     // A diagnostic sends no action to the page, so there is nothing to look up.
     const why = await this.tools.destructive.check(toolName, args, this.cfg.AGENT_DRY_RUN ? undefined : look);
     if (!why) return undefined;
     if (this.tools.offSite) return `the browser is on '${this.tools.offSite}', which this run may not use. Go back to F&O with browser_navigate, browser_navigate_back or browser_tabs`;
+    if (why === UNREADABLE && unread) throw new UncheckedTarget(`Nothing was done: ${UNREADABLE}. The browser said: ${unread}`);
     return `${why}; destructive actions are off (set AGENT_ALLOW_DESTRUCTIVE=true to allow them)`;
   }
 
@@ -993,8 +1020,15 @@ export class AgentOrchestrator {
       const fno = server === 'playwright';
       const autoWait = fno && this.cfg.AGENT_FNO_AUTO_WAIT !== false;
       // Before the call: one that errors or times out may still have filled part of a form.
-      if (fno && isMutatingBrowserTool(toolName)) ctx.browser.changed = true;
+      if (fno && isMutatingBrowserTool(toolName)) ctx.browser.changed = ctx.browser.acted = true;
+      else if (fno && PAGE_CHANGING_TOOLS.has(toolName)) ctx.browser.acted = false;
       if (fno && (isMutatingBrowserTool(toolName) || PAGE_CHANGING_TOOLS.has(toolName))) this.pageChanged(ctx);
+      if (fno && toolName === 'browser_verify_value' && (await this.pointsAtHidden(args.target, ctx.signal))) {
+        return {
+          content: JSON.stringify({ error: 'Nothing was compared: the control this target points at is not visible, so it is not on the open form. A page behind the open form can hold a control with the same name. Use the ref of the control in a fresh browser_snapshot.' }),
+          errored: true,
+        };
+      }
       const { res, text: first, denied } = await this.callWithRetries(server, toolName, args, ctx, fno, autoWait);
       if (denied) return this.refuseCall(call.name, denied, ctx);
       if (fno && this.tools.offSite) {
@@ -1022,7 +1056,7 @@ export class AgentOrchestrator {
       if (fno && RECORDABLE_BROWSER_TOOLS.has(toolName) && !res.isError && !this.cfg.AGENT_DRY_RUN && this.cfg.AGENT_RECORD_TESTS !== false) {
         appendRecording(ctx.recording, ctx.tc, ctx.steps, ranCode);
       }
-      if (fno && !res.isError) for (const [ref, refLabel] of refLabels(text)) this.seenRefs.set(ref, refLabel);
+      if (fno && !res.isError) this.rememberRefs(loaded || text);
       const captured = await this.captureBinaryContent(res.content, ctx.artifactsDir);
       ctx.signal?.throwIfAborted();
       ctx.artifacts.push(...captured);
@@ -1089,6 +1123,19 @@ export class AgentOrchestrator {
       }
       return { content: redactSecrets(this.cfg, JSON.stringify({ error: (e as Error).message })), errored: true };
     }
+  }
+
+  /**
+   * Whether a locator resolves to a control that is in the page but not shown. F&O keeps the forms behind the open one
+   * loaded, and the browser compares the value of a hidden control as readily as a visible one.
+   */
+  private async pointsAtHidden(target: unknown, signal?: AbortSignal): Promise<boolean> {
+    if (this.cfg.AGENT_DRY_RUN || typeof target !== 'string' || !target.trim() || isSnapshotRef(target)) return false;
+    const timeout = this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000;
+    const shown = await this.tools.call('playwright', 'browser_snapshot', { target }, timeout, signal);
+    // Reading a target alone leaves the browser without the refs of the rest of the page: read it all again.
+    await this.tools.call('playwright', 'browser_snapshot', {}, timeout, signal);
+    return !shown.isError && /```yaml\s*```/.test(responseText(shown.content));
   }
 
   /**
@@ -1339,24 +1386,28 @@ export class AgentOrchestrator {
 
     const company = ctx.tc.legalEntity ?? this.cfg.D365_COMPANY;
     const url = menuItemUrl(this.cfg.D365_BASE_URL, company, mi!);
+    ctx.page.dialogSaid = undefined;
     const nav = await this.dispatch({ id: call.id, name: 'playwright__browser_navigate', arguments: { url } }, ctx, { noHint: true });
     if (nav.errored || nav.policyBlocked || nav.stop) return nav;
+    // F&O says in a dialog why it could not open the page; the search below replaces the result that showed it.
+    const why = (lead: string): string => (ctx.page.dialogSaid ? `${lead} F&O said: "${ctx.page.dialogSaid}"` : lead);
     try {
       await this.tools.call('playwright', 'browser_wait_for', { textGone: FNO_BUSY_TEXT }, this.cfg.AGENT_NAV_TIMEOUT_MS ?? 60000, ctx.signal);
       const snap = await this.tools.call('playwright', 'browser_snapshot', {}, this.cfg.AGENT_TOOL_TIMEOUT_MS ?? 60000, ctx.signal);
       if (!snap.isError) {
         const raw = responseText(snap.content);
         this.learnFromResult('browser_snapshot', {}, raw, ctx);
-        if (blankPageTitle(pageInfo(raw)?.title)) return this.searchForStepWords(call, page || label, ctx, 'The page title is blank, so this is not an open.');
+        this.rememberRefs(raw);
+        if (blankPageTitle(pageInfo(raw)?.title)) return this.searchForStepWords(call, page || label, ctx, why('The page title is blank, so this is not an open.'));
         // F&O opens the dashboard for a menu item it does not have: that is not the page, so search for it instead.
         if (mi !== 'DefaultDashboard' && /^dashboard\b/i.test(pageInfo(raw)?.title ?? '')) {
-          return this.searchForStepWords(call, page || label, ctx, `There is no menu item ${mi} (F&O opened the dashboard).`);
+          return this.searchForStepWords(call, page || label, ctx, why(`There is no menu item ${mi} (F&O opened the dashboard).`));
         }
         this.sawPage(ctx, readable('browser_snapshot', {}, raw));
         const closed = await this.dismissMismatchedDialog(raw, ctx);
         const seen = closed?.snapshot ?? raw;
         const body = this.cfg.AGENT_SLIM_SNAPSHOTS !== false ? slimSnapshot(seen) : seen;
-        const preface = closed ? `${closed.note}\n` : '';
+        const preface = closed ? `${closed.note}\n` : ctx.page.dialogSaid ? `${why('Closed a dialog that came with the page.')}\n` : '';
         const hint = this.takeHint(ctx);
         return { content: redactSecrets(this.cfg, `${this.openedPageNote(label, mi!, company, page || raw || label, seen, ctx)}\n${preface}${body}${hint ? `\n\n${hint}` : ''}`) };
       }
@@ -1364,7 +1415,7 @@ export class AgentOrchestrator {
       ctx.signal?.throwIfAborted();
       // The navigation result below still carries a snapshot; the model can wait and snapshot itself.
     }
-    if (blankPageTitle(pageInfo(nav.content)?.title)) return this.searchForStepWords(call, page || label, ctx, 'The page title is blank, so this is not an open.');
+    if (blankPageTitle(pageInfo(nav.content)?.title)) return this.searchForStepWords(call, page || label, ctx, why('The page title is blank, so this is not an open.'));
     const hint = this.takeHint(ctx);
     return { ...nav, content: `${this.openedPageNote(label, mi!, company, page || raw || label, nav.content, ctx)}\n${nav.content}${hint ? `\n\n${hint}` : ''}` };
   }
@@ -1467,16 +1518,18 @@ export class AgentOrchestrator {
   }
 
   /**
-   * Closes an open dialog whose title does not contain the words of the current step, then looks again.
-   * A dialog that does contain those words stays open. One attempt; a dialog that remains is left for the step.
+   * Closes a dialog that came up with the page and whose title does not contain the words of the current step, then
+   * looks again. A dialog that does contain those words stays open, and so does one whose title the result does not
+   * show. Once the agent has pressed or typed something, a dialog may be the one it asked for or F&O's answer to it,
+   * so it is the agent's to read and close. One attempt; a dialog that remains is left for the step.
    */
   private async dismissMismatchedDialog(
     snapshot: string,
     ctx: DispatchContext,
   ): Promise<{ note: string; snapshot: string } | undefined> {
-    if (this.cfg.AGENT_DRY_RUN) return undefined;
+    if (this.cfg.AGENT_DRY_RUN || ctx.browser.acted) return undefined;
     const dialog = openDialog(snapshot);
-    if (!dialog) return undefined;
+    if (!dialog?.title) return undefined;
     // It may be closed below, before the call ends.
     await this.noteForms(ctx.signal);
     const active = ctx.tc.steps.find((s) => s.index === recordingStep(ctx.recording, ctx.tc, ctx.steps));
@@ -1498,7 +1551,12 @@ export class AgentOrchestrator {
       this.pageChanged(ctx);
       const snapshot = await this.snapshotText(ctx, timeout);
       this.sawPage(ctx, readable('browser_snapshot', {}, snapshot));
-      return { note: 'Closed the open dialog. Its title does not contain the words of this step. Keep looking.', snapshot };
+      const said = this.clean(dialog.message, LIMITS.blockNote);
+      const note = openDialog(snapshot)?.title === dialog.title
+        ? 'The open dialog does not contain the words of this step. It was told to close and is still open.'
+        : `Closed the open dialog. Its title does not contain the words of this step. It said: "${said}". Keep looking.`;
+      ctx.page.dialogSaid = said;
+      return { note, snapshot };
     } catch {
       ctx.signal?.throwIfAborted();
       return undefined;
@@ -1559,9 +1617,14 @@ export class AgentOrchestrator {
     const raw = responseText(snap.content);
     if (!snap.isError) {
       this.learnFromResult('browser_snapshot', {}, raw, ctx);
-      for (const [ref, label] of refLabels(raw)) this.seenRefs.set(ref, label);
+      this.rememberRefs(raw);
     }
     return raw;
+  }
+
+  /** Keeps what each ref of a page the model is shown stands for, so a ref F&O re-renders can be found again. */
+  private rememberRefs(text: string): void {
+    for (const [ref, label] of refLabels(text)) this.seenRefs.set(ref, label);
   }
 
   /** Whether the snapshot is already on the configured F&O host. */

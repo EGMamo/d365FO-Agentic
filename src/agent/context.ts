@@ -1,3 +1,4 @@
+import type { ModelPrice } from '../llm/pricing.js';
 import { withoutProviderContent, type LlmMessage } from '../llm/types.js';
 import { OPEN_MENU_ITEM_TOOL_NAME } from '../d365fo/navigation.js';
 
@@ -13,12 +14,20 @@ import { OPEN_MENU_ITEM_TOOL_NAME } from '../d365fo/navigation.js';
  * stale page snapshots (any snapshot but the latest) or more than `keepRecent * 2` bulky
  * results have piled up. Then, in one go, every stale snapshot, every earlier copy of a
  * repeated payload, and every bulky result but the latest `keepRecent` is collapsed. The
- * latest snapshot is never collapsed. A collapse also drops the model's kept reasoning (providerContent) from every
+ * latest snapshot is never collapsed.
+ *
+ * Where cached input is cheaper than writing the cache, a due batch also waits until resending the stale results has
+ * cost as much as rewriting the history once would: collapsing earlier pays for more rewrites than it saves. A history
+ * over the size limit is collapsed whatever it costs. A collapse also drops the model's kept reasoning (providerContent) from every
  * earlier turn, because it is bound to the history as it was.
  */
 const MIN_COMPACT_CHARS = 800;
 const PREVIEW_CHARS = 160;
 const STUB_PREFIX = '[Omitted older tool result';
+/** Collapse a due batch at this size whatever it costs, to stay well inside a model's context window. */
+const MAX_HISTORY_CHARS = 400_000;
+/** Characters of history allowed per token of a model's cheaper prompt tier; the rest is left for the prompt and tools. */
+const TIER_CHARS_PER_TOKEN = 2;
 
 function isBulkyMcpResult(m: LlmMessage): boolean {
   const snapshotTool = !!m.toolName && (m.toolName.includes('__') || m.toolName === OPEN_MENU_ITEM_TOOL_NAME);
@@ -49,8 +58,40 @@ function repeatedPayloads(messages: LlmMessage[]): number[] {
   return earlier;
 }
 
-/** Collapses old bulky MCP results in place, in batches. Returns how many were collapsed. */
-export function compactHistory(messages: LlmMessage[], keepRecent: number): number {
+/** What a message takes up in a request: its text and tool calls, or the provider's own form of them. */
+function sizeOf(m: LlmMessage): number {
+  if (m.providerContent !== undefined) return JSON.stringify(m.providerContent).length;
+  return m.content.length + (m.toolCalls?.length ? JSON.stringify(m.toolCalls).length : 0);
+}
+
+/**
+ * Whether resending the stale results from the cache has cost at least one rewrite of the history. `staleFrom` maps each
+ * result to the message that made it stale; every model turn after that one resent it. `after` is the history a collapse
+ * would send. Sizes are in characters on both
+ * sides, so only the ratio of the two prices matters.
+ */
+function rewritePaysOff(messages: LlmMessage[], after: LlmMessage[], staleFrom: Map<number, number>, price: ModelPrice): boolean {
+  const extra = price.cacheWrite - price.cacheRead;
+  if (extra <= 0) return true;
+  const sizes = messages.map(sizeOf);
+  const limit = Math.min(MAX_HISTORY_CHARS, price.longPromptOver ? price.longPromptOver * TIER_CHARS_PER_TOKEN : Infinity);
+  if (sizes.reduce((sum, n) => sum + n, 0) > limit) return true;
+
+  const turnsAfter = new Array<number>(messages.length).fill(0);
+  for (let i = messages.length - 2; i >= 0; i--) turnsAfter[i] = turnsAfter[i + 1] + (messages[i + 1].role === 'assistant' ? 1 : 0);
+  let resent = 0;
+  for (const [i, from] of staleFrom) resent += sizes[i] * turnsAfter[from];
+
+  // The whole history counts as rewritten: the provider only finds cached prefixes that end close to a change.
+  const rewritten = after.reduce((sum, m) => sum + sizeOf(m), 0);
+  return resent * price.cacheRead >= rewritten * extra;
+}
+
+/**
+ * Collapses old bulky MCP results in place, in batches. Returns how many were collapsed. Without a `price` a batch is
+ * collapsed as soon as it is due.
+ */
+export function compactHistory(messages: LlmMessage[], keepRecent: number, price?: ModelPrice): number {
   if (keepRecent <= 0) return 0;
   const snapshots: number[] = [];
   const bulky: number[] = [];
@@ -64,11 +105,17 @@ export function compactHistory(messages: LlmMessage[], keepRecent: number): numb
   const latest = snapshots.at(-1);
   const collapse = new Set<number>([...stale, ...repeatedPayloads(messages), ...bulky.slice(0, Math.max(0, bulky.length - keepRecent))]);
   if (latest !== undefined) collapse.delete(latest);
-  for (const i of collapse) messages[i] = { ...messages[i], content: stub(messages[i]) };
   // The model's signed reasoning is bound to the exact history before it. Once that history changes, later turns are
   // rebuilt from their text and tool calls instead, which the API accepts; reasoning from later turns is kept again.
-  messages.forEach((m, i) => {
-    if (m.providerContent !== undefined) messages[i] = withoutProviderContent([m])[0];
-  });
+  const after = withoutProviderContent(messages.map((m, i) => (collapse.has(i) ? { ...m, content: stub(m) } : m)));
+  if (price) {
+    // A snapshot is stale from the next snapshot on; any other result once `keepRecent` later ones have come in.
+    const staleFrom = new Map([...collapse].map((i): [number, number] => {
+      const nextSnapshot = snapshots[snapshots.indexOf(i) + 1];
+      return [i, snapshots.includes(i) ? nextSnapshot : bulky[Math.min(bulky.indexOf(i) + keepRecent, bulky.length - 1)]];
+    }));
+    if (!rewritePaysOff(messages, after, staleFrom, price)) return 0;
+  }
+  messages.splice(0, messages.length, ...after);
   return collapse.size;
 }

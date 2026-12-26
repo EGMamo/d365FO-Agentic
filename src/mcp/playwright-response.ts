@@ -172,6 +172,8 @@ export function navigationSearchRef(snapshot: string): string | undefined {
 export interface OpenDialog {
   /** The dialog's accessible name, or the heading inside it when the dialog itself is unnamed. */
   title: string;
+  /** What the dialog says: its headings and texts, once each. */
+  message: string;
   /** The Close button inside the dialog, when the snapshot shows one. */
   closeRef?: string;
 }
@@ -189,6 +191,7 @@ export function openDialog(snapshot: string): OpenDialog | undefined {
     const indent = start[1].length;
     let title = start[2]?.trim() ?? '';
     let closeRef: string | undefined;
+    const said = new Set<string>(title ? [title] : []);
     for (let j = i + 1; j < lines.length; j++) {
       const line = lines[j];
       if (line.trim() === '') continue;
@@ -198,10 +201,12 @@ export function openDialog(snapshot: string): OpenDialog | undefined {
         const heading = /^\s*- heading "([^"]+)"/i.exec(line);
         if (heading) title = heading[1].trim();
       }
+      const words = /^\s*- (?:text|paragraph|generic|heading|alert|status|listitem|option)\b(?: "((?:[^"\\]|\\.)*)")?[^:]*(?::\s*(.+))?$/.exec(line);
+      for (const part of [words?.[1], words?.[2]]) if (part?.trim()) said.add(part.trim().replace(/^"([\s\S]*)"$/, '$1'));
       const button = /^\s*- button "([^"]+)"[^\n]*\[ref=([^\]]+)\]/i.exec(line);
       if (button && /^close$/i.test(button[1].trim())) closeRef = button[2];
     }
-    return { title, ...(closeRef ? { closeRef } : {}) };
+    return { title, message: [...said].join(' '), ...(closeRef ? { closeRef } : {}) };
   }
   return undefined;
 }
@@ -252,10 +257,16 @@ export const MODEL_TOOL_RESULT_LIMIT = 8000;
 const EMPTY_WRAPPER = /^\s*- (?:generic|group|none|presentation)(?: \[ref=[\w]+\])?:\s*$/;
 const CHROME_LINE = /^\s*- (?:banner|navigation)\b|^\s*- (?:button "Copilot"|link "Office 365"|img "Image )/;
 
-/** Drops the navigation chrome and unnamed wrappers from a snapshot or a find result, keeping the form. */
+const NAMED_HEADER = /^\s*- columnheader "/;
+
+/**
+ * Drops the navigation chrome and unnamed wrappers from a snapshot or a find result, keeping the form. The texts under a
+ * named column header go too: they repeat its caption and spell out the column's help.
+ */
 export function slimTree(text: string): string {
   const out: string[] = [];
   let skipAt = -1;
+  let headerAt = -1;
   for (const line of text.split('\n')) {
     if (line.trim() === '') {
       if (skipAt < 0) out.push(line);
@@ -270,6 +281,9 @@ export function slimTree(text: string): string {
       skipAt = indent;
       continue;
     }
+    if (headerAt >= 0 && indent <= headerAt) headerAt = -1;
+    if (headerAt >= 0 && /^\s*- (?:text|generic)\b/.test(line)) continue;
+    if (NAMED_HEADER.test(line)) headerAt = indent;
     if (EMPTY_WRAPPER.test(line)) continue;
     out.push(line);
   }
@@ -353,12 +367,28 @@ function keepFormSurface(text: string, limit: number): string {
   return formed;
 }
 
+/** Room an open dialog leaves for the notes and the title of the page behind it. */
+const DIALOG_LEAVES = 600;
+
+/** The result with only its last page snapshot: after the app closed a dialog, the snapshot before that still shows it. */
+function latestSnapshot(text: string): string {
+  const last = text.lastIndexOf('```yaml\n');
+  return last < 0 ? text : text.slice(0, last).replace(/```yaml\n[\s\S]*?```/g, '(older snapshot omitted)') + text.slice(last);
+}
+
+/** How much of a dialog that is too long is kept from its end, where its OK and Cancel are. */
+const DIALOG_END = 300;
+
 /** Shrinks a tool result to the open form, then caps it, so a later turn does not resend the whole page. */
 export function slimToolResult(text: string, limit = MODEL_TOOL_RESULT_LIMIT): string {
-  const tree = slimTree(text);
-  const dialog = openDialogLines(tree, Math.floor(limit / 2));
-  const body = keepFormSurface(tree, limit);
-  return capToolContent(dialog ? `Open dialog (the form to work in now):\n${dialog}\n\nRest of the page:\n${body}` : body, limit);
+  const tree = slimTree(latestSnapshot(text));
+  // The app writes its notes and page hints after the snapshot, where a long dialog would push them past the cap.
+  const fence = tree.lastIndexOf('\n```');
+  const notes = fence < 0 ? '' : capToolContent(tree.slice(fence + 4).trim(), Math.floor(limit / 4));
+  const dialog = openDialogLines(tree, Math.max(limit - DIALOG_LEAVES - notes.length, Math.floor(limit / 2)));
+  if (!dialog) return capToolContent(keepFormSurface(tree, limit), limit);
+  const page = keepFormSurface(fence < 0 ? tree : tree.slice(0, fence), limit);
+  return capToolContent(`Open dialog (the form to work in now):\n${dialog}${notes ? `\n\n${notes}` : ''}\n\nRest of the page:\n${page}`, limit);
 }
 
 /** The last open dialog of a snapshot, without empty wrappers. F&O puts it at the end of the page, past any cap. */
@@ -376,7 +406,12 @@ function openDialogLines(text: string, limit: number): string | undefined {
     if (EMPTY_WRAPPER.test(line)) continue;
     kept.push(line);
   }
-  return capToolContent(kept.join('\n'), limit);
+  const shown = kept.join('\n');
+  if (shown.length <= limit) return shown;
+  const at = shown.indexOf('\n', shown.length - DIALOG_END);
+  if (at < 0) return capToolContent(shown, limit);
+  const end = shown.slice(at + 1);
+  return `${capToolContent(shown.slice(0, -end.length), limit - end.length)}\n${end}`;
 }
 
 export function slimSnapshot(text: string): string {

@@ -157,19 +157,56 @@ describe('Playwright MCP response parsing', () => {
       '- dialog "Other title" [ref=e3]:',
       '  - button "Close" [ref=e4]',
     ].join('\n');
-    assert.deepEqual(openDialog(named), { title: 'Other title', closeRef: 'e4' });
+    assert.deepEqual(openDialog(named), { title: 'Other title', message: 'Other title', closeRef: 'e4' });
     const heading = [
       '```yaml',
       '- dialog [ref=e1]:',
       '  - heading "Words on the dialog" [level=1] [ref=e2]',
+      '  - generic "Form: X" [ref=e3]: It does not exist.',
+      '  - text: "Try: again"',
+      '  - listbox [ref=e4]:',
+      '    - option "No object." [ref=e5]',
       '```',
     ].join('\n');
-    assert.deepEqual(openDialog(heading), { title: 'Words on the dialog' });
+    assert.deepEqual(openDialog(heading), { title: 'Words on the dialog', message: 'Words on the dialog Form: X It does not exist. Try: again No object.' });
     assert.equal(openDialog('- main [ref=e1]'), undefined);
   });
 });
 
 describe('open dialog in a tool result', () => {
+  it('does not present a dialog that was closed since as the form to work in', () => {
+    const slim = slimToolResult(['### Page', '- Page Title: Behind', '### Snapshot', '```yaml', '- dialog "Other title" [ref=e1]:', '  - button "Close" [ref=e2]', '```', '', 'Closed the open dialog.', '### Snapshot', '```yaml', '- textbox "Name" [ref=e3]', '```'].join('\n'));
+    assert.doesNotMatch(slim, /Open dialog \(|Other title/);
+    assert.match(slim, /Closed the open dialog\.[\s\S]*textbox "Name"/);
+  });
+
+  it('keeps the end of a dialog that is too long, and the notes after the page', () => {
+    const slim = slimToolResult(['### Page', '- Page Title: Behind', '### Snapshot', '```yaml', '- dialog [ref=d1]:', ...Array.from({ length: 400 }, (_v, i) => `  - textbox "Field ${i}" [ref=t${i}]`), '  - button "OK" [ref=ok]', '```', '', 'A hint about this page.'].join('\n'));
+    assert.match(slim, /button "OK"/);
+    assert.match(slim, /truncated \d+ characters/);
+    assert.match(slim, /A hint about this page\./);
+    assert.match(slim, /Page Title: Behind/);
+    assert.ok(slim.length < MODEL_TOOL_RESULT_LIMIT + 50);
+  });
+
+  it('shows a row far down a long dialog, without the help under its column headers', () => {
+    const headers = Array.from({ length: 13 }, (_v, i) => [
+      `    - columnheader "Column ${i}" [ref=h${i}]:`, '      - text: "::"', `      - generic "Column ${i} ${'help '.repeat(40)}" [ref=g${i}]: Column ${i}`,
+    ]).flat();
+    const slim = slimToolResult([
+      '### Page', '- Page Title: Behind', '### Snapshot', '```yaml', '- main [ref=m]:', ...Array.from({ length: 300 }, (_v, i) => `  - button "Behind ${i}" [ref=b${i}]`),
+      '- dialog [ref=d1]:', '  - heading "Lines" [ref=d2]', '  - grid [ref=d3]:', ...headers,
+      '    - columnheader [ref=hx]:', '      - checkbox "Select all rows" [ref=hy]',
+      ...Array.from({ length: 80 }, (_v, i) => `    - textbox "Field ${i}" [ref=t${i}]: "value ${i} of the first rows"`), '    - textbox "Voucher" [ref=last]: "WANTED"', '```',
+    ].join('\n'));
+    assert.match(slim, /WANTED/);
+    assert.match(slim, /columnheader "Column 12"/);
+    assert.match(slim, /Select all rows/);
+    assert.match(slim, /Page Title: Behind/);
+    assert.doesNotMatch(slim, /help help/);
+    assert.ok(slim.length < MODEL_TOOL_RESULT_LIMIT + 50);
+  });
+
   it('puts the dialog at the end of a long page first, with its input fields', () => {
     const filler = Array.from({ length: 400 }, (_, i) => `    - button "Action ${i}" [ref=a${i}]`).join('\n');
     const tree = [
