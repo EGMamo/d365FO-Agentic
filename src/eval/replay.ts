@@ -84,12 +84,13 @@ class RecordedRun {
   }
 
   /**
-   * The next unused answer after the one served last, or else the first one before it. Answers the run skipped show
-   * the page as it was earlier, so an unread one must not be served as the page of now.
+   * The next unused answer after the one served last. Answers the run skipped show the page as it was earlier, so in a
+   * model run the latest one up to now is served again instead; a strict replay takes the skipped one and reports the order.
    */
   private next(match: (e: EvalEvent) => boolean): number {
     const i = this.events.findIndex((e, n) => n > this.at && !this.used.has(n) && match(e));
-    return i >= 0 ? i : this.first(match);
+    if (i >= 0) return i;
+    return this.strict ? this.first(match) : this.events.reduce((last, e, n) => (n <= this.at && match(e) ? n : last), -1);
   }
 
   private take(i: number, used = true): EvalEvent {
@@ -101,7 +102,7 @@ class RecordedRun {
       }
     }
     if (used) this.used.add(i);
-    if (this.events[i].type !== 'model') this.at = i;
+    if (this.events[i].type !== 'model' && (this.strict || i > this.at)) this.at = i;
     this.time = Math.max(this.time, this.events[i].at ?? this.time);
     return this.events[i];
   }
@@ -148,15 +149,13 @@ class RecordedRun {
         i = this.next((e) => named(e) && sameJson({ ...e.args, element: undefined }, { ...args, element: undefined }));
         if (i >= 0) return answer(this.take(i) as ToolEvent);
         // The closest answer stays unused: the call it was recorded for may still come.
-        i = this.events.findIndex((e, n) => n > this.at && !this.used.has(n) && named(e));
-        if (i < 0) i = this.events.reduce((last, e, n) => (named(e) ? n : last), -1);
+        i = this.next(named);
         if (i < 0) {
           this.divergences.push(`${server}/${tool} ${short(args)} is not in the recording`);
           return notRecorded(`this ${tool} call`);
         }
         this.divergences.push(`${tool} was called with ${short(args)}; the recording has ${short((this.events[i] as ToolEvent).args)}`);
-        if (i > this.at) this.take(i, false);
-        return answer(this.events[i] as ToolEvent);
+        return answer(this.take(i, false) as ToolEvent);
       },
     };
   }

@@ -170,14 +170,14 @@ describe('scrubbing', () => {
   });
 
   it('serves the page as it was after the last recorded action, not an earlier one the run did not read', async () => {
-    // The recording read the page before and after going back; the replayed run reads it only after.
+    // The recording read the page twice before going back and once after; the replayed run goes back and reads it, twice.
     const { fixture } = scrubCapture(await makeCapture(passingTurns()), { expect: 'passed' });
     const page = (text: string) => ({ content: [{ type: 'text', text }], isError: false });
     const tool = (name: string, args: Record<string, unknown>, text: string) => ({ type: 'tool' as const, server: 'playwright', tool: name, args, result: page(text) });
-    fixture.events = [tool('browser_snapshot', {}, 'Draft'), tool('browser_navigate_back', {}, 'went back'), tool('browser_snapshot', {}, 'Order saved')];
+    fixture.events = [tool('browser_snapshot', {}, 'Draft'), tool('browser_snapshot', {}, 'Draft'), tool('browser_navigate_back', {}, 'went back'), tool('browser_snapshot', {}, 'Order saved')];
     fixture.tools.playwright.push({ server: 'playwright', name: 'browser_navigate_back', description: 'back', inputSchema: { type: 'object' } });
     const shown: string[] = [];
-    const turns = [call('playwright__browser_navigate_back', {}, 'k'), call('playwright__browser_snapshot', {}, 's'), call('finish_test', { outcome: 'blocked' }, 'f')];
+    const turns = [call('playwright__browser_navigate_back', {}, 'k'), call('playwright__browser_snapshot', {}, 's'), call('playwright__browser_navigate_back', {}, 'k2'), call('playwright__browser_snapshot', {}, 's2'), call('finish_test', { outcome: 'blocked' }, 'f')];
     await replayFixture(fixture, {
       llm: { name: 'x', async complete(req) { shown.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift() ?? call('finish_test', { outcome: 'blocked' }); } },
     });
