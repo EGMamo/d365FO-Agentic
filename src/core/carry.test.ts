@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { TestCase, TestResult } from '../testing/types.js';
-import { priorValuesFor } from './carry.js';
+import { givenValues, priorValuesFor } from './carry.js';
 import { runCases } from './runner.js';
 
 const result = (id: string, outcome: TestResult['outcome'], data: Record<string, string>, over: Partial<TestResult> = {}): TestResult => ({
@@ -80,5 +80,12 @@ describe('values from an earlier case of the run', () => {
     assert.deepEqual(priorValuesFor(unnamed, [elsewhere], 1, 'USMF'), []);
     assert.equal(priorValuesFor(unnamed, [elsewhere], 1, 'demf').length, 1);
     assert.equal(priorValuesFor(later, [elsewhere], 1, 'USMF').length, 1);
+  });
+});
+
+describe('values given for the run', () => {
+  it('reads a name and a value, which may itself contain an equals sign', () => {
+    assert.deepEqual(givenValues(['@Order = PO=1']), [{ from: 'Given when the run was started', name: 'Order', value: 'PO=1', named: false, given: true }]);
+    for (const bad of ['Order', '=PO-1', 'Order=', 'Order=a\nb']) assert.throws(() => givenValues([bad]), /--value takes a name and a value/);
   });
 });

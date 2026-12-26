@@ -134,9 +134,13 @@ export class CallHolds {
     return undefined;
   }
 
-  /** Lets the next page read or data query run, so that a refused verdict can be checked. */
+  /**
+   * Lets the next page read or data query run, so that a refused verdict can be checked. The check can take more than
+   * one page, so what follows is held only as a repeat, no longer because a step succeeded.
+   */
   needRead(): void {
     this.readNeeded = true;
+    this.stepSucceeded = false;
   }
 
   /** Counts a held call. Returns what the model is told: the reason the first time, a short note on a repeat. */

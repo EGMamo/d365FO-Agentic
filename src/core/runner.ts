@@ -17,7 +17,7 @@ import { EvalRecorder, writeCapture } from '../eval/record.js';
 import { RecordingWriter } from '../replay/writer.js';
 import type { LlmProvider } from '../llm/types.js';
 import type { McpTools } from '../mcp/manager.js';
-import { priorValuesFor } from './carry.js';
+import { givenValues, priorValuesFor } from './carry.js';
 import { loadLocalTestCases } from '../testing/loader.js';
 import { writeReports } from '../reporting/reporters.js';
 import { readEarlierRuns } from '../reporting/saved.js';
@@ -48,6 +48,8 @@ export interface RunExecutionOptions extends IterationOptions {
   casePoints?: string[];
   /** results.json files of earlier runs whose passed cases supply values to this one, as if they had run first. */
   valuesFrom?: string[];
+  /** `Name=Value` pairs every case of the run may use like a value an earlier case recorded. */
+  values?: string[];
   history?: Pick<RunMeta, 'profile' | 'args' | 'origin' | 'model' | 'modelId' | 'startedAt'>;
   onSaved?: (id: string) => void;
   /**
@@ -117,6 +119,7 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
   }
   if (points.length && source.source === 'devops') source.casePoints = points;
   const plan = iterationPlan(filtered, opts);
+  const given = givenValues(opts.values);
   const baseMeta = {
     args: [], ...opts.history, startedAt, source,
     destination: cfg.AZDO_ORG_URL && cfg.AZDO_PROJECT ? cfg.AZDO_ORG_URL.replace(/\/$/, '') + '/' + encodeURIComponent(cfg.AZDO_PROJECT) : undefined,
@@ -175,7 +178,7 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
         : new AgentOrchestrator({ cfg: runCfg, llm, mcp, mcpServers });
 
       try {
-        execution = await runPlan(orchestrator, plan, console.log, opts.signal, archive, partialResults, earlier, cfg.D365_COMPANY);
+        execution = await runPlan(orchestrator, plan, console.log, opts.signal, archive, partialResults, earlier, cfg.D365_COMPANY, given);
       } finally {
         await mcp.closeAll();
       }
@@ -302,6 +305,7 @@ async function runPlan(
   results: TestResult[] = [],
   earlier: readonly TestResult[] = [],
   company?: string,
+  given: NonNullable<TestCase['priorValues']> = [],
 ): Promise<Pick<RunExecutionResult, 'results' | 'aborted' | 'interrupted'>> {
   const total = plan.reduce((n, entry) => n + entry.rows.length, 0);
   const unit = total > plan.length ? 'iteration(s)' : 'case(s)';
@@ -315,7 +319,7 @@ async function runPlan(
         return { results, aborted: 'Run interrupted', interrupted: true };
       }
       const base = testCaseForIteration(original, row);
-      const prior = priorValuesFor(base, [...earlier, ...results], row + 1, base.legalEntity ?? company);
+      const prior = [...given, ...priorValuesFor(base, [...earlier, ...results], row + 1, base.legalEntity ?? company)];
       const tc = prior.length ? { ...base, priorValues: prior } : base;
       const iteration = { row: row + 1, count: iterationCount(original) };
       log(`\n▶ Running [${tc.id}] ${tc.title}${iteration.count > 1 ? ` (row ${iteration.row}/${iteration.count})` : ''}`);

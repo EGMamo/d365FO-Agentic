@@ -81,6 +81,7 @@ export function replayFirstSkipReason(tc: TestCase): string | undefined {
   // A value made by an earlier case of this run would replay as the literal the recording saw, which is a different record.
   // (Where a case uses one it does not name, its recording leaves that step to the agent.)
   if (tc.priorValues?.some((v) => v.named)) return 'it uses values recorded by earlier cases of this run';
+  if (tc.priorValues?.some((v) => v.given)) return 'values were given for this run';
   // Older recordings could contain values copied from a different row. Let preflight handle gaps.
   if (tc.parameters?.unresolved.length) return 'the selected row still has unresolved parameters';
   const text = [tc.preconditions ?? '', ...(tc.sourceSteps ?? tc.steps).map((s) => `${s.action}\n${s.expected ?? ''}`)].join('\n');
