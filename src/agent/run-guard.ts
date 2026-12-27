@@ -289,7 +289,8 @@ export function detectAuthProblem(text: string): AuthProblem | undefined {
 }
 
 export interface AuthProblem {
-  kind: 'mfa' | 'credentials' | 'consent';
+  /** `session`: F&O sent the browser to a sign-in this run may not use, so the session is not accepted. */
+  kind: 'mfa' | 'credentials' | 'consent' | 'session';
   evidence: string;
 }
 
@@ -399,6 +400,13 @@ export class AttemptGuard {
       };
     }
     if (this.cfg.AGENT_STOP_ON_AUTH_FAILURE === false) return undefined;
+    if (problem.kind === 'session') {
+      return {
+        reason: 'auth',
+        retryable: false,
+        message: `Agent stopped: F&O did not accept the session and asked for a sign-in the agent may not use ("${problem.evidence}"). Sign in with \`session-login\` and set D365_STORAGE_STATE to the saved session.`,
+      };
+    }
     return {
       reason: 'auth',
       retryable: false,

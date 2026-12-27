@@ -6,7 +6,8 @@ import { describe, it } from 'node:test';
 import { validateForRun, type AppConfig } from '../config/index.js';
 import { buildDefaultManager } from '../mcp/registry.js';
 import { d365SystemGuidance } from './guidance.js';
-import { activeSessionFile, checkSession, interactiveSessionLogin, isMicrosoftSignInHost, PLAYWRIGHT_SESSION_PACKAGE, probeBlocksRun, probeSession, sessionCommand, sessionLoginArgs, type ProbeFetch } from './session.js';
+import { isMicrosoftSignInHost } from './environment.js';
+import { activeSessionFile, checkSession, interactiveSessionLogin, PLAYWRIGHT_SESSION_PACKAGE, probeBlocksRun, probeSession, sessionCommand, sessionLoginArgs, type ProbeFetch } from './session.js';
 
 const NOW = Date.UTC(2026, 0, 10, 12);
 const base = { D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', D365_SESSION_MAX_AGE_HOURS: 12 };

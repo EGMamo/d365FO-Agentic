@@ -1,7 +1,7 @@
 import type { AppConfig } from '../config/index.js';
 import { hostOf, isSignInHost, offSiteHost } from '../d365fo/environment.js';
 import { OpenedPages, readForms, readFormsCode } from '../d365fo/opened-pages.js';
-import { foreignSignIn, type SignInState } from '../d365fo/sign-in.js';
+import { foreignSignIn, sentToSignIn, type SignInState } from '../d365fo/sign-in.js';
 import type { McpTools } from '../mcp/manager.js';
 import { DestructiveGuard } from './destructive.js';
 import { pageInfo, pageUrls, responseText, resultJson } from '../mcp/playwright-response.js';
@@ -29,6 +29,8 @@ export class ToolDispatcher {
   constructor(private cfg: AppConfig, private mcp: McpTools, private runCodeTool: () => string | undefined = () => undefined, readonly opened = new OpenedPages(cfg.D365_BASE_URL)) {}
   /** The page the browser was last seen on, when this run may not work there: its host, and why for a sign-in page. */
   offSite?: string;
+  /** The refused page is a sign-in F&O itself asked for, so the session is not accepted. Only says something while `offSite` is set. */
+  needsSignIn = false;
   private signIn: SignInState = { approved: false, arrived: false };
   /** What the page's own words say about the controls the AI wants to use. It sees every browser result. */
   readonly destructive = new DestructiveGuard();
@@ -53,7 +55,7 @@ export class ToolDispatcher {
     if (this.offSite && !OFF_SITE_TOOLS.has(tool)) {
       // A sign-in redirect may have come back by itself since the last result.
       this.offSite = await this.liveOffSiteHost(signal) ?? undefined;
-      if (this.offSite) return offSiteResult(this.offSite);
+      if (this.offSite) return offSiteResult(this.offSite, this.needsSignIn);
     }
     if (tool === 'browser_navigate') this.signIn.arrived = hostOf(String(args.url ?? '')) === hostOf(this.cfg.D365_BASE_URL);
     else if (MOVES_THE_PAGE.test(tool)) this.signIn.arrived = false;
@@ -62,19 +64,21 @@ export class ToolDispatcher {
     if (tool === 'browser_tabs' && !res.isError) {
       // The tab list does not state the current page's address, also when another tab was just selected.
       this.offSite = await this.liveOffSiteHost(signal) ?? undefined;
-      return this.offSite ? offSiteResult(this.offSite) : res;
+      return this.offSite ? offSiteResult(this.offSite, this.needsSignIn) : res;
     }
     if (!urls.length) return res;
     const claimed = urls.map((url) => this.refusedPage(url)).find(Boolean);
     this.offSite = claimed && (await this.liveOffSiteHost(signal, claimed) ?? undefined);
-    if (this.offSite) return offSiteResult(this.offSite);
+    if (this.offSite) return offSiteResult(this.offSite, this.needsSignIn);
     if (!claimed) this.followSignIn(urls);
     return res;
   }
 
   /** Why this run may not work on a page: its host, or a Microsoft sign-in F&O did not ask for. */
   private refusedPage(url: string): string | undefined {
-    return offSiteHost(this.cfg, url) ?? foreignSignIn(this.cfg, url, this.signIn);
+    const refused = offSiteHost(this.cfg, url) ?? foreignSignIn(this.cfg, url, this.signIn);
+    if (refused) this.needsSignIn = sentToSignIn(url, this.signIn);
+    return refused;
   }
 
   /** Notes where a sign-in F&O asked for stands. It ends on F&O; a company sign-in page in between keeps it going. */
@@ -162,7 +166,13 @@ function isSignInUrl(url: string): boolean {
   return host !== undefined && isSignInHost(host);
 }
 
-function offSiteResult(host: string): ToolResult {
+function offSiteResult(host: string, needsSignIn: boolean): ToolResult {
+  if (needsSignIn) {
+    return {
+      isError: true,
+      content: `F&O sent the browser to '${host}', a sign-in this run may not use. Nothing is read or done there. If it is still redirecting, take a browser_snapshot in a moment. If the browser stays there, the session is not accepted: report the step as blocked with cause "sign_in" and say the saved session must be renewed with \`session-login\`.`,
+    };
+  }
   return {
     isError: true,
     content: `The browser is on '${host}', which is not the configured F&O host, its Microsoft sign-in or a host in AGENT_ALLOWED_HOSTS. Nothing is read or done there. Go back to F&O with browser_navigate, browser_navigate_back or browser_tabs. If a sign-in is still redirecting, take a browser_snapshot in a moment.`,

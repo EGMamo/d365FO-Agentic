@@ -1,5 +1,5 @@
 import type { AppConfig } from '../config/index.js';
-import { hostMatches, hostOf, isSignInHost, normalizeHost } from './environment.js';
+import { hostMatches, hostOf, isMicrosoftSignInHost, isSignInHost, normalizeHost } from './environment.js';
 
 /**
  * Which Microsoft sign-in pages belong to this run. Being on a Microsoft sign-in host is not enough: any application
@@ -58,6 +58,20 @@ export function foreignSignIn(cfg: SignInCfg, pageUrl: string, state: SignInStat
   // Later pages of login.live.com repeat the client id without the return address.
   if (state.approved && (!asks || host === PERSONAL_HOST)) return undefined;
   return `${host}, a sign-in F&O did not ask for`;
+}
+
+/**
+ * Whether F&O itself sent the browser to this Microsoft sign-in: it was just opened and nothing was done since. That
+ * means the session is not accepted. It gives no permission to sign in there; `foreignSignIn` decides that.
+ */
+export function sentToSignIn(pageUrl: string, state: SignInState): boolean {
+  if (!state.arrived) return false;
+  try {
+    const url = new URL(pageUrl);
+    return isMicrosoftSignInHost(url.hostname) && !NEVER_PATH.test(url.pathname);
+  } catch {
+    return false;
+  }
 }
 
 function returnHost(value: string): string | undefined {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { foreignSignIn } from './sign-in.js';
+import { foreignSignIn, sentToSignIn } from './sign-in.js';
 
 const cfg = { D365_BASE_URL: 'https://x.sandbox.operations.dynamics.com', AGENT_ALLOWED_HOSTS: ['sts.contoso.com'] };
 const enc = encodeURIComponent;
@@ -53,5 +53,19 @@ describe('foreignSignIn', () => {
     assert.equal(foreignSignIn(cfg, 'https://x.sandbox.operations.dynamics.com/?mi=A', none), undefined);
     assert.equal(foreignSignIn(cfg, 'about:blank', none), undefined);
     assert.equal(foreignSignIn({ ...cfg, AGENT_ALLOWED_HOSTS: ['login.microsoftonline.com'] }, `${MS}/common/login`, none), undefined);
+  });
+});
+
+describe('sentToSignIn', () => {
+  it('tells a sign-in F&O sent the browser to, whatever it returns to, and nothing else', () => {
+    const gateway = `${MS}/common/oauth2/authorize?client_id=1&redirect_uri=${enc('https://gateway.example/')}`;
+    const arrived = { approved: false, arrived: true };
+    assert.equal(sentToSignIn(gateway, arrived), true);
+    assert.equal(sentToSignIn('https://login.windows.net/common/oauth2/authorize?client_id=1', arrived), true);
+    assert.ok(foreignSignIn(cfg, gateway, arrived), 'the agent still may not sign in there');
+    assert.equal(sentToSignIn(gateway, { approved: true, arrived: false }), false, 'a link led there');
+    assert.equal(sentToSignIn('https://other.example/', arrived), false);
+    assert.equal(sentToSignIn(`${MS}/common/adminconsent`, arrived), false);
+    assert.equal(sentToSignIn('about', arrived), false);
   });
 });
