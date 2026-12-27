@@ -789,7 +789,8 @@ export class AgentOrchestrator {
         break;
       } else if (dispatched.policyBlocked && ctx.policyBlocks.length >= MAX_POLICY_BLOCKS) {
         a.outcome = 'blocked';
-        a.error = `Agent stopped: ${ctx.policyBlocks.length} tool calls were refused by the guardrails (e.g. ${ctx.policyBlocks[0]}). The run was steered outside its permitted scope.`;
+        const signIn = this.tools.offSite && this.tools.needsSignIn ? ctx.guard.authStop({ kind: 'session', evidence: this.tools.offSite }) : undefined;
+        a.error = signIn?.message ?? `Agent stopped: ${ctx.policyBlocks.length} tool calls were refused by the guardrails (e.g. ${ctx.policyBlocks[0]}). The run was steered outside its permitted scope.`;
         a.stopped = true;
         break;
       }

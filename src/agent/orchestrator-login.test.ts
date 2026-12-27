@@ -161,6 +161,36 @@ describe('automatic sign-in', () => {
     }
   });
 
+  it('says the session must be renewed when F&O itself sends the browser to a sign-in it may not use', async () => {
+    const signIn = '### Page\n- Page URL: https://login.microsoftonline.com/common/oauth2/authorize?client_id=1&redirect_uri=https%3A%2F%2Fgateway.example%2F\n- Page Title: Sign in to your account\n';
+    const run = async (turn: (n: number) => LlmCompleteResponse) => {
+      const typed: string[] = [];
+      const sent: string[] = [];
+      const turns = Array.from({ length: 7 }, (_, n) => turn(n));
+      const llm = { name: 'fake', async complete(req: LlmCompleteRequest) { sent.push(...req.messages.filter((m) => m.role === 'tool').map((m) => m.content)); return turns.shift()!; } };
+      const mcp = {
+        async listTools() { return [trustedTool, ...['browser_navigate', 'browser_click', 'browser_snapshot'].map((name) => ({ ...trustedTool, name }))]; },
+        async callTool(_s: string, _t: string, args: Record<string, unknown>) {
+          if (String(args.code).includes(SECRET_PASS)) typed.push(String(args.code));
+          return { content: signIn, isError: false };
+        },
+      };
+      const cfg = { ...config(await mkdtemp(join(tmpdir(), 'orch-'))), AGENT_MAX_STEPS: 10 };
+      const res = await new AgentOrchestrator({ cfg, llm, mcp: withTargets(mcp), mcpServers: ['playwright'] } as never).runTestCase(tc);
+      assert.equal(res.outcome, 'blocked');
+      assert.deepEqual(typed, []);
+      return { res, sent: sent.join('\n') };
+    };
+    const opened = await run((n) => call('playwright__browser_navigate', { url: `https://x.sandbox.operations.dynamics.com/?mi=A${n}` }));
+    assert.match(opened.res.errorMessage ?? '', /session-login/);
+    assert.equal(opened.res.failureCategory, 'sign_in');
+    assert.match(opened.sent, /must be renewed/);
+
+    const led = await run((n) => call('playwright__browser_click', { target: `Link ${n}` }));
+    assert.match(led.res.errorMessage ?? '', /refused by the guardrails/);
+    assert.equal(led.res.failureCategory, 'guardrail');
+  });
+
   it('stops when the sign-in asks to grant an application access', async () => {
     const { res, typed } = await landsOn('### Page\n- Page URL: https://login.microsoftonline.com/common/oauth2/authorize?client_id=1&redirect_uri=https%3A%2F%2Fx.sandbox.operations.dynamics.com%2F\n- Page Title: Sign in\n- heading "Permissions requested"', { AGENT_STOP_ON_AUTH_FAILURE: false });
     assert.equal(res.outcome, 'blocked');

@@ -3,6 +3,7 @@ import { statSync } from 'node:fs';
 import { chmod, mkdir, readFile, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import type { AppConfig } from '../config/index.js';
+import { isMicrosoftSignInHost } from './environment.js';
 import { packageCommand } from '../runtime/bundled.js';
 import { commandLaunch } from '../runtime/find-command.js';
 import { toolEnvironment } from '../runtime/tool-environment.js';
@@ -117,17 +118,6 @@ export async function checkSession(
     };
   }
   return { state: 'ok', path, ageHours, detail: `${age}; looks valid (the server may still have revoked it)`, warnings: warnings.length ? warnings : undefined };
-}
-
-/**
- * Microsoft identity hosts an expired F&O session is sent to. F&O redirects to login.windows.net as often as to
- * login.microsoftonline.com, and sovereign clouds use their own login hosts.
- */
-const SIGN_IN_HOSTS = ['login.microsoftonline.com', 'login.windows.net', 'login.microsoft.com', 'login.live.com', 'sts.windows.net', 'login.microsoftonline.us', 'login.partner.microsoftonline.cn', 'login.chinacloudapi.cn'];
-
-export function isMicrosoftSignInHost(host: string): boolean {
-  const h = host.toLowerCase();
-  return SIGN_IN_HOSTS.some((s) => h === s || h.endsWith(`.${s}`));
 }
 
 export type ProbeState = 'live' | 'expired' | 'unreachable' | 'skipped';

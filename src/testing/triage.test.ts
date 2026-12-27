@@ -59,6 +59,7 @@ describe('classifyFailure', () => {
     assert.equal(blocked(guard().recordUnreachable('https://fo.example/?mi=Nope', '404')?.message), 'not_found');
     assert.equal(blocked(guard().authStop({ kind: 'mfa', evidence: 'Approve sign in request' })?.message), 'sign_in');
     assert.equal(blocked(guard().authStop({ kind: 'credentials', evidence: 'Your account or password is incorrect' })?.message), 'sign_in');
+    assert.equal(blocked(guard().authStop({ kind: 'session', evidence: 'login.microsoftonline.com' })?.message), 'sign_in');
     assert.equal(blocked(INTERRUPTED_MESSAGE), 'infrastructure');
   });
 

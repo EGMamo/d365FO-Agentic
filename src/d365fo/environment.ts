@@ -108,6 +108,17 @@ export function isSignInHost(host: string): boolean {
   return SIGN_IN_HOSTS.some((p) => hostMatches(host, p));
 }
 
+/**
+ * Microsoft identity hosts an expired F&O session is sent to. F&O redirects to login.windows.net as often as to
+ * login.microsoftonline.com, and sovereign clouds use their own login hosts.
+ */
+const EXPIRED_SESSION_HOSTS = ['login.microsoftonline.com', 'login.windows.net', 'login.microsoft.com', 'login.live.com', 'sts.windows.net', 'login.microsoftonline.us', 'login.partner.microsoftonline.cn', 'login.chinacloudapi.cn'];
+
+export function isMicrosoftSignInHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return EXPIRED_SESSION_HOSTS.some((s) => h === s || h.endsWith(`.${s}`));
+}
+
 /** Host patterns the browser may be on. The Microsoft sign-in is reached only by way of F&O (see `checkNavigation`). */
 export function allowedHosts(cfg: Pick<AppConfig, 'D365_BASE_URL'> & Partial<Pick<AppConfig, 'AGENT_ALLOWED_HOSTS'>>): string[] {
   const base = hostOf(cfg.D365_BASE_URL);
