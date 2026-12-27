@@ -106,6 +106,11 @@ export function dialogTitleHasStepWords(title: string, stepWords: string): boole
   return words.every((word) => tokens.some((token) => same(word, token)));
 }
 
+/** Whether a page title is that of the page asked for. F&O leaves the word that only says what kind of page it is out of some titles. */
+export function titleNamesPage(title: string, page: string): boolean {
+  return dialogTitleHasStepWords(title, page.replace(/(?<=\S\s+)(?:list|page|form)\s*$/i, ''));
+}
+
 /** The pages a step names by a menu path ("Navigate to: A > B > Caption"): the last part of each. A path inside the open form is no page. */
 export function pathPages(action: string): string[] {
   return [...action.matchAll(/\b(?:navigate|go) to\b:?(?:[^>.;,\n]+>)+\s*([^>.;,\n]+)/gi)].map((m) => m[1].split(/\s+(?:and|then)\s+/i)[0].replace(/["'“”‘’]/g, '').trim()).filter((p) => normalizeCaption(p));

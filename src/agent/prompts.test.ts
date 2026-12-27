@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AppConfig } from '../config/index.js';
 import type { TestCase } from '../testing/types.js';
-import { baseSystemPrompt, caseActionRules, dialogTitleHasStepWords, isLineStep, pathPages, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { baseSystemPrompt, caseActionRules, dialogTitleHasStepWords, isLineStep, pathPages, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt, titleNamesPage } from './prompts.js';
 
 const cfg = {
   D365_BASE_URL: 'https://x.example', D365_COMPANY: 'USMF', AGENT_JUDGE_UNSET: true, AGENT_IGNORE_USER_ROLE: true,
@@ -61,6 +61,10 @@ describe('case action rules', () => {
     assert.equal(dialogTitleHasStepWords('Open records', 'Open record'), true);
     assert.equal(dialogTitleHasStepWords('Other title', 'Open record'), false);
     assert.equal(dialogTitleHasStepWords('', 'Open record'), false);
+    // A page asked for as a list may be titled without that word, but another page is still another page.
+    assert.equal(titleNamesPage('Stock', 'Stock list'), true);
+    assert.equal(titleNamesPage('Orders', 'Stock list'), false);
+    assert.equal(titleNamesPage('Stock', 'List'), false);
   });
 
   it('quotes the step when it names a form, and says nothing extra otherwise', () => {

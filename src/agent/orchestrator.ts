@@ -20,7 +20,7 @@ import type { OpenedPages } from '../d365fo/opened-pages.js';
 import { fillFromErpEnabled, ODATA_TOOL_NAME, ODataClient, odataEnabled, odataTool, RECORD_PARAMETER_TOOL, RECORD_PARAMETER_TOOL_NAME } from '../d365fo/odata.js';
 import { ODataSignInError } from '../d365fo/odata-auth.js';
 import { matchingRow, recordedRowNote, type RecordedRow } from './query-match.js';
-import { PENDING_APPROVAL_NOTE, asksToReassign, baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, pathPages, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt } from './prompts.js';
+import { PENDING_APPROVAL_NOTE, asksToReassign, baseSystemPrompt, dialogTitleHasStepWords, isLineStep, namesForm, pathPages, stepActionLine, stepModulePath, stepNamesDialog, stepSearchWords, testCaseUserPrompt, titleNamesPage } from './prompts.js';
 import { compactHistory } from './context.js';
 import { Guardrails, modelInputSchema } from './guardrails.js';
 import { toUnavailable } from '../llm/errors.js';
@@ -1223,7 +1223,7 @@ export class AgentOrchestrator {
     const pages = pathPages(ctx.tc.steps.find((s) => s.index === step)?.action ?? '');
     if (step !== undefined && title && pages.length) {
       const before = ctx.verdicts.pages.get(step);
-      const reached = before?.reached || pages.some((p) => dialogTitleHasStepWords(title, p));
+      const reached = before?.reached || pages.some((p) => titleNamesPage(title, p));
       ctx.verdicts.pages.set(step, { ...before, reached, title: this.clean(title, 120), asked: pages.join('" or "') });
     }
     ctx.evidence?.read(recordingStep(ctx.recording, ctx.tc, ctx.steps), redactSecrets(this.cfg, text));
