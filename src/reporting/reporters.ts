@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { writeOutput } from '../utils/generated-file.js';
 import { join } from 'node:path';
 import type { TestResult } from '../testing/types.js';
 import { formatUsd } from '../llm/pricing.js';
@@ -9,15 +9,12 @@ import { FAILURE_CATEGORY_HINTS, summarizeFailures, type FailureCategory } from 
  * the absolute paths so callers can attach or link them.
  */
 export async function writeReports(dir: string, results: TestResult[]): Promise<{ json: string; junit: string; html: string }> {
-  await mkdir(dir, { recursive: true });
   const jsonPath = join(dir, 'results.json');
   const junitPath = join(dir, 'results.junit.xml');
   const htmlPath = join(dir, 'report.html');
-  await Promise.all([
-    writeFile(jsonPath, JSON.stringify(results, null, 2)),
-    writeFile(junitPath, toJUnit(results)),
-    writeFile(htmlPath, toHtml(results)),
-  ]);
+  writeOutput(jsonPath, JSON.stringify(results, null, 2));
+  writeOutput(junitPath, toJUnit(results));
+  writeOutput(htmlPath, toHtml(results));
   return { json: jsonPath, junit: junitPath, html: htmlPath };
 }
 

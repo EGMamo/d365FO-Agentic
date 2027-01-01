@@ -1,12 +1,12 @@
 import { createHash, randomInt } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { copyFile, lstat, mkdir, open, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { constants, createReadStream } from 'node:fs';
+import { copyFile, lstat, mkdir, open, readFile, rm, stat, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path, { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isTraceFile } from '../mcp/playwright-trace.js';
 import type { TestResult } from '../testing/types.js';
 import { REPORT_FILES, runId, RunHistory, totals, type RunMeta } from '../ui/history.js';
-import { atomicWrite } from '../utils/atomic.js';
+import { outputDirectory, writeOutput } from '../utils/generated-file.js';
 import { runCost, writeReports } from './reporters.js';
 
 export { runCost };
@@ -58,7 +58,7 @@ export class RunArchive {
 
   static async start(reportDir: string, startedAt: string) {
     const root = resolve(reportDir);
-    await mkdir(join(root, 'history'), { recursive: true });
+    outputDirectory(join(root, 'history'));
     for (;;) {
       const id = runId(startedAt, randomInt(1_000_000));
       const dir = join(root, 'history', id);
@@ -73,7 +73,7 @@ export class RunArchive {
   /** Keep this archive through finalization and publication, including a prune started by another run. */
   async hold(): Promise<void> {
     // The owner is recorded so a prune can tell a live hold from one left by a crashed process.
-    await writeFile(join(this.dir, 'retain.lock'), JSON.stringify({ pid: process.pid, host: hostname(), at: new Date().toISOString() }));
+    writeOutput(join(this.dir, 'retain.lock'), JSON.stringify({ pid: process.pid, host: hostname(), at: new Date().toISOString() }));
   }
 
   async release(): Promise<void> {
@@ -83,7 +83,7 @@ export class RunArchive {
   }
 
   private async checkpoint(state: string, extra = {}) {
-    await atomicWrite(join(this.dir, 'manifest.json'), JSON.stringify({ id: this.id, state, evidence: this.evidence, ...extra }, null, 2));
+    writeOutput(join(this.dir, 'manifest.json'), JSON.stringify({ id: this.id, state, evidence: this.evidence, ...extra }, null, 2));
   }
 
   /** Snapshot shared recordings before the next iteration rewrites its data. */
@@ -95,9 +95,9 @@ export class RunArchive {
       let file = resolve(original);
       if (!file.startsWith(this.dir + sep)) {
         const target = join(this.dir, 'recording', String(this.evidence.length));
-        await mkdir(target, { recursive: true });
+        outputDirectory(target);
         const snapshot = join(target, basename(file));
-        await copyFile(file, snapshot);
+        await copyFile(file, snapshot, constants.COPYFILE_EXCL);
         file = snapshot;
       }
       files.set(original, file);
@@ -134,12 +134,12 @@ export class RunArchive {
     }, { durationMs: 0, modelMs: 0, turns: 0, browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0, replays: 0, replayed: 0 });
     Object.assign(metrics, runCost(results));
     await this.checkpoint(meta.status, { metrics, resultsHash: await digest(paths.json) });
-    await atomicWrite(join(this.dir, 'meta.json'), JSON.stringify({ ...meta, id: this.id, totals: totals(results), metrics }, null, 2));
+    writeOutput(join(this.dir, 'meta.json'), JSON.stringify({ ...meta, id: this.id, totals: totals(results), metrics }, null, 2));
     if (opts?.publishLatest !== false) {
       // The latest copies are compatibility exports. Serialize across concurrent runs so JSON/HTML/JUnit/latest.json stay coherent.
       await withExportLock(this.root, async () => {
-        for (const name of REPORT_FILES) await atomicWrite(join(this.root, name), await readFile(join(this.dir, name)));
-        await atomicWrite(join(this.root, 'latest.json'), JSON.stringify({ id: this.id }));
+        for (const name of REPORT_FILES) writeOutput(join(this.root, name), await readFile(join(this.dir, name)));
+        writeOutput(join(this.root, 'latest.json'), JSON.stringify({ id: this.id }));
       });
     }
     await new RunHistory(async () => this.root).prune();

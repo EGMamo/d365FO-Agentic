@@ -1,3 +1,4 @@
+import { checkOutput, outputDirectory, writeOutput } from '../utils/generated-file.js';
 import { incompleteLines, replayableStep } from './checks.js';
 import { caseFingerprint } from '../core/verdict.js';
 import fs from 'node:fs';
@@ -434,13 +435,14 @@ const openedHeader = (opened?: Opened): string[] => [
 export function addOpenedToSpec(specFile: string, opened: Opened): boolean {
   const annotations = openedAnnotations(opened);
   if (!annotations.length) return false;
+  checkOutput(specFile);
   const source = fs.readFileSync(specFile, 'utf8');
   if (/"type":"(?:menu-item|form)"/.test(source) || source.includes('test.fixme(`TC ')) return false;
   const header = /^ \* Data: {6}/m;
   const list = /^( {4}annotation: \[\.\.\.\[.*)(\], \{ type: 'iteration', )/m;
   if (!header.test(source) || !list.test(source)) return false;
   const eol = source.includes('\r\n') ? '\r\n' : '\n';
-  fs.writeFileSync(specFile, source
+  writeOutput(specFile, source
     .replace(header, (m) => openedHeader(opened).map(l => l + eol).join('') + m)
     .replace(list, (_m, before: string, after: string) => `${before},${JSON.stringify(annotations).slice(1, -1)}${after}`), 'utf8');
   return true;
@@ -463,7 +465,7 @@ export function dataFileFor(cfg: ReplayProjectConfig & { testsDir: string }, tc:
 export function writeData(input: SpecInput): string {
   ensureTestProject(input.cfg);
   const dataFile = dataFileFor(input.cfg, input.testCase);
-  fs.writeFileSync(dataFile, JSON.stringify(dataRows(input), null, 2) + '\n', 'utf8');
+  writeOutput(dataFile, JSON.stringify(dataRows(input), null, 2) + '\n', 'utf8');
   return dataFile;
 }
 
@@ -472,6 +474,7 @@ export function writeSpec(input: SpecInput): { specFile: string; dataFile: strin
   const specFile = path.join(input.cfg.testsDir, 'tests', specFileName(input.testCase));
   // The first passing recording is authoritative. Later rows add data but cannot replace it with a failing/incomplete
   // recording; a fixme draft may be replaced by a newer draft or by the first pass.
+  checkOutput(specFile);
   const existing = fs.existsSync(specFile) ? fs.readFileSync(specFile, 'utf8') : '';
   const expectedFingerprint = caseFingerprint(input.testCase, input.cfg.D365_COMPANY);
   const stale = Boolean(existing) && readSpecFingerprint(existing) !== expectedFingerprint;
@@ -483,15 +486,15 @@ export function writeSpec(input: SpecInput): { specFile: string; dataFile: strin
   }
   const incomplete = existing.includes("test.skip(true, 'Incomplete recording.");
   if (stale || !existing || (incomplete && input.result.outcome === 'passed') || existing.includes('test.fixme(`TC ')) {
-    fs.writeFileSync(specFile, renderSpec(input), 'utf8');
+    writeOutput(specFile, renderSpec(input), 'utf8');
   } else if (input.result.outcome === 'passed' && input.opened) addOpenedToSpec(specFile, input.opened);
   return { specFile, dataFile: writeData(input) };
 }
 
 const writeIfMissing = (file: string, content: string) => {
+  checkOutput(file);
   if (fs.existsSync(file)) return;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, content, 'utf8');
+  writeOutput(file, content, 'utf8');
 };
 
 const helpersFile = (testsDir: string) => path.join(testsDir, 'support', 'helpers.ts');
@@ -506,7 +509,7 @@ export function recordsOpenedPages(cfg: { testsDir: string }): boolean {
 /** Creates the replay project (config, helpers, package.json) once. Files that were edited are never overwritten. */
 export function ensureTestProject(cfg: ReplayProjectConfig & { testsDir: string }): void {
   const dir = cfg.testsDir;
-  for (const d of ['tests', 'data', 'support', '.auth']) fs.mkdirSync(path.join(dir, d), { recursive: true });
+  for (const d of ['tests', 'data', 'support', '.auth']) outputDirectory(path.join(dir, d));
   const storage = cfg.D365_STORAGE_STATE ? path.relative(dir, resolve(cfg.D365_STORAGE_STATE)).split(path.sep).join('/') : '.auth/d365.json';
   writeIfMissing(path.join(dir, 'package.json'), JSON.stringify({
     name: 'd365fo-recorded-tests', private: true,
@@ -553,6 +556,7 @@ export default defineConfig({
 });
 `);
   const helpers = helpersFile(dir);
+  checkOutput(helpers);
   if (fs.existsSync(helpers) && createHash('sha256').update(fs.readFileSync(helpers, 'utf8').replace(/\r\n/g, '\n')).digest('hex') === OLDER_HELPERS) fs.rmSync(helpers);
   writeIfMissing(helpers, `import { test, type Page } from '@playwright/test';
 import fs from 'node:fs';
