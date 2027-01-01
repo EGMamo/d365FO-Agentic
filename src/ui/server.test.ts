@@ -28,12 +28,12 @@ it('Tests and Chat read the same Azure DevOps suite through the existing REST cl
   const server = await startUiServer({ home, port: 0, childEnv: () => ({}) });
   try {
     const query = '?plan=1&suite=2';
-    const cases = await (await fetch(server.url + 'api/cases' + query, { headers: { Cookie: `d365fo_ui=${server.token}` } })).json() as any[];
+    const cases = await (await fetch(server.url + 'api/cases' + query, { headers: { authorization: `Bearer ${server.token}` } })).json() as any[];
     assert.equal(cases[0].id, '123');
     assert.equal(cases[0].steps[0].expected, 'Supplier list');
     const chat = await (await fetch(server.url + 'tools/testcases' + query, { headers: { Authorization: `Bearer ${server.toolToken}` } })).json();
     assert.deepEqual(chat, cases);
-    assert.equal((await fetch(server.url + 'api/cases?plan=1', { headers: { Cookie: `d365fo_ui=${server.token}` } })).status, 400);
+    assert.equal((await fetch(server.url + 'api/cases?plan=1', { headers: { authorization: `Bearer ${server.token}` } })).status, 400);
   } finally {
     await server.close();
     await new Promise<void>((resolve) => remote.close(() => resolve()));
