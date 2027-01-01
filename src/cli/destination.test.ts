@@ -59,3 +59,27 @@ it('keeps help available while requiring a settings migration before running', a
   assert.equal(stopped.status, 1);
   assert.match(stopped.stderr, /Move these .env settings.*AGENT_RECORD_TESTS.*D365_COMPANY/);
 });
+
+it('enforces safety migrations for library callers and preserves explicit evaluation destinations', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'library-settings-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const invoke = (...args: string[]) => spawnSync(process.execPath, args, {
+    cwd: root, encoding: 'utf8', timeout: 30_000,
+    env: { PATH: process.env.PATH, HOME: root, D365FO_AGENT_HOME: root, D365_BASE_URL: 'https://demo.sandbox.operations.dynamics.com' },
+  });
+  const config = new URL('../config/index.js', import.meta.url).href;
+  for (const line of ['AGENT_DRY_RUN=true', 'D365_ENVIRONMENT_TYPE=Production']) {
+    await writeFile(join(root, '.env'), line);
+    const child = invoke('--input-type=module', '-e', 'import {loadConfig} from ' + JSON.stringify(config) + ';loadConfig()');
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, /Move these .env settings/);
+  }
+  await writeFile(join(root, '.env'), 'AGENT_EVAL_DIR=private');
+  for (const args of [['eval'], ['eval-scrub', 'missing', '--expect', 'passed']]) {
+    const stopped = invoke(cli, ...args);
+    assert.equal(stopped.status, 1);
+    assert.match(stopped.stderr, /Move AGENT_EVAL_DIR/);
+    const explicit = invoke(cli, ...args, args[0] === 'eval' ? '--fixtures' : '--out', 'private');
+    assert.doesNotMatch(explicit.stderr, /Move AGENT_EVAL_DIR/);
+  }
+});

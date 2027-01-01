@@ -1,4 +1,4 @@
-import './load-env.js';
+import { requireMigratedSettings } from './load-env.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z } from 'zod';
@@ -269,6 +269,7 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
 }
 
 export function loadConfig(): AppConfig {
+  requireMigratedSettings();
   cached ??= parseConfig(process.env);
   return cached;
 }

@@ -44,6 +44,11 @@ export function selectProfile(env: NodeJS.ProcessEnv = process.env, argv: string
   const asked = explicit ?? env.D365FO_PROFILE;
   const source: ProfileSelection['source'] = explicit !== undefined ? 'argv' : 'env';
   const pick = (name: string, src: ProfileSelection['source']): ProfileSelection => {
+    // A saved-write child receives a permanent ID, even when another profile has that display name.
+    if (src === 'argv' && name === env.D365FO_WRITE_PROFILE_ID) {
+      const pinned = nameForId(profilesDir(home), name);
+      return pinned ? { name: pinned, source: src } : { source: 'none', missing: name };
+    }
     if (NAME.test(name) && existsSync(join(profilesDir(home), `${name}.env`))) return { name, source: src };
     // A profile can also be named by its permanent id, which does not change when it is renamed.
     const byId = nameForId(profilesDir(home), name);
@@ -64,6 +69,13 @@ export function selectProfile(env: NodeJS.ProcessEnv = process.env, argv: string
 
 export const profileSelection = selectProfile();
 export const pendingMigration: string[] = [];
+let pendingEvalDirectory = false;
+
+export function requireEvalDirectory(explicit?: string): void {
+  if (pendingEvalDirectory && !explicit?.trim()) {
+    throw new Error('Move AGENT_EVAL_DIR from .env to the process environment or specify --fixtures for eval or --out for eval-scrub.');
+  }
+}
 
 export function requireMigratedSettings(): void {
   if (pendingMigration.length) throw new Error('Move these .env settings to a saved profile or the process environment before continuing: ' + pendingMigration.join(', '));
@@ -94,6 +106,10 @@ function workingFolderEnv(): Record<string, string> | undefined {
     console.warn('[config] Withheld gateway credentials from .env. Configure the connection in Settings or the process environment.');
   }
   const migrate = pendingMigration;
+  pendingEvalDirectory = Boolean(parsed.AGENT_EVAL_DIR?.trim() && !process.env.AGENT_EVAL_DIR?.trim());
+  if (parsed.D365_ENVIRONMENT_TYPE?.trim().toLowerCase() === 'production' && !process.env.D365_ENVIRONMENT_TYPE?.trim()) {
+    migrate.push('D365_ENVIRONMENT_TYPE');
+  }
   for (const key of ['AGENT_JUDGE_UNSET', 'AGENT_IGNORE_USER_ROLE', 'AGENT_RECORD_TESTS', 'AGENT_ODATA',
     'AGENT_D365_MCP', 'AGENT_FILL_FROM_ERP', 'AGENT_DISCARD_UNSAVED', 'AGENT_LEARN_PAGES', 'AGENT_REPLAY_FIRST',
     'AGENT_AUTO_BUDGET', 'AGENT_STOP_ON_AUTH_FAILURE', 'AGENT_PREFLIGHT', 'AGENT_TEST_TIMEOUT_MS',

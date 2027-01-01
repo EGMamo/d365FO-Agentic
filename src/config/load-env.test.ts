@@ -59,6 +59,7 @@ test('saved reports cannot select the credential profile', async (t) => {
   await profiles.write(id, [], 'create');
   const env = { D365FO_AGENT_HOME: home };
   const input = join(dir, 'results.json');
+  assert.equal(selectProfile({ ...env, D365FO_WRITE_PROFILE_ID: id }, ['upload', '--profile', id]).name, 'Renamed');
   const commands = [['upload', '--input', input], ['save-parameters', '--input=' + input]];
   for (const argv of commands) {
     assert.deepEqual(selectProfile(env, argv), { name: 'B', source: 'ui' });

@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { describeSuggestions, parameterSuggestions } from '../core/suggestions.js';
 import { retirementDate, retirementWarning } from '../llm/models.js';
-import { activeModel, loadConfig, validateForRun } from '../config/index.js';
+import { activeModel, loadConfig, parseConfig, validateForRun } from '../config/index.js';
 import { dotenvFileProblems } from '../config/dotenv-check.js';
 import { AzureDevOpsClient } from '../devops/client.js';
 import { azdoAuthMode, azLogin, azTokenProblem } from '../devops/auth.js';
@@ -20,7 +20,7 @@ import { checkPlaywrightBrowser } from '../mcp/playwright-browser.js';
 import { ANTHROPIC_DEFAULT_BASE_URL, checkAnthropicEndpoint, normalizeAnthropicBaseUrl } from '../llm/endpoint.js';
 import { normalizeOpenAiBaseUrl } from '../llm/openai.js';
 import { allowedHosts, assertSafeEnvironment, describeEnvironment } from '../d365fo/environment.js';
-import { pendingMigration, requireMigratedSettings, environmentForChild, lockedKeys, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
+import { pendingMigration, requireEvalDirectory, requireMigratedSettings, environmentForChild, lockedKeys, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
 import { lockedMessage } from '../profiles/secrets.js';
 import { checkResults } from '../reporting/results-file.js';
 import { readSavedResults as loadSavedResults } from '../reporting/saved.js';
@@ -57,7 +57,7 @@ program
   .description('Validate configuration and MCP server connectivity')
   .option('--probe', 'Also ask the F&O server whether the saved session is still accepted (one HTTP request, no browser)')
   .action(async (opts: { probe?: boolean }) => {
-    const cfg = loadConfig();
+    const cfg = parseConfig(process.env);
     const issues = validateForRun(cfg);
     if (pendingMigration.length) issues.push('Move these .env settings to a saved profile or the process environment: ' + pendingMigration.join(', '));
     for (const p of dotenvFileProblems()) issues.push(p.message);
@@ -457,9 +457,10 @@ program
   .option('--note <text>', 'Why the expected verdict is right, for whoever reads the fixture later')
   .option('--force', 'Replace a fixture of the same name')
   .action(async (input: string, opts: { expect: string; out?: string; terms?: string; keep: string[]; id?: string; note?: string; force?: boolean }) => {
+    requireEvalDirectory(opts.out);
     let cfg: Partial<ReturnType<typeof loadConfig>> = {};
     try {
-      cfg = loadConfig();
+      cfg = parseConfig(process.env);
     } catch {
       // Settings are only used to look for secret values; scrubbing works without them.
     }
@@ -479,6 +480,7 @@ program
   .option('--with-model', 'Let the configured model drive each case again against the recorded pages (uses model calls) and report its accuracy')
   .option('--json <file>', 'Also write the report as JSON')
   .action(async (opts: { fixtures?: string; withModel?: boolean; json?: string }) => {
+    requireEvalDirectory(opts.fixtures);
     const dir = resolve(opts.fixtures ?? fixtureDir());
     let llmOpts = {};
     if (opts.withModel) {
