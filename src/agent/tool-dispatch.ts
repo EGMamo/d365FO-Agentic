@@ -1,5 +1,5 @@
 import type { AppConfig } from '../config/index.js';
-import { hostOf, isSignInHost, offSiteHost } from '../d365fo/environment.js';
+import { checkNavigation, hostOf, isSignInHost, offSiteHost } from '../d365fo/environment.js';
 import { OpenedPages, readForms, readFormsCode } from '../d365fo/opened-pages.js';
 import { foreignSignIn, sentToSignIn, type SignInState } from '../d365fo/sign-in.js';
 import type { McpTools } from '../mcp/manager.js';
@@ -20,6 +20,7 @@ const MOVES_THE_PAGE = /click|type|fill|drag|drop|press|handle_dialog|select_opt
 
 export class ToolDispatcher {
   /** A browser call was made since the forms in the page were last read. */
+  private company?: string;
   private formsUnread = false;
   private readFailures = 0;
   /**
@@ -52,6 +53,13 @@ export class ToolDispatcher {
       return { isError: true, content: 'Action skipped during diagnostics.' };
     }
     if (server !== 'playwright') return this.send(server, tool, args, timeoutMs, signal);
+    const mutation = isMutatingBrowserTool(tool);
+    const verify = Boolean(this.cfg.D365_BASE_URL && this.company && !this.cfg.AGENT_DRY_RUN);
+    const unknown = 'unverified browser location';
+    if (verify && mutation) {
+      this.offSite = await this.liveOffSiteHost(signal, unknown) ?? undefined;
+      if (this.offSite) return offSiteResult(this.offSite, this.needsSignIn);
+    }
     if (this.offSite && !OFF_SITE_TOOLS.has(tool)) {
       // A sign-in redirect may have come back by itself since the last result.
       this.offSite = await this.liveOffSiteHost(signal) ?? undefined;
@@ -61,6 +69,11 @@ export class ToolDispatcher {
     else if (MOVES_THE_PAGE.test(tool)) this.signIn.arrived = false;
     const res = await this.send(server, tool, args, timeoutMs, signal);
     const urls = pageUrls(responseText(res.content));
+    if (verify && (mutation || MOVES_THE_PAGE.test(tool) || tool === 'browser_navigate')) {
+      this.offSite = await this.liveOffSiteHost(signal, unknown) ?? undefined;
+      if (this.offSite) return offSiteResult(this.offSite, this.needsSignIn);
+      return res;
+    }
     if (tool === 'browser_tabs' && !res.isError) {
       // The tab list does not state the current page's address, also when another tab was just selected.
       this.offSite = await this.liveOffSiteHost(signal) ?? undefined;
@@ -76,6 +89,10 @@ export class ToolDispatcher {
 
   /** Why this run may not work on a page: its host, or a Microsoft sign-in F&O did not ask for. */
   private refusedPage(url: string): string | undefined {
+    if (this.company && hostOf(url) === hostOf(this.cfg.D365_BASE_URL) && checkNavigation(this.cfg, url, this.company)) {
+      this.needsSignIn = false;
+      return 'another legal entity';
+    }
     const refused = offSiteHost(this.cfg, url) ?? foreignSignIn(this.cfg, url, this.signIn);
     if (refused) this.needsSignIn = sentToSignIn(url, this.signIn);
     return refused;
@@ -125,7 +142,8 @@ export class ToolDispatcher {
     });
   }
 
-  startCase(): void {
+  startCase(company?: string): void {
+    this.company = company || this.cfg.D365_COMPANY;
     this.metrics = { browserMs: 0, lookupMs: 0, snapshots: 0, actions: 0, repeated: 0, held: 0 };
     this.readFailures = 0;
     this.signIn = { approved: false, arrived: false };
@@ -167,6 +185,9 @@ function isSignInUrl(url: string): boolean {
 }
 
 function offSiteResult(host: string, needsSignIn: boolean): ToolResult {
+  if (host === 'another legal entity' || host === 'unverified browser location') {
+    return { isError: true, content: 'Cannot verify the approved legal entity. Navigate back to the configured F&O company before continuing.' };
+  }
   if (needsSignIn) {
     return {
       isError: true,

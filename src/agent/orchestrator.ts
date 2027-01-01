@@ -251,7 +251,7 @@ export class AgentOrchestrator {
   /** Cancellation stops in-flight requests and prevents dispatching any subsequent action. */
   async runTestCase(tc: TestCase, signal?: AbortSignal): Promise<TestResult> {
     const startedAt = new Date().toISOString();
-    this.tools.startCase();
+    this.tools.startCase(tc.legalEntity);
     this.seenRefs.clear();
     this.spent = undefined;
     let result: AttemptResult;
