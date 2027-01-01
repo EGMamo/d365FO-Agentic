@@ -23,7 +23,7 @@ import { allowedHosts, assertSafeEnvironment, describeEnvironment } from '../d36
 import { environmentForChild, lockedKeys, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
 import { lockedMessage } from '../profiles/secrets.js';
 import { checkResults } from '../reporting/results-file.js';
-import { readSavedResults } from '../reporting/saved.js';
+import { readSavedResults as loadSavedResults } from '../reporting/saved.js';
 import { agentHome } from '../profiles/paths.js';
 import { ProfileError } from '../profiles/store.js';
 import { DEFAULT_PORT, findRunningUi, startUiServer } from '../ui/server.js';
@@ -502,12 +502,17 @@ program
     console.log(`Reports:\n  ${paths.html}\n  ${paths.json}\n  ${paths.junit}`);
   });
 
-function verifyWriteProfile(id: string | undefined, meta?: { profileId?: string | null; profile?: string | null }): void {
+async function readSavedResults(input: string, legacyLive = false) {
+  const saved = await loadSavedResults(input, legacyLive);
   const expected = process.env.D365FO_WRITE_PROFILE_ID;
-  if (!expected) return;
-  if (!profileSelection.name || expected !== id || (meta?.profileId ? meta.profileId !== expected : meta?.profile && meta.profile !== profileSelection.name)) {
-    throw new ProfileError('The saved run or selected environment changed. Review the destination again.');
+  if (expected) {
+    const { meta } = saved;
+    if (!profileSelection.name || expected !== loadConfig().PROFILE_ID ||
+        (meta?.profileId ? meta.profileId !== expected : meta?.profile && meta.profile !== profileSelection.name)) {
+      throw new ProfileError('The saved run or selected environment changed. Review the destination again.');
+    }
   }
+  return saved;
 }
 
 /** A missing owner is never permission to write to the active project or a fallback .env. */
@@ -529,7 +534,6 @@ program
     const cfg = savedResultConfig();
     const client = new AzureDevOpsClient(cfg);
     const { results, meta, dir } = await readSavedResults(opts.input, opts.legacyLive);
-    verifyWriteProfile(cfg.PROFILE_ID, meta);
     if (meta?.destination && meta.destination !== client.destination) throw new Error('Restore the original Azure project before uploading.');
     if (meta?.source?.source === 'devops' && results.some(row => !row.testPointId)) throw new Error('A planned result is missing its Azure test point.');
     const planId = opts.plan ?? (meta?.source?.source === 'devops' ? meta.source.plan : cfg.AZDO_TEST_PLAN_ID);
@@ -574,7 +578,6 @@ program
     const cfg = savedResultConfig();
     const file = opts.input ?? join(resolve(cfg.REPORT_DIR), 'results.json');
     const { results, meta } = await readSavedResults(file, opts.legacyLive);
-    verifyWriteProfile(cfg.PROFILE_ID, meta);
     if (meta?.destination && meta.destination !== new AzureDevOpsClient(cfg).destination) throw new Error('Restore the original Azure project before saving parameters.');
     const only = (opts.case ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     const list = parameterSuggestions(results, only);
