@@ -130,6 +130,10 @@ export async function api(path, method = 'GET', body) {
     throw new Error('The app could not be reached. Your entries are kept; check that the app is still running.');
   }
   const data = await res.json().catch(() => null);
+  if (res.status === 403 && data?.code === 'UI_SIGN_IN_REQUIRED') {
+    sessionStorage.removeItem('d365fo.ui');
+    location.reload();
+  }
   if (!res.ok) throw new Error(data?.error?.message || data?.error || data?.detail || `Request failed (${res.status}).`);
   return data;
 }

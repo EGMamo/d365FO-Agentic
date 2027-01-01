@@ -47,6 +47,28 @@ const test = base.extend({
 });
 test.use({ launchOptions: { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } });
 
+test('a tokenless or expired tab shows sign-in guidance and can accept a new private link', async ({ app }) => {
+  const token = await app.evaluate(() => sessionStorage.getItem('d365fo.ui'));
+  const other = await app.context().newPage();
+  const requests = [];
+  other.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/api/')) requests.push(request.url());
+  });
+  try {
+    await other.goto(app.url());
+    await expect(other.getByRole('alert')).toContainText('Open the current sign-in link');
+    expect(requests).toEqual([]);
+    await other.goto(app.url() + '#token=expired');
+    await expect.poll(() => requests.length).toBeGreaterThan(0);
+    await expect(other.getByRole('alert')).toContainText('Open the current sign-in link');
+    await other.goto(app.url() + '#token=' + token);
+    await expect(other.locator('#wizard')).toBeVisible();
+    expect(new URL(other.url()).hash).toBe('');
+  } finally {
+    await other.close();
+  }
+});
+
 async function setup(app, key = '') {
   await app.fill('#w_url', 'https://demo.sandbox.operations.dynamics.com');
   await app.click('#wizardNext');

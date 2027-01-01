@@ -253,15 +253,23 @@ document.addEventListener('keydown', (e) => {
 // Electron supplies its own navigation on each page load, including reloads.
 if (window.rail) document.body.classList.add('embedded');
 Object.assign(window, { appInfo, showTab, useEnvironment, refresh, fail });
-window.chatPage = window.createChatPage({ root: $('chatRoot'), notify: appChanged, node: el });
-connectEvents();
-refresh()
-  .then(async () => {
-    if (currentTab) return; // The user already picked a page while settings were loading.
-    if (!state.profiles.length) {
-      await showTab('settings');
-      settings.openWizard();
-    } else if (!state.active || !state.aiConfigured) await showTab('settings');
-    else await showTab('chat');
-  })
-  .catch(fail);
+if (!sessionStorage.getItem('d365fo.ui')) {
+  document.body.replaceChildren(el('main', { role: 'alert' },
+    el('h1', {}, 'Open the current sign-in link'),
+    el('p', {}, 'Reopen D365FO Agent from the desktop app or run the ui command in your terminal.'),
+    el('p', {}, 'To copy a private link, run ', el('code', {}, 'd365fo-agent ui --no-open'), ' in an interactive terminal.'),
+  ));
+} else {
+  window.chatPage = window.createChatPage({ root: $('chatRoot'), notify: appChanged, node: el });
+  connectEvents();
+  refresh()
+    .then(async () => {
+      if (currentTab) return; // The user already picked a page while settings were loading.
+      if (!state.profiles.length) {
+        await showTab('settings');
+        settings.openWizard();
+      } else if (!state.active || !state.aiConfigured) await showTab('settings');
+      else await showTab('chat');
+    })
+    .catch(fail);
+}

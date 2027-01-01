@@ -1075,7 +1075,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     }
     if (url.pathname === '/api/health') {
       const challenge = url.searchParams.get('challenge') ?? '';
-      return send(res, 200, { app: 'd365fo-agent-ui', ...(/^[0-9a-f]{32,128}$/.test(challenge) ? { proof: healthProof(token, challenge, port) } : {}) });
+      return send(res, 200, { app: 'd365fo-agent-ui', uiAuth: 'fragment', ...(/^[0-9a-f]{32,128}$/.test(challenge) ? { proof: healthProof(token, challenge, port) } : {}) });
     }
 
     const assetName = url.pathname.slice(1);
@@ -1086,7 +1086,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     url.searchParams.delete('ticket');
     const allowedRead = method === 'GET' && grant && grant.expires > Date.now() && grant.path === url.pathname + url.search;
     if (!publicAsset && !allowedRead && !same(req.headers.authorization ?? '', 'Bearer ' + token)) {
-      return send(res, 403, { error: 'Open the current link from the app.' });
+      return send(res, 403, { code: 'UI_SIGN_IN_REQUIRED', error: 'Open the current link from the app.' });
     }
     if (method !== 'GET') {
       const origin = req.headers.origin;
@@ -1399,11 +1399,14 @@ export async function findRunningUi(home: string): Promise<string | undefined> {
     if (!token || !Number.isInteger(port)) return undefined;
     const challenge = randomBytes(32).toString('hex');
     const res = await fetch(`http://127.0.0.1:${port}/api/health?challenge=${challenge}`, { signal: AbortSignal.timeout(1500), redirect: 'error' });
-    const { proof } = (await res.json()) as { proof?: unknown };
-    return typeof proof === 'string' && same(proof, healthProof(token, challenge, port)) ? `http://127.0.0.1:${port}/#token=${token}` : undefined;
+    const { proof, uiAuth } = (await res.json()) as { proof?: unknown; uiAuth?: unknown };
+    if (!res.ok || typeof proof !== 'string' || !same(proof, healthProof(token, challenge, port))) return undefined;
+    if (uiAuth === 'fragment') return `http://127.0.0.1:${port}/#token=${token}`;
   } catch {
     return undefined;
   }
+  // A verified older server only accepts a query-string credential. Never send one or start a competing server.
+  throw new ProfileError('An older settings app is running. Close it and run the ui command again to sign in securely.');
 }
 
 export const webAssetsPresent = (): boolean => existsSync(join(WEB_DIR, 'index.html'));

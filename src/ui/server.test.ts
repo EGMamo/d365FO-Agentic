@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createHmac } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -120,6 +121,21 @@ describe('finding an app that is already running', () => {
 
   it('returns the address of the app started from this home', async () => {
     assert.equal(await findRunningUi(uiHome), ui.openUrl);
+  });
+
+  it('asks for a restart when a verified server only supports legacy query links', async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'ui-old-'));
+    const token = 'a'.repeat(48);
+    let port = 0;
+    const legacy = await listen((url) => ({
+      app: 'd365fo-agent-ui',
+      proof: createHmac('sha256', token).update(url.searchParams.get('challenge') + ':' + port).digest('hex'),
+    }));
+    port = legacy.port;
+    t.after(async () => { await legacy.close(); await rm(home, { recursive: true, force: true }); });
+    await writeFile(serverFile(home), JSON.stringify({ port }));
+    await writeFile(tokenFile(home), token);
+    await assert.rejects(findRunningUi(home), /older settings app.*Close it/);
   });
 
   it('does not give the token to another program on the port, not even one that passes the question on', async () => {
