@@ -4,6 +4,7 @@ import { formatUsd } from '../llm/pricing.js';
 import { replayDir } from '../replay/spec.js';
 import type { RunMeta } from '../ui/history.js';
 import { resolve } from 'node:path';
+import { requireMigratedSettings } from '../config/load-env.js';
 import type { AppConfig } from '../config/index.js';
 import { createLlmProvider } from '../llm/index.js';
 import { ensurePlaywrightBrowser } from '../mcp/playwright-browser.js';
@@ -96,6 +97,7 @@ export async function discoverTestCases(cfg: AppConfig, opts: SourceOptions): Pr
 }
 
 export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions): Promise<RunExecutionResult> {
+  requireMigratedSettings();
   if (opts.dryRun) cfg = { ...cfg, AGENT_DRY_RUN: true };
   if (cfg.AGENT_DRY_RUN && opts.upload) throw new CaseSelectionError('Diagnostics stay local. Remove --upload.');
   const startedAt = opts.history?.startedAt ?? new Date().toISOString();

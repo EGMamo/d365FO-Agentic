@@ -21,7 +21,7 @@ import { HistoryIndex, isRunId, REPORT_FILES, RunHistory, type ReportFile } from
 import { openRunIndexStore } from './run-index.js';
 import { compareResults, MAX_WAIT_SECONDS, nextStep, openApiSpec, rerunSelection, RunProgressTracker, savedRunSource, summarizeResults, TOOLS_PREFIX } from './tools.js';
 import { AzureDevOpsClient } from '../devops/client.js';
-import { environmentForChild } from '../config/load-env.js';
+import { environmentForChild, requireNetworkSettings } from '../config/load-env.js';
 import { SecretBox, UNLOCKED_ENV, type SecretCipher } from '../profiles/secrets.js';
 import { protectStoredSecrets, sealedSignIn } from '../profiles/protect-files.js';
 import { parseConfig, type AppConfig } from '../config/index.js';
@@ -318,6 +318,7 @@ function aiEntriesForConfig(posted: unknown, saved: Array<{ key: string; value: 
 }
 
 export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
+  requireNetworkSettings();
   const secrets = new SecretBox(opts.secretCipher);
   const store = new ProfileStore(opts.home, secrets);
   const ai = new AiSettings(opts.home, secrets);

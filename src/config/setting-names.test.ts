@@ -53,6 +53,9 @@ describe('the .env of a working folder', () => {
     }
     const { values } = await load('D365_COMPANY=DEMF', { D365_COMPANY: 'GBSI' });
     assert.equal(values.D365_COMPANY, 'GBSI');
+    await load('REPORT_DIR=private\nhttp_proxy=http://old\nNO_PROXY=old', {
+      REPORT_DIR: 'trusted', HTTP_PROXY: 'http://trusted', no_proxy: 'trusted',
+    });
   });
 
   it('does not send a key from the real environment to an address from the file', async () => {

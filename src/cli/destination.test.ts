@@ -68,11 +68,21 @@ it('enforces safety migrations for library callers and preserves explicit evalua
     env: { PATH: process.env.PATH, HOME: root, D365FO_AGENT_HOME: root, D365_BASE_URL: 'https://demo.sandbox.operations.dynamics.com' },
   });
   const config = new URL('../config/index.js', import.meta.url).href;
-  for (const line of ['AGENT_DRY_RUN=true', 'D365_ENVIRONMENT_TYPE=Production']) {
+  for (const line of ['AGENT_DRY_RUN=true', 'D365_ENVIRONMENT_TYPE=Production', 'REPORT_DIR=private']) {
     await writeFile(join(root, '.env'), line);
     const child = invoke('--input-type=module', '-e', 'import {loadConfig} from ' + JSON.stringify(config) + ';loadConfig()');
     assert.equal(child.status, 1);
     assert.match(child.stderr, /Move these .env settings/);
+  }
+  const runner = new URL('../core/runner.js', import.meta.url).href;
+  const direct = invoke('--input-type=module', '-e', 'import {executeTestRun} from ' + JSON.stringify(runner) + ';await executeTestRun({}, {})');
+  assert.match(direct.stderr, /Move these .env settings.*REPORT_DIR/);
+  await writeFile(join(root, '.env'), 'https_proxy=http://proxy.invalid:8123\nNO_PROXY=internal.example\n');
+  for (const args of [['ui', '--no-open', '--port', '0'], ['doctor'], ['eval', '--with-model']]) {
+    const blocked = invoke(cli, ...args);
+    assert.equal(blocked.status, 1);
+    assert.match(blocked.stderr, /Move these .env .*https_proxy.*NO_PROXY/);
+    assert.doesNotMatch(blocked.stderr, /proxy\.invalid/);
   }
   await writeFile(join(root, '.env'), 'AGENT_EVAL_DIR=private');
   for (const args of [['eval'], ['eval-scrub', 'missing', '--expect', 'passed']]) {

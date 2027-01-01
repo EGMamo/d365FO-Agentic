@@ -78,6 +78,11 @@ export function requireEvalDirectory(explicit?: string): void {
   }
 }
 
+export function requireNetworkSettings(): void {
+  const proxies = pendingMigration.filter(key => key.toUpperCase().endsWith('_PROXY'));
+  if (proxies.length) throw new Error('Move these .env proxy settings to the process environment before connecting: ' + proxies.join(', '));
+}
+
 export function requireMigratedSettings(): void {
   if (pendingMigration.length) throw new Error('Move these .env settings to a saved profile or the process environment before continuing: ' + pendingMigration.join(', '));
 }
@@ -111,7 +116,15 @@ function workingFolderEnv(): Record<string, string> | undefined {
   if (parsed.D365_ENVIRONMENT_TYPE?.trim().toLowerCase() === 'production' && !process.env.D365_ENVIRONMENT_TYPE?.trim()) {
     migrate.push('D365_ENVIRONMENT_TYPE');
   }
-  for (const key of ['AGENT_JUDGE_UNSET', 'AGENT_IGNORE_USER_ROLE', 'AGENT_RECORD_TESTS', 'AGENT_ODATA',
+  // Match the upper/lower-case spellings supported by configureNetwork. Never use a
+  // workspace-supplied proxy, or silently drop a required route or bypass list.
+  for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY']) {
+    const lower = key.toLowerCase();
+    if ((parsed[key]?.trim() || parsed[lower]?.trim()) && !process.env[key]?.trim() && !process.env[lower]?.trim()) {
+      migrate.push(parsed[key]?.trim() ? key : lower);
+    }
+  }
+  for (const key of ['REPORT_DIR', 'AGENT_JUDGE_UNSET', 'AGENT_IGNORE_USER_ROLE', 'AGENT_RECORD_TESTS', 'AGENT_ODATA',
     'AGENT_D365_MCP', 'AGENT_FILL_FROM_ERP', 'AGENT_DISCARD_UNSAVED', 'AGENT_LEARN_PAGES', 'AGENT_REPLAY_FIRST',
     'AGENT_AUTO_BUDGET', 'AGENT_STOP_ON_AUTH_FAILURE', 'AGENT_PREFLIGHT', 'AGENT_TEST_TIMEOUT_MS',
     'AGENT_MAX_TOKENS_PER_TEST', 'AGENT_MAX_STEPS', 'AGENT_TOOL_TIMEOUT_MS', 'AGENT_NAV_TIMEOUT_MS',

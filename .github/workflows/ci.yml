@@ -69,4 +69,4 @@ jobs:
       - name: Verify local sign-in, stream recovery and result actions in Chrome
         run: |
           export CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)"
-          npm run test:ui -- --grep 'tokenless|fresh event ticket|confirming writes|reports readable|recorded Azure destination|without an Azure destination|previous request arrives late'
+          npm run test:ui

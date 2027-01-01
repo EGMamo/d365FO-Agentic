@@ -20,7 +20,7 @@ import { checkPlaywrightBrowser } from '../mcp/playwright-browser.js';
 import { ANTHROPIC_DEFAULT_BASE_URL, checkAnthropicEndpoint, normalizeAnthropicBaseUrl } from '../llm/endpoint.js';
 import { normalizeOpenAiBaseUrl } from '../llm/openai.js';
 import { allowedHosts, assertSafeEnvironment, describeEnvironment } from '../d365fo/environment.js';
-import { pendingMigration, requireEvalDirectory, requireMigratedSettings, environmentForChild, lockedKeys, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
+import { pendingMigration, requireNetworkSettings, requireEvalDirectory, requireMigratedSettings, environmentForChild, lockedKeys, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
 import { lockedMessage } from '../profiles/secrets.js';
 import { checkResults } from '../reporting/results-file.js';
 import { readSavedResults as loadSavedResults } from '../reporting/saved.js';
@@ -67,6 +67,8 @@ program
       console.log(`  WARNING: ${overriddenKeys.join(', ')} ${overriddenKeys.length === 1 ? 'is' : 'are'} also set in this computer's environment, and that value is used instead of the one in ${profileSelection.name ? 'the profile' : '.env'}.`);
     }
     console.log(`Network: ${network.proxy ? `proxy ${redactProxy(network.proxy)}` : 'direct (no HTTPS_PROXY)'}; ${network.systemCertificates} certificate(s) added from the system store`);
+    // Even without --probe, doctor can contact the configured model endpoint.
+    requireNetworkSettings();
     for (const note of network.notes) console.log(`  NOTE: ${note}`);
     console.log(`LLM provider: ${cfg.LLM_PROVIDER} (${activeModel(cfg)})`);
     const retiring = retirementWarning(activeModel(cfg));
