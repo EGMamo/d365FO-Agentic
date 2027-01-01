@@ -157,21 +157,6 @@ try {
   });
 
   if (settings) {
-    await check('Same-origin report window opens in Electron', async () => {
-      const opened = settings.evaluate(() => {
-        const popup = window.open('/opening-report', '_blank');
-        if (!popup) return false;
-        popup.opener = null;
-        return true;
-      });
-      if (!await opened) throw new Error('The report window was blocked.');
-      const popup = await findPage('the report window', 15000, async p => p.url() === new URL('/opening-report', settings.url()).href);
-      try {
-        if (!await popup.evaluate(() => window.opener === null)) throw new Error('The report window retained an opener.');
-      } finally { await popup.close(); }
-      return 'Same-origin report window opened in isolation';
-    });
-
     await check('Sample test cases are copied to the workspace', async () => {
       const cases = expectStatus(await api(settings, '/api/cases?local=examples/testcases'), 200);
       if (!Array.isArray(cases) || cases.length < 1) throw new Error(`no cases listed: ${JSON.stringify(cases)}`);
@@ -280,6 +265,39 @@ try {
       }
       const name = await until('the strip to show the e2e profile', 10_000, async () => ((await rail.textContent('#pname'))?.trim() === 'e2e' ? 'e2e' : undefined));
       return `${tabs.join(', ')}; strip shows profile ${name}`;
+    });
+
+    await check('Results opens a ticketed HTML report in an isolated Electron window', async () => {
+      const { activeId } = expectStatus(await api(settings, '/api/state'), 200);
+      if (!activeId) throw new Error('Missing active profile for the report fixture.');
+      const id = '20260101-120000-1';
+      const dir = join(workspace, 'reports', activeId, 'history', id);
+      mkdirSync(dir, { recursive: true });
+      try {
+        writeFileSync(join(dir, 'meta.json'), JSON.stringify({
+          id, profileId: activeId, profile: 'e2e', mode: 'dry-run', args: ['run', '--dry-run'],
+          startedAt: new Date().toISOString(), status: 'passed', totals: { total: 1, passed: 1, failed: 0, blocked: 0, skipped: 0 },
+        }));
+        writeFileSync(join(dir, 'results.json'), JSON.stringify([
+          { testCaseId: 'TC-REPORT', title: 'Report fixture', steps: [], outcome: 'passed' },
+        ]));
+        writeFileSync(join(dir, 'report.html'), '<p>Electron report fixture TC-REPORT</p>');
+        await rail.click('button[data-id="results"]');
+        await settings.getByRole('button', { name: 'HTML report', exact: true }).click({ timeout: 15000 });
+        const popup = await findPage('the selected report', 15000, async p => {
+          const url = new URL(p.url());
+          return url.origin === new URL(settings.url()).origin && url.pathname === '/report'
+            && url.searchParams.get('run') === id && !!url.searchParams.get('ticket');
+        });
+        try {
+          await popup.getByText('Electron report fixture TC-REPORT', { exact: true }).waitFor({ timeout: 10000 });
+          if (!await popup.evaluate(() => window.opener === null)) throw new Error('The report window retained an opener.');
+        } finally { await popup.close(); }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        await rail.click('button[data-id="settings"]');
+      }
+      return 'Verified the selected report content and opener isolation';
     });
 
     if (creds) {

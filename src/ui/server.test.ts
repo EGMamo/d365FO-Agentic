@@ -83,14 +83,14 @@ it('discovers models from the configured endpoint, keeping masked secrets out of
 
 let ui: RunningUi;
 let uiHome = '';
-let cookie = '';
+let authHeader = '';
 
 interface Reply { status: number; headers: Record<string, unknown>; body: string }
 function call(method: string, path: string, opts: { body?: unknown; headers?: Record<string, string>; auth?: boolean; write?: boolean } = {}): Promise<Reply> {
   const { body, headers = {}, auth = true, write = method !== 'GET' } = opts;
   return new Promise((resolve, reject) => {
     const h: Record<string, string> = { host: `127.0.0.1:${ui.port}`, ...headers };
-    if (auth && cookie) h.authorization = cookie;
+    if (auth && authHeader) h.authorization = authHeader;
     if (write) h['x-requested-with'] = 'd365fo-ui';
     const data = body === undefined ? undefined : JSON.stringify(body);
     if (data) h['content-type'] = 'application/json';
@@ -108,7 +108,7 @@ const json = (r: Reply): any => JSON.parse(r.body);
 before(async () => {
   uiHome = await mkdtemp(join(tmpdir(), 'ui-'));
   ui = await startUiServer({ home: uiHome, port: 0 });
-  cookie = 'Bearer ' + ui.token;
+  authHeader = 'Bearer ' + ui.token;
 });
 after(() => ui.close());
 
@@ -230,7 +230,14 @@ describe('settings web server', () => {
     const html = await fetch(first);
     assert.equal(html.status, 200);
     assert.equal(await html.text(), '<p>Test report</p>');
-    assert.equal((await fetch(first)).status, 403);
+    const assertSpent = async (link: string) => {
+      const response = await fetch(link);
+      assert.equal(response.status, 403);
+      const message = await response.json() as { code?: string; error: string };
+      assert.equal(message.code, 'UI_READ_TICKET_INVALID');
+      assert.match(message.error, /reopen.*Results/i);
+    };
+    await assertSpent(first);
     for (const [wrong, method] of [['download/results.json?run=A', 'GET'], ['report?run=B', 'GET'], ['report?run=A', 'POST']]) {
       const key = await ticket('/report?run=A');
       assert.equal((await fetch(server.url + wrong + '&ticket=' + key, { method })).status, 403);
@@ -239,7 +246,7 @@ describe('settings web server', () => {
     const late = server.url + 'report?ticket=' + await ticket('/report');
     const future = Date.now() + 31_000;
     const clock = t.mock.method(Date, 'now', () => future);
-    try { assert.equal((await fetch(late)).status, 403); }
+    try { await assertSpent(late); }
     finally { clock.mock.restore(); }
   });
 
@@ -332,7 +339,7 @@ describe('run management', () => {
   let dir = '';
   let runUi: RunningUi;
   let base = '';
-  let cookieHeader = '';
+  let runAuthHeader = '';
   let rcall: (path: string, init?: RequestInit, auth?: boolean) => Promise<Response>;
 
   before(async () => {
@@ -340,11 +347,11 @@ describe('run management', () => {
     await writeFile(join(dir, 'cli.mjs'), FAKE_CLI);
     runUi = await startUiServer({ home: dir, port: 0, cliPath: join(dir, 'cli.mjs'), root: dir });
     base = `http://127.0.0.1:${runUi.port}`;
-    cookieHeader = `Bearer ${runUi.token}`;
+    runAuthHeader = `Bearer ${runUi.token}`;
     rcall = (path, init = {}, auth = true) => {
       const method = (init.method ?? 'GET').toUpperCase();
       const headers: Record<string, string> = {};
-      if (auth) headers.authorization = cookieHeader;
+      if (auth) headers.authorization = runAuthHeader;
       if (init.body) headers['content-type'] = 'application/json';
       if (method !== 'GET') headers['x-requested-with'] = 'd365fo-ui';
       return fetch(base + path, { ...init, redirect: 'manual', headers: { ...headers, ...(init.headers as Record<string, string>) } });
@@ -693,7 +700,7 @@ describe('OpenAPI integration endpoint', () => {
     assert.equal(foreign.headers.get('access-control-allow-origin'), null);
   });
 
-  it('refuses tool calls without the right key, and the browser cookie token is not accepted', async () => {
+  it('refuses tool calls without the right key, and rejects the UI bearer token on tool routes', async () => {
     assert.equal((await tcall('/profiles', { key: null })).status, 401);
     assert.equal((await tcall('/profiles', { key: 'wrong' })).status, 401);
     assert.equal((await tcall('/profiles', { key: tui.token })).status, 401);

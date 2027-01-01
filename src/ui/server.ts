@@ -40,11 +40,11 @@ import { JsonChatRepository } from './chat/store.js';
 import type { ChatRepository } from './chat/types.js';
 
 /**
- * Local web UI for managing profiles. It binds to the loopback interface only and is meant to be opened from the
- * desktop app or `npm run ui`. Three checks keep other web pages and other local users away from the secrets it manages:
- * the Host header must be this server (blocks DNS rebinding), writes must come from this page (Origin and a custom
- * header, blocks cross-site forms) and every request needs the per-machine token in an explicit header.
- * Optional OpenAPI integration routes under /tools are the exception: they take a bearer token instead (see tools.ts).
+ * The UI binds to loopback and checks the Host header. The app shell, static assets, report
+ * placeholder and health check are public. Protected UI requests use a fresh bearer token
+ * for each server start. Reports, downloads and the event stream also accept a single-use
+ * ticket for one exact GET. Writes require the UI header and reject foreign origins.
+ * The optional tool API uses a separate credential and rejects requests with an Origin.
  */
 export const DEFAULT_PORT = 4365;
 const MAX_BODY = 256 * 1024;
@@ -1086,6 +1086,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     url.searchParams.delete('ticket');
     const allowedRead = method === 'GET' && grant && grant.expires > Date.now() && grant.path === url.pathname + url.search;
     if (!publicAsset && !allowedRead && !same(req.headers.authorization ?? '', 'Bearer ' + token)) {
+      if (ticket) {
+        const error = url.pathname === '/api/run/events'
+          ? 'This event link has expired or was used. Reconnect to get a new link.'
+          : 'This link has expired or was used. Reopen the report or download from Results.';
+        return send(res, 403, { code: 'UI_READ_TICKET_INVALID', error });
+      }
       return send(res, 403, { code: 'UI_SIGN_IN_REQUIRED', error: 'Open the current link from the app.' });
     }
     if (method !== 'GET') {
