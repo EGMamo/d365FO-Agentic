@@ -734,6 +734,7 @@ describe('OpenAPI integration endpoint', () => {
       await new Promise((res) => setTimeout(res, 20));
     }
     assert.equal(runs.length, 1);
+    await new RunHistory(async () => join(dir, 'reports', runs[0].profileId)).update(runs[0].id, { destination: 'https://dev.azure.com/org/p' });
     assert.equal(((await (await tcall(`/results?run=${runs[0].id}`)).json()) as any).totals.total, 2);
     assert.equal((await tcall('/history/20990101-000000-1/upload', { method: 'POST', body: '{}' })).status, 404);
     assert.equal((await tcall(`/history/${runs[0].id}/upload`, { method: 'POST', body: JSON.stringify({ plan: '5' }) })).status, 200);

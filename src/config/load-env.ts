@@ -45,7 +45,8 @@ export function selectProfile(env: NodeJS.ProcessEnv = process.env, argv: string
   const source: ProfileSelection['source'] = explicit !== undefined ? 'argv' : 'env';
   const pick = (name: string, src: ProfileSelection['source']): ProfileSelection => {
     // A saved-write child receives a permanent ID, even when another profile has that display name.
-    if (src === 'argv' && name === env.D365FO_WRITE_PROFILE_ID) {
+    if (src === 'argv' && env.D365FO_WRITE_PROFILE_ID) {
+      if (name !== env.D365FO_WRITE_PROFILE_ID) return { source: 'none', error: 'The selected environment changed. Review the destination again.' };
       const pinned = nameForId(profilesDir(home), name);
       return pinned ? { name: pinned, source: src } : { source: 'none', missing: name };
     }
