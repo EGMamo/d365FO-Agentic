@@ -13,6 +13,7 @@ import { serverFile, tokenFile, legacyToolTokenFile, toolTokenFile } from '../pr
 import { ID as PROFILE_ID, ID_KEY, isSecretKey, keepSaved, MASK, ProfileError, ProfileStore, type ProfileEntry } from '../profiles/store.js';
 import { AiSettings } from '../profiles/ai.js';
 import { publicationBlock } from '../core/verdict.js';
+import { CaseSelectionError, iterationCount, iterationPlan, testCaseForIteration } from '../core/iterations.js';
 import { approvalDigest, discoverTestCases, selectCases } from '../core/runner.js';
 import { parameterSuggestions } from '../core/suggestions.js';
 import { CaseSync } from './case-sync.js';
@@ -83,6 +84,7 @@ interface RunState {
   args: string[];
   /** The profile the run belongs to. */
   profile?: string;
+  destinationId?: string;
   startedAt: string;
   finishedAt?: string;
   exitCode?: number | null;
@@ -509,7 +511,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         source.suite ||= cfg.AZDO_TEST_SUITE_ID;
       }
       const available = source.type === 'local'
-        ? (await discoverTestCases(cfg, { local: source.folder }))
+        ? await caseFiles.approvalCases(source.folder, !request.cases.length)
         : await discoverTestCases(cfg, source);
       const known = new Set(available.map((c) => c.id));
       const cases = request.cases.length ? request.cases : [...known];
@@ -524,7 +526,18 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       const selected = selectCases(available, { caseId: cases.join(',') });
       const diagnostic = args.includes('--dry-run');
       digest = approvalDigest(cfg, selected, diagnostic);
-      const actions = selected.flatMap(tc => tc.steps.map(step => tc.id + ' — ' + step.action.replace(/[\r\n]+/g, ' ')));
+      const actions: string[] = [];
+      try {
+        for (const { tc, rows } of iterationPlan(selected, { caseRows: rerun?.caseRows, allIterations: args.includes('--all-iterations') })) {
+          for (const row of rows) {
+            const label = tc.id + (iterationCount(tc) > 1 ? ' row ' + (row + 1) : '');
+            for (const step of testCaseForIteration(tc, row).steps) actions.push(label + ' — ' + step.action.replace(/[\r\n]+/g, ' '));
+          }
+        }
+      } catch (error) {
+        if (error instanceof CaseSelectionError) return { error: error.message };
+        throw error;
+      }
       const approved = await opts.approveToolAction({
         review: { digest, diagnostic, actions },
         ...(casePoints.length ? { casePoints } : {}),
@@ -553,13 +566,20 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       if (!input || !meta) return { error: 'That run has no results to upload.' };
       // The report can constrain a write, never select a credential.
       if (meta.profileId || meta.profile) {
-        state.profile = await currentProfile(expectedId ?? undefined);
-        if (!state.profile || (meta.profileId ? meta.profileId !== await store.idOf(state.profile) : meta.profile !== state.profile)) {
-          return { error: 'Select the original environment in Settings. It may have changed or no longer exists.' };
+        state.profile = await currentProfile();
+        const owner = meta.profileId ? await store.nameForId(meta.profileId) : meta.profile;
+        if (!state.profile || owner !== state.profile) {
+          return { error: 'Select the original environment (' + (owner || meta.profile || meta.profileId) + ') in Settings. It may have changed or no longer exists.' };
+        }
+        if (expectedId != null && expectedId !== await store.idOf(state.profile)) {
+          throw new ProfileError('The destination environment changed. Refresh the page and check the saved run.', 409);
         }
       } else {
         state.profile = await currentProfile(expectedId);
+        if (!state.profile) return { error: 'Select an environment in Settings before writing to Azure DevOps.' };
       }
+      state.destinationId = await store.idOf(state.profile);
+      if (meta.profileId && meta.profileId !== state.destinationId) throw new ProfileError('The environment changed.', 409);
       const rows = JSON.parse(await readFile(input, 'utf8')) as TestResult[];
       const reason = publicationBlock(rows, meta.args?.includes('--dry-run') ? 'dry-run' : meta.mode, meta.status);
       if (reason) return { error: reason };
@@ -615,6 +635,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   ): Promise<StartResult> {
     if (active) await store.idOf(active); // older profiles get their id (and report folder) before the run reads the file
     const env = await commandEnv(active);
+    if (state.kind === 'upload') {
+      if (!active || !state.destinationId || state.destinationId !== await store.idOf(active)) return { error: 'The environment changed. Review the destination again.' };
+      // Explicit selection takes precedence over the saved run, even if metadata changed during approval.
+      args = [...args, '--profile', active];
+      env.D365FO_WRITE_PROFILE_ID = state.destinationId;
+    }
     if (digest) env.D365FO_APPROVED_CASES = digest;
     else delete env.D365FO_APPROVED_CASES;
     const secrets = active ? await profileSecrets(store, active, env) : (await ai.read(true)).filter((e) => isSecretKey(e.key)).map((e) => e.value);

@@ -486,6 +486,8 @@ describe('test-case editor, run history and upload', () => {
   });
 
   it('keeps each finished run in the history and uploads one to Azure DevOps on request', async () => {
+    assert.equal((await hcall('/api/profiles', { method: 'POST', body: JSON.stringify({ name: 'History', entries: [] }) })).status, 201);
+    assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'History' }) })).status, 200);
     assert.equal((await hcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases' }) })).status, 200);
     await waitFor((r) => r.status === 'failed' && r.lines.some((l: string) => l.startsWith('Saved to run history')));
     const runs = (await (await hcall('/api/history')).json()) as any[];
@@ -538,7 +540,11 @@ describe('test-case editor, run history and upload', () => {
     assert.equal(run.profile, 'Alpha');
     assert.ok(run.profileId);
     assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'Beta' }) })).status, 200);
-    assert.equal((await hcall(`/api/history/${run.id}/upload`, { method: 'POST', body: '{}' })).status, 400);
+    for (const action of ['upload', 'parameters']) {
+      const wrong = await hcall('/api/history/' + run.id + '/' + action, { method: 'POST', body: JSON.stringify({ profileId: run.profileId }) });
+      assert.equal(wrong.status, 400);
+      assert.match(await wrong.text(), /original environment .*Alpha/);
+    }
     assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'Alpha' }) })).status, 200);
     assert.equal((await hcall(`/api/history/${run.id}/upload`, { method: 'POST', body: JSON.stringify({}) })).status, 200);
     const up = await waitFor((r) => r.kind === 'upload' && r.status === 'passed');
@@ -1008,7 +1014,7 @@ describe('atomic job reservations and native tool approval', () => {
     }
   });
 
-  it('uses the saved row selection for the results page, native approval and rerun command', async () => {
+  it('refuses a saved rerun row that is no longer available', async () => {
     const file = join(reportDir, 'history', savedId, 'results.json');
     const rows = [1, 2].map((row) => ({
       testCaseId: 'TC-2', title: 'Two', outcome: row === 1 ? 'passed' : 'failed', iteration: { row, count: 2 },
@@ -1020,13 +1026,21 @@ describe('atomic job reservations and native tool approval', () => {
     assert.deepEqual(details.rerun, { cases: ['TC-2'], caseRows: ['TC-2:2'] });
     assert.deepEqual(details.source, { source: 'local', local: 'cases' });
     const response = await call(`/tools/history/${savedId}/rerun`, 'POST', { caseRows: ['TC-2:1'] });
-    assert.equal(response.status, 200);
-    assert.deepEqual(shown?.caseRows, ['TC-2:2']);
-    await writeFile(join(dir, 'release'), '');
-    await wait((s) => s?.settled);
-    const args = await readFile(join(dir, 'spawned.log'), 'utf8');
-    assert.match(args, /--case TC-2 .*--case-row TC-2:2/);
-    assert.doesNotMatch(args, /TC-2:1|--all-iterations/);
+    // A single-row local case cannot satisfy a saved second row. Never approve row one instead.
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /row 2 is unavailable/);
+    assert.equal(shown, undefined);
+    await assert.rejects(readFile(join(dir, 'spawned.log')), { code: 'ENOENT' });
+  });
+
+  it('rejects an invalid folder before approval but still accepts an explicit valid case', async () => {
+    await writeFile(join(dir, 'cases', 'broken.json'), '{');
+    let count = 0;
+    await start(async () => { count++; return false; });
+    assert.equal((await call('/tools/runs', 'POST', { ...body, dryRun: true })).status, 400);
+    assert.equal(count, 0);
+    assert.equal((await call('/tools/runs', 'POST', { ...body, cases: ['TC-1'], dryRun: true })).status, 403);
+    assert.equal(count, 1);
   });
 
   it('binds native approval to the actual profile, source and selected cases', async () => {
