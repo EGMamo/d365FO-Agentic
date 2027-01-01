@@ -317,9 +317,24 @@ test('keeps the reports readable after deleting and reusing an environment name'
   await expect(save).toHaveCount(0);
 });
 
+test('requires a new run before publishing results without an Azure destination', async ({ app }) => {
+  await setup(app, 'fixture-key');
+  await app.route('**/api/history', (route) => route.fulfill({ json: [
+    { id: 'legacy', profile: 'demo', startedAt: '2026-04-01T01:00:00Z', mode: 'live' },
+  ] }));
+  await app.route('**/api/history/legacy', (route) => route.fulfill({ json: {
+    rows: [{ testCaseId: '11', title: 'Purchase order', outcome: 'passed', steps: [] }],
+    suggestions: [{ testCaseId: '11', name: 'Company', value: 'USMF' }],
+  } }));
+  await app.click('[data-tab=results]');
+  await expect(app.locator('#resultDetail')).toContainText('no recorded Azure destination');
+  await expect(app.getByRole('button', { name: 'Upload to Azure DevOps' })).toHaveCount(0);
+  await expect(app.getByRole('button', { name: /Save to test case parameters/ })).toHaveCount(0);
+});
+
 test('shows the selected run even when the previous request arrives late', async ({ app }) => {
   await setup(app, 'fixture-key');
-  const history = ['old', 'new'].map((id) => ({ id, profile: 'demo', startedAt: '2026-04-01T01:00:00Z', mode: 'live' }));
+  const history = ['old', 'new'].map((id) => ({ id, profile: 'demo', destination: 'https://dev.azure.com/org/p', startedAt: '2026-04-01T01:00:00Z', mode: 'live' }));
   await app.route('**/api/history', (route) => route.fulfill({ json: history }));
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
