@@ -114,11 +114,11 @@ const findPage = (what, ms, test) =>
   });
 const shot = (page, name) => page.screenshot({ path: join(shots, `${name}.png`) }).catch((e) => console.log(`(screenshot ${name} failed: ${e.message})`));
 
-/** Calls the settings app's API from inside its own page, so the session cookie and origin checks apply as for a user. */
+/** Calls the settings app's API from inside its own page, so the session header and origin checks apply as for a user. */
 const api = (page, path, method = 'GET', body) =>
   page.evaluate(
     async ([path, method, body]) => {
-      const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'd365fo-ui' }, body: body === undefined ? undefined : JSON.stringify(body) });
+      const r = await fetch(path, { method, mode: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'd365fo-ui', Authorization: 'Bearer ' + sessionStorage.getItem('d365fo.ui') }, body: body === undefined ? undefined : JSON.stringify(body) });
       const text = await r.text();
       let json;
       try {
