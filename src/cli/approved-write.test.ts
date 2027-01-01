@@ -12,6 +12,7 @@ it('binds both saved writes to the approved profile and project before Azure tra
   const root = await mkdtemp(join(tmpdir(), 'approved-write-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'profiles'));
+  await writeFile(join(root, 'profiles', 'fixture01.env'), 'PROFILE_ID=shadow01\n');
   const destination = 'https://dev.azure.com/example/ERP';
   await writeFile(join(root, 'profiles', 'UAT.env'), [
     'PROFILE_ID=fixture01', 'AZDO_ORG_URL=https://dev.azure.com/example', 'AZDO_PROJECT=ERP', 'AZDO_PAT=fixture',

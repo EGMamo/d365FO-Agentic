@@ -78,6 +78,11 @@ export function selectProfile(env: NodeJS.ProcessEnv = process.env, argv: string
   const asked = explicit ?? env.D365FO_PROFILE;
   const source: ProfileSelection['source'] = explicit !== undefined ? 'argv' : 'env';
   const pick = (name: string, src: ProfileSelection['source']): ProfileSelection => {
+    // A saved-write child receives a permanent ID, even when another profile has that display name.
+    if (src === 'argv' && name === env.D365FO_WRITE_PROFILE_ID) {
+      const pinned = nameForId(profilesDir(home), name);
+      return pinned ? { name: pinned, source: src } : { source: 'none', missing: name };
+    }
     if (NAME.test(name) && existsSync(join(profilesDir(home), `${name}.env`))) return { name, source: src };
     // A profile can also be named by its permanent id, which does not change when it is renamed.
     const byId = nameForId(profilesDir(home), name);

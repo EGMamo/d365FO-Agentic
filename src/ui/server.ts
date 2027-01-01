@@ -597,7 +597,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       const cfg = await configForProfile(state.profile);
       state.approvedDestination = cfg.AZDO_ORG_URL && cfg.AZDO_PROJECT
         ? cfg.AZDO_ORG_URL.replace(/\/$/, '') + '/' + encodeURIComponent(cfg.AZDO_PROJECT) : '';
-      if (meta.destination && meta.destination !== state.approvedDestination) {
+      if (!meta.destination) return { error: 'This report has no recorded Azure destination. Run the tests again before publishing.' };
+      if (meta.destination !== state.approvedDestination) {
         return { error: 'Restore the original Azure project before publishing.' };
       }
       const rows = JSON.parse(await readFile(input, 'utf8')) as TestResult[];
