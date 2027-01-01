@@ -507,9 +507,13 @@ async function readSavedResults(input: string, legacyLive = false) {
   const expected = process.env.D365FO_WRITE_PROFILE_ID;
   if (expected) {
     const { meta } = saved;
+    const destination = process.env.D365FO_WRITE_DESTINATION;
     if (!profileSelection.name || expected !== loadConfig().PROFILE_ID ||
-        (meta?.profileId ? meta.profileId !== expected : meta?.profile && meta.profile !== profileSelection.name)) {
+        (meta?.profileId ? meta.profileId !== expected : meta?.profile && meta.profile.toLowerCase() !== profileSelection.name.toLowerCase())) {
       throw new ProfileError('The saved run or selected environment changed. Review the destination again.');
+    }
+    if (destination !== undefined && (!destination || destination !== new AzureDevOpsClient(loadConfig()).destination)) {
+      throw new ProfileError('The approved Azure project changed. Review the destination again.');
     }
   }
   return saved;

@@ -124,6 +124,8 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
   if (approved && approved !== approvalDigest(cfg, filtered, Boolean(cfg.AGENT_DRY_RUN))) {
     throw new CaseSelectionError('The cases or environment changed after approval. Review them again before running.');
   }
+  // A recording and its data live outside the reviewed case snapshot.
+  if (approved) cfg = { ...cfg, AGENT_REPLAY_FIRST: false };
   // Validate requested rows before provider setup, browser downloads or report writes.
   const points = selectPoints(filtered, opts.casePoints);
   if (opts.upload && source.source === 'devops' && filtered.some(tc => !tc.testPointId)) {

@@ -206,7 +206,11 @@ export class TestCaseFiles {
   /** Use the same guarded reads, parser and duplicate policy for a native approval as for the picker. */
   async approvalCases(dir: string, wholeFolder: boolean): Promise<TestCase[]> {
     const cases: TestCase[] = [];
-    for (const file of await caseFileNames(await this.directory(dir))) {
+    const files = await this.directory(dir).then(caseFileNames).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const file of files) {
       const raw = await this.readFile(dir, file);
       try {
         cases.push({ ...parseCaseFile(file, raw), source: 'local' });

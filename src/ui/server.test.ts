@@ -430,6 +430,7 @@ describe('test-case editor, run history and upload', () => {
     "} else if (args[0] === 'upload') {",
     "  console.log('INPUT ' + args[2] + ' PLAN ' + (args[4] ?? '-'));",
     "  console.log('UPLOAD_PROFILE ' + process.env.D365FO_PROFILE);",
+    "  console.log('PIN ' + process.argv[process.argv.indexOf('--profile')+1] + ' ' + process.env.D365FO_WRITE_PROFILE_ID);",
     "  console.log('Uploaded run #42: https://dev.azure.com/org/p/_testManagement/runs?runId=42');",
     "} else if (args[0] === 'save-parameters') {",
     "  console.log('SAVE_INPUT ' + args[2] + ' CONFIRMED ' + args.includes('--yes'));",
@@ -549,6 +550,7 @@ describe('test-case editor, run history and upload', () => {
     assert.equal((await hcall(`/api/history/${run.id}/upload`, { method: 'POST', body: JSON.stringify({}) })).status, 200);
     const up = await waitFor((r) => r.kind === 'upload' && r.status === 'passed');
     assert.match(up.lines.join('\n'), /UPLOAD_PROFILE Alpha/);
+    assert.ok(up.lines.includes('PIN ' + run.profileId + ' ' + run.profileId));
     // Renamed profile: the run still finds it by id.
     assert.equal((await hcall('/api/profiles/Alpha', { method: 'PATCH', body: JSON.stringify({ name: 'Alpha 2' }) })).status, 200);
     assert.equal((await hcall(`/api/history/${run.id}/upload`, { method: 'POST', body: JSON.stringify({}) })).status, 200);
@@ -838,6 +840,7 @@ describe('atomic job reservations and native tool approval', () => {
     await writeFile(join(dir, 'cli.mjs'), [
       "import { appendFileSync, existsSync } from 'node:fs';",
       "import { setTimeout as sleep } from 'node:timers/promises';",
+      "if (process.env.D365FO_APPROVED_CASES) appendFileSync('reviewed.txt', process.env.D365FO_APPROVED_CASES);",
       "appendFileSync('spawned.log', process.argv.slice(2).join(' ') + '\\n');",
       "while (!existsSync('release')) await sleep(20);",
     ].join('\n'));
@@ -1033,6 +1036,17 @@ describe('atomic job reservations and native tool approval', () => {
     await assert.rejects(readFile(join(dir, 'spawned.log')), { code: 'ENOENT' });
   });
 
+  it('shows preconditions and expectations and reports missing folders before approval', async () => {
+    let shown: ToolActionApproval | undefined;
+    await start(async (action) => { shown = action; return false; });
+    assert.equal((await call('/tools/runs', 'POST', { ...body, local: 'removed' })).status, 400);
+    assert.equal(Boolean(shown), false);
+    await new TestCaseFiles(dir).save('cases', { id: 'TC-3', title: 'Review', preconditions: 'Open vendors',
+      steps: [{ action: 'Search', expected: 'Vendor found' }] });
+    assert.equal((await call('/tools/runs', 'POST', { ...body, cases: ['TC-3'] })).status, 403);
+    assert.deepEqual(shown?.review?.actions, ['TC-3 — Preconditions: Open vendors', 'TC-3 — Search', 'TC-3 — Expected: Vendor found']);
+  });
+
   it('rejects an invalid folder before approval but still accepts an explicit valid case', async () => {
     await writeFile(join(dir, 'cases', 'broken.json'), '{');
     let count = 0;
@@ -1069,6 +1083,7 @@ describe('atomic job reservations and native tool approval', () => {
       await wait((s) => s?.settled);
       const args = await readFile(join(dir, 'spawned.log'), 'utf8');
       assert.match(args, /--case TC-1,TC-2/);
+      assert.equal(await readFile(join(dir, 'reviewed.txt'), 'utf8'), shown?.review?.digest);
       assert.doesNotMatch(args, /TC-3/);
     } finally { release.resolve(); }
   });
