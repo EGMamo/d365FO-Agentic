@@ -107,7 +107,7 @@ export interface ToolActionApproval {
   profile: string | null;
   /** For `switch`: the environment in use until now. */
   from?: string | null;
-  review?: { digest: string; diagnostic: boolean; actions: string[] };
+  review?: { digest: string; diagnostic: boolean; actions: string[]; provider: string };
   environment?: { url: string; company: string };
   /** The company each case runs in, when it is known: its own, else the environment's. */
   legalEntities?: Array<{ company: string; cases: string[] }>;
@@ -512,7 +512,19 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     let digest: string | undefined;
     if (request.needsApproval) {
       if (!opts.approveToolAction) return { error: 'A native approval is required for chat runs. Start this run from Tests instead.', status: 403 };
-      const cfg = await configForProfile(active);
+      const profileId = active ? await store.idOf(active) : undefined;
+      const model = await modelConfig();
+      const cfg = {
+        ...await configForProfile(active), PROFILE_ID: profileId, LLM_PROVIDER: model.LLM_PROVIDER,
+        LLM_API_FORMAT: model.LLM_API_FORMAT, ANTHROPIC_BASE_URL: model.ANTHROPIC_BASE_URL, LLM_MODEL: model.LLM_MODEL,
+      };
+      const endpoint = cfg.ANTHROPIC_BASE_URL || ANTHROPIC_DEFAULT_BASE_URL;
+      if (!isAllowedApiUrl(endpoint)) return { error: 'Check the model endpoint in Settings before running.' };
+      const address = new URL(endpoint);
+      if (address.username || address.password || address.search || address.hash) {
+        return { error: 'Use a model endpoint without embedded credentials, query or fragment before running from Chat.' };
+      }
+      const provider = cfg.LLM_API_FORMAT + ' at ' + address.href;
       if (!active || !cfg.D365_BASE_URL) return { error: 'Choose an environment with an F&O address before starting a chat run.' };
       if (source.type === 'devops') {
         source.plan ||= cfg.AZDO_TEST_PLAN_ID;
@@ -535,12 +547,19 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       const diagnostic = args.includes('--dry-run');
       digest = approvalDigest(cfg, selected, diagnostic);
       const actions: string[] = [];
+      let reviewLength = provider.length;
+      const tooLarge = 'The complete review does not fit in the approval dialog. Select fewer cases or shorten the steps.';
       try {
         for (const { tc, rows } of iterationPlan(selected, { caseRows: rerun?.caseRows, allIterations: args.includes('--all-iterations') })) {
           for (const row of rows) {
             const label = tc.id + (iterationCount(tc) > 1 ? ' row ' + (row + 1) : '');
             const reviewed = testCaseForIteration(tc, row);
-            const show = (value: string) => actions.push(label + ' — ' + value.replace(/[\r\n]+/g, ' '));
+            const show = (value: string): void => {
+              const line = (label + ' — ' + value).replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]+/gu, ' ');
+              reviewLength += line.length + 1;
+              if (actions.length >= 16 || reviewLength > 1200) throw new CaseSelectionError(tooLarge);
+              actions.push(line);
+            };
             if (reviewed.preconditions) show('Preconditions: ' + reviewed.preconditions);
             for (const step of reviewed.steps) {
               show(step.action);
@@ -553,7 +572,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         throw error;
       }
       const approved = await opts.approveToolAction({
-        review: { digest, diagnostic, actions },
+        review: { digest, diagnostic, actions, provider },
         ...(casePoints.length ? { casePoints } : {}),
         kind: rerun ? 'rerun' : 'run', profile: active, environment: { url: cfg.D365_BASE_URL, company: cfg.D365_COMPANY },
         legalEntities: [...byCompany].map(([company, ids]) => ({ company, cases: ids })),

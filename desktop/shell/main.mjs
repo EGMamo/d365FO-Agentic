@@ -168,7 +168,7 @@ async function approveToolAction(action) {
   const details = [
     ...(action.review ? [
       action.review.diagnostic ? 'Diagnostic run with authenticated reads' : 'Live run with authenticated access',
-      'Business data may be sent to the configured AI provider.',
+      'Business data may be sent to ' + action.review.provider,
       'Case digest ' + action.review.digest,
     ] : []),
     ...(action.devops ? [action.devops.organization + ' / ' + action.devops.project] : []),
@@ -187,9 +187,18 @@ async function approveToolAction(action) {
     ...(action.review?.actions ?? []),
     ...(action.plan ? [`Upload plan: ${action.plan}`] : []),
   ];
+  const lines = details.map(line => line.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]+/gu, ' '));
+  const detail = lines.join('\n');
+  if (action.review && (detail.length > 1800 || lines.length > 28)) {
+    await dialog.showMessageBox(win, {
+      type: 'warning', buttons: ['Close'], message: 'The review is too long to display in full.',
+      detail: 'Select fewer cases or shorten the steps and try again.',
+    });
+    return false;
+  }
   const result = await dialog.showMessageBox(win, {
     type: 'question', buttons: ['Cancel', button], defaultId: 0, cancelId: 0,
-    message, detail: details.join('\n'), noLink: true,
+    message, detail, noLink: true,
   });
   return !quitting && result.response === 1;
 }

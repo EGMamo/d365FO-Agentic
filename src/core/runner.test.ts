@@ -86,6 +86,9 @@ describe('runCases', () => {
     await assert.rejects(executeTestRun(cfg, { local }), /API key or token/);
     await assert.rejects(executeTestRun(cfg, { local, dryRun: true }), /changed after approval/);
     await assert.rejects(executeTestRun({ ...cfg, D365_COMPANY: 'GBSI' }, { local }), /changed after approval/);
+    await assert.rejects(executeTestRun({ ...cfg, PROFILE_ID: 'changed01' }, { local }), /changed after approval/);
+    await assert.rejects(executeTestRun({ ...cfg, ANTHROPIC_BASE_URL: 'https://changed.example' }, { local }), /changed after approval/);
+    await assert.rejects(executeTestRun({ ...cfg, LLM_API_FORMAT: 'openai' }, { local }), /changed after approval/);
     const withData = selection.map(tc => ({ ...tc, parameterData: [{ names: ['Account'], rows: [{ Account: 'One' }] }] }));
     process.env.D365FO_APPROVED_CASES = approvalDigest(cfg, withData, false);
     await assert.rejects(executeTestRun(cfg, { local }), /changed after approval/);

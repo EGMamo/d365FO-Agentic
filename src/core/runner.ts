@@ -99,7 +99,8 @@ export async function discoverTestCases(cfg: AppConfig, opts: SourceOptions): Pr
 // Both processes use the same loader and selection order. Include every action, parameter and test point.
 export function approvalDigest(cfg: AppConfig, cases: TestCase[], diagnostic: boolean): string {
   return createHash('sha256').update(JSON.stringify([
-    cfg.D365_BASE_URL, cfg.D365_COMPANY, cfg.AZDO_ORG_URL, cfg.AZDO_PROJECT, diagnostic, cases,
+    cfg.PROFILE_ID, cfg.D365_BASE_URL, cfg.D365_COMPANY, cfg.AZDO_ORG_URL, cfg.AZDO_PROJECT,
+    cfg.LLM_PROVIDER, cfg.LLM_API_FORMAT, cfg.ANTHROPIC_BASE_URL, cfg.LLM_MODEL, diagnostic, cases,
   ])).digest('hex');
 }
 

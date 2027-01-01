@@ -1053,6 +1053,22 @@ describe('atomic job reservations and native tool approval', () => {
     await assert.rejects(readFile(join(dir, 'spawned.log')), { code: 'ENOENT' });
   });
 
+  it('shows the provider, contains directional controls and refuses an oversized review', async () => {
+    const seen: ToolActionApproval[] = [];
+    await start(async (action) => { seen.push(action); return false; }, () => ({ ANTHROPIC_BASE_URL: 'https://model.example/api' }));
+    const files = new TestCaseFiles(dir);
+    await files.save('cases', { id: 'TC-4', title: 'Label', steps: [{ action: 'Read\u2028\u202eitems\u2069 now' }] });
+    const submit = (id: string) => call('/tools/runs', 'POST', { ...body, cases: [id] });
+    assert.equal((await submit('TC-4')).status, 403);
+    assert.equal(seen[0].review?.provider, 'anthropic at https://model.example/api');
+    assert.deepEqual(seen[0].review?.actions, ['TC-4 — Read items  now']);
+    await files.save('cases', { id: 'TC-5', title: 'Long', steps: Array.from({ length: 20 }, () => ({ action: 'Review' })) });
+    const refused = await submit('TC-5');
+    assert.equal(refused.status, 400);
+    assert.match(await refused.text(), /Select fewer cases/);
+    assert.equal(seen.length, 1);
+  });
+
   it('shows preconditions and expectations and reports missing folders before approval', async () => {
     let shown: ToolActionApproval | undefined;
     await start(async (action) => { shown = action; return false; });
