@@ -55,3 +55,18 @@ jobs:
       - name: Audit desktop packaging toolchain
         working-directory: desktop
         run: npm audit --audit-level=high
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci
+      - name: Verify local sign-in, stream recovery and result actions in Chrome
+        run: |
+          export CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)"
+          npm run test:ui -- --grep 'tokenless|fresh event ticket|confirming writes|reports readable|recorded Azure destination|without an Azure destination|previous request arrives late'
