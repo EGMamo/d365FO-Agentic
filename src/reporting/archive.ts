@@ -6,7 +6,7 @@ import path, { basename, isAbsolute, join, relative, resolve, sep } from 'node:p
 import { isTraceFile } from '../mcp/playwright-trace.js';
 import type { TestResult } from '../testing/types.js';
 import { REPORT_FILES, runId, RunHistory, totals, type RunMeta } from '../ui/history.js';
-import { outputDirectory, writeOutput } from '../utils/generated-file.js';
+import { checkOutput, outputDirectory, writeOutput } from '../utils/generated-file.js';
 import { runCost, writeReports } from './reporters.js';
 
 export { runCost };
@@ -138,6 +138,7 @@ export class RunArchive {
     if (opts?.publishLatest !== false) {
       // The latest copies are compatibility exports. Serialize across concurrent runs so JSON/HTML/JUnit/latest.json stay coherent.
       await withExportLock(this.root, async () => {
+        for (const name of [...REPORT_FILES, 'latest.json']) checkOutput(join(this.root, name));
         for (const name of REPORT_FILES) writeOutput(join(this.root, name), await readFile(join(this.dir, name)));
         writeOutput(join(this.root, 'latest.json'), JSON.stringify({ id: this.id }));
       });

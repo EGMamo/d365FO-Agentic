@@ -1,4 +1,4 @@
-import { writeOutput } from '../utils/generated-file.js';
+import { checkOutput, writeOutput } from '../utils/generated-file.js';
 import { join } from 'node:path';
 import type { TestResult } from '../testing/types.js';
 import { formatUsd } from '../llm/pricing.js';
@@ -12,6 +12,7 @@ export async function writeReports(dir: string, results: TestResult[]): Promise<
   const jsonPath = join(dir, 'results.json');
   const junitPath = join(dir, 'results.junit.xml');
   const htmlPath = join(dir, 'report.html');
+  for (const file of [jsonPath, junitPath, htmlPath]) checkOutput(file);
   writeOutput(jsonPath, JSON.stringify(results, null, 2));
   writeOutput(junitPath, toJUnit(results));
   writeOutput(htmlPath, toHtml(results));

@@ -509,6 +509,7 @@ export function recordsOpenedPages(cfg: { testsDir: string }): boolean {
 /** Creates the replay project (config, helpers, package.json) once. Files that were edited are never overwritten. */
 export function ensureTestProject(cfg: ReplayProjectConfig & { testsDir: string }): void {
   const dir = cfg.testsDir;
+  for (const name of ['results.json', 'junit.xml']) checkOutput(path.join(dir, 'results', name));
   for (const d of ['tests', 'data', 'support', '.auth']) outputDirectory(path.join(dir, d));
   const storage = cfg.D365_STORAGE_STATE ? path.relative(dir, resolve(cfg.D365_STORAGE_STATE)).split(path.sep).join('/') : '.auth/d365.json';
   writeIfMissing(path.join(dir, 'package.json'), JSON.stringify({
@@ -557,8 +558,9 @@ export default defineConfig({
 `);
   const helpers = helpersFile(dir);
   checkOutput(helpers);
-  if (fs.existsSync(helpers) && createHash('sha256').update(fs.readFileSync(helpers, 'utf8').replace(/\r\n/g, '\n')).digest('hex') === OLDER_HELPERS) fs.rmSync(helpers);
-  writeIfMissing(helpers, `import { test, type Page } from '@playwright/test';
+  const upgrade = fs.existsSync(helpers) && createHash('sha256').update(fs.readFileSync(helpers, 'utf8').replace(/\r\n/g, '\n')).digest('hex') === OLDER_HELPERS;
+  const writeHelpers = upgrade ? writeOutput : writeIfMissing;
+  writeHelpers(helpers, `import { test, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 

@@ -1,9 +1,10 @@
-import { lstatSync, mkdirSync, readlinkSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, lstatSync, mkdirSync, readlinkSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, parse, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 /** Validate each component before creating the next one, including on a first run. */
 export function outputDirectory(folder: string): void {
+  if (folder.split(sep === '/' ? '/' : /[\\/]/).includes('..')) throw new Error('Unexpected parent traversal in output directory');
   const absolute = resolve(folder);
   let current = parse(absolute).root;
   for (const part of absolute.slice(current.length).split(sep).filter(Boolean)) {
@@ -25,15 +26,22 @@ export function outputDirectory(folder: string): void {
 
 export function checkOutput(file: string): void {
   outputDirectory(dirname(file));
-  const entry = lstatSync(file, { throwIfNoEntry: false });
+  const entry = lstatSync(resolve(file), { throwIfNoEntry: false });
   if (entry && !entry.isFile()) throw new Error('Expected an ordinary output file: ' + file);
 }
 
 /** Replace the entry itself. Never open an existing file for truncation, even when it has hard links. */
 export function writeOutput(file: string, data: string | Buffer, _encoding?: 'utf8'): void {
   checkOutput(file);
-  const staging = join(dirname(file), '.' + randomUUID() + '.tmp');
-  writeFileSync(staging, data, { flag: 'wx', mode: 0o600 });
-  try { renameSync(staging, file); }
-  catch (error) { unlinkSync(staging); throw error; }
+  const destination = resolve(file);
+  const staging = join(dirname(destination), '.' + randomUUID() + '.tmp');
+  const fd = openSync(staging, 'wx', 0o600);
+  try {
+    try { writeFileSync(fd, data); }
+    finally { closeSync(fd); }
+    renameSync(staging, destination);
+  } catch (error) {
+    try { unlinkSync(staging); } catch { /* Preserve the publication error. */ }
+    throw error;
+  }
 }
