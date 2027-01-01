@@ -65,6 +65,8 @@ export class ToolDispatcher {
     }
     // Only dispatched calls can invalidate evidence from a pending dialog.
     const res = await this.dispatchBrowser(tool, args, verify, timeoutMs, signal);
+    // Listing tabs does not act on the page. Its text cannot replace a pending confirmation.
+    if (tool === 'browser_tabs' && args.action === 'list') return res;
     const text = responseText(res.content);
     this.destructive.note(tool, args, text, res.isError);
     if (!this.offSite && !/run_code/.test(tool)) this.opened.see(pageInfo(text), tool === 'browser_navigate' && !res.isError);
@@ -73,10 +75,14 @@ export class ToolDispatcher {
 
   private async dispatchBrowser(tool: string, args: Record<string, unknown>, verify: boolean, timeoutMs?: number, signal?: AbortSignal): Promise<ToolResult> {
     if (tool === 'browser_navigate') this.signIn.arrived = hostOf(String(args.url ?? '')) === hostOf(this.cfg.D365_BASE_URL);
-    else if (MOVES_THE_PAGE.test(tool)) this.signIn.arrived = false;
+    else if (MOVES_THE_PAGE.test(tool) && !(tool === 'browser_tabs' && args.action === 'list')) this.signIn.arrived = false;
     const res = await this.send('playwright', tool, args, timeoutMs, signal);
     const urls = pageUrls(responseText(res.content));
     if (verify && tool !== 'browser_close') {
+      if (tool === 'browser_tabs' && args.action === 'list') {
+        this.offSite = await this.verifyLocation(signal, this.pendingModal);
+        return this.offSite ? offSiteResult(this.offSite, this.needsSignIn, this.company, true) : res;
+      }
       const text = responseText(res.content);
       const modal = /### Modal state\b/i.test(text) ? /\bbrowser_(handle_dialog|file_upload)\b/.exec(text)?.[0] : undefined;
       this.offSite = await this.verifyLocation(signal, modal);

@@ -70,6 +70,7 @@ test('a blocked URL probe allows only the matching modal handler on a verified t
   assert.equal((await dispatcher.call('playwright', 'browser_click', {})).isError, false);
   assert.equal((await dispatcher.call('playwright', 'browser_file_upload', {})).isError, true);
   assert.equal((await dispatcher.call('playwright', 'browser_wait_for', {})).isError, true);
+  assert.equal((await dispatcher.call('playwright', 'browser_tabs', { action: 'list' })).isError, false);
   assert.match(await dispatcher.destructive.check('browser_handle_dialog', { accept: true }) ?? '', /destructive/);
   assert.equal((await dispatcher.call('playwright', 'browser_handle_dialog', { accept: false })).isError, false);
   assert.equal(modal, false);
