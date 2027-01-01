@@ -1,4 +1,16 @@
 // @ts-check
+// The fragment is never sent in HTTP requests. Storage is scoped to this tab and origin, including the port.
+const bootstrapToken = new URLSearchParams(location.hash.slice(1)).get('token');
+if (bootstrapToken) {
+  history.replaceState(null, '', location.pathname);
+  sessionStorage.setItem('d365fo.ui', bootstrapToken);
+}
+
+export async function readLink(path) {
+  const { ticket } = await api('/api/read-ticket', 'POST', { path });
+  return path + (path.includes('?') ? '&' : '?') + 'ticket=' + ticket;
+}
+
 /** @param {string} id @returns {PageElement} */
 export const $ = (id) => /** @type {PageElement} */ (document.getElementById(id));
 export const el = (tag, props = {}, ...children) => {
@@ -104,7 +116,8 @@ export async function api(path, method = 'GET', body) {
   try {
     res = await fetch(path, {
       method,
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'd365fo-ui' },
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'd365fo-ui', Authorization: 'Bearer ' + sessionStorage.getItem('d365fo.ui') },
+      mode: 'same-origin', redirect: 'error',
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {

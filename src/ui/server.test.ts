@@ -52,7 +52,7 @@ it('discovers models from the configured endpoint, keeping masked secrets out of
       return { reachable: true, authorized: true, models: ['qwen2.5:7b', 'llama3.1:8b'], detail: '2 model(s) listed' };
     },
   });
-  const auth = { cookie: `d365fo_ui=${server.token}`, 'x-requested-with': 'd365fo-ui', 'content-type': 'application/json' };
+  const auth = { authorization: `Bearer ${server.token}`, 'x-requested-with': 'd365fo-ui', 'content-type': 'application/json' };
   try {
     const saved = await fetch(server.url + 'api/ai', { method: 'PUT', headers: auth, body: JSON.stringify({ entries: [{ key: 'ANTHROPIC_AUTH_TOKEN', value: 'local-token' }, { key: 'ANTHROPIC_BASE_URL', value: 'http://127.0.0.1:11434' }] }) });
     assert.equal(saved.status, 200);
@@ -89,7 +89,7 @@ function call(method: string, path: string, opts: { body?: unknown; headers?: Re
   const { body, headers = {}, auth = true, write = method !== 'GET' } = opts;
   return new Promise((resolve, reject) => {
     const h: Record<string, string> = { host: `127.0.0.1:${ui.port}`, ...headers };
-    if (auth && cookie) h.cookie = cookie;
+    if (auth && cookie) h.authorization = cookie;
     if (write) h['x-requested-with'] = 'd365fo-ui';
     const data = body === undefined ? undefined : JSON.stringify(body);
     if (data) h['content-type'] = 'application/json';
@@ -107,9 +107,7 @@ const json = (r: Reply): any => JSON.parse(r.body);
 before(async () => {
   uiHome = await mkdtemp(join(tmpdir(), 'ui-'));
   ui = await startUiServer({ home: uiHome, port: 0 });
-  const r = await call('GET', `/?token=${ui.token}`, { auth: false });
-  assert.equal(r.status, 302);
-  cookie = String(r.headers['set-cookie']).split(';')[0];
+  cookie = 'Bearer ' + ui.token;
 });
 after(() => ui.close());
 
@@ -153,13 +151,14 @@ describe('finding an app that is already running', () => {
     const home = await mkdtemp(join(tmpdir(), 'ui-token-'));
     const first = await startUiServer({ home, port: 0, childEnv: () => ({}) });
     const signedIn = await fetch(first.openUrl, { redirect: 'manual' });
-    assert.doesNotMatch(signedIn.headers.get('set-cookie') ?? 'Max-Age', /Max-Age|Expires/i);
+    assert.equal(signedIn.headers.get('set-cookie'), null);
+    assert.equal((await fetch(first.url + 'api/state', { headers: { cookie: 'd365fo_ui=' + first.token } })).status, 403);
     await first.close();
     const second = await startUiServer({ home, port: 0, childEnv: () => ({}) });
     try {
       assert.notEqual(second.token, first.token);
       assert.equal(second.toolToken, first.toolToken, 'integrations stay connected');
-      assert.equal((await fetch(`${second.url}api/state`, { headers: { cookie: `d365fo_ui=${first.token}` } })).status, 403);
+      assert.equal((await fetch(`${second.url}api/state`, { headers: { authorization: `Bearer ${first.token}` } })).status, 403);
       if (process.platform !== 'win32') assert.equal((await stat(tokenFile(home))).mode & 0o077, 0);
     } finally {
       await second.close();
@@ -182,7 +181,7 @@ describe('settings web server', () => {
     const multibyte = 'é'.repeat(ui.token.length);
     for (const value of ['%', '%E0%A4%A', encodeURIComponent(multibyte)]) {
       assert.equal((await call('GET', '/api/state', {
-        auth: false, headers: { cookie: `d365fo_ui=${value}` },
+        auth: false, headers: { authorization: `Bearer ${value}` },
       })).status, 403);
     }
     assert.equal((await call('GET', `/?token=${encodeURIComponent(multibyte)}`, { auth: false })).status, 403);
@@ -192,18 +191,27 @@ describe('settings web server', () => {
     assert.equal((await call('GET', '/api/state')).status, 200);
   });
 
+  it('issues one-use read tickets only to an authenticated page', async () => {
+    const body = { path: '/report' };
+    assert.equal((await call('POST', '/api/read-ticket', { body, auth: false })).status, 403);
+    const { ticket } = json(await call('POST', '/api/read-ticket', { body }));
+    const path = '/report?ticket=' + ticket;
+    assert.notEqual((await call('GET', path, { auth: false })).status, 403);
+    assert.equal((await call('GET', path, { auth: false })).status, 403);
+  });
+
   it('serves the page to a signed-in browser', async () => {
     const r = await call('GET', '/');
     assert.equal(r.status, 200);
     assert.match(r.body, /D365FO Agent/);
   });
 
-  it('serves the page scripts and styles to a signed-in browser only', async () => {
+  it('serves only the static shell without authentication', async () => {
     for (const [path, type] of [['/app.js', /javascript/], ['/app.css', /css/], ['/icon.svg', /svg/]] as const) {
       const r = await call('GET', path);
       assert.equal(r.status, 200, path);
       assert.match(String(r.headers['content-type']), type);
-      assert.equal((await call('GET', path, { auth: false })).status, 403);
+      assert.equal((await call('GET', path, { auth: false })).status, 200);
     }
     assert.equal((await call('GET', '/server.js')).status, 404);
   });
@@ -289,11 +297,11 @@ describe('run management', () => {
     await writeFile(join(dir, 'cli.mjs'), FAKE_CLI);
     runUi = await startUiServer({ home: dir, port: 0, cliPath: join(dir, 'cli.mjs'), root: dir });
     base = `http://127.0.0.1:${runUi.port}`;
-    cookieHeader = `d365fo_ui=${runUi.token}`;
+    cookieHeader = `Bearer ${runUi.token}`;
     rcall = (path, init = {}, auth = true) => {
       const method = (init.method ?? 'GET').toUpperCase();
       const headers: Record<string, string> = {};
-      if (auth) headers.cookie = cookieHeader;
+      if (auth) headers.authorization = cookieHeader;
       if (init.body) headers['content-type'] = 'application/json';
       if (method !== 'GET') headers['x-requested-with'] = 'd365fo-ui';
       return fetch(base + path, { ...init, redirect: 'manual', headers: { ...headers, ...(init.headers as Record<string, string>) } });
@@ -446,7 +454,7 @@ describe('test-case editor, run history and upload', () => {
     hui = await startUiServer({ home: join(dir, 'home'), port: 0, cliPath: join(dir, 'cli.mjs'), root: dir, childEnv: () => ({}) });
     hcall = (path, init = {}) => {
       const method = (init.method ?? 'GET').toUpperCase();
-      const headers: Record<string, string> = { cookie: `d365fo_ui=${hui.token}` };
+      const headers: Record<string, string> = { authorization: `Bearer ${hui.token}` };
       if (init.body) headers['content-type'] = 'application/json';
       if (method !== 'GET') headers['x-requested-with'] = 'd365fo-ui';
       return fetch(`http://127.0.0.1:${hui.port}${path}`, { ...init, headers });
@@ -650,8 +658,8 @@ describe('OpenAPI integration endpoint', () => {
   });
 
   it('keeps the app itself closed to non-loopback Host headers', async () => {
-    assert.equal((await raw('/api/state', { host: `host.docker.internal:${tui.port}`, cookie: `d365fo_ui=${tui.token}` })).status, 403);
-    assert.equal((await raw('/api/state', { host: `127.0.0.1:${tui.port}`, cookie: `d365fo_ui=${tui.token}` })).status, 200);
+    assert.equal((await raw('/api/state', { host: `host.docker.internal:${tui.port}`, authorization: `Bearer ${tui.token}` })).status, 403);
+    assert.equal((await raw('/api/state', { host: `127.0.0.1:${tui.port}`, authorization: `Bearer ${tui.token}` })).status, 200);
   });
 
   it('lists and selects profiles without revealing their values', async () => {
@@ -758,7 +766,7 @@ describe('settings handed to the commands the app starts', () => {
   const ecall = (path: string, method = 'GET', body?: unknown): Promise<Response> =>
     fetch(`http://127.0.0.1:${envUi.port}${path}`, {
       method,
-      headers: { cookie: `d365fo_ui=${envUi.token}`, 'x-requested-with': 'd365fo-ui', ...(body ? { 'content-type': 'application/json' } : {}) },
+      headers: { authorization: `Bearer ${envUi.token}`, 'x-requested-with': 'd365fo-ui', ...(body ? { 'content-type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
 
@@ -847,7 +855,7 @@ describe('atomic job reservations and native tool approval', () => {
     const tool = path.startsWith('/tools/');
     return fetch(server!.url + path.slice(1), {
       method,
-      headers: { ...(tool ? { authorization: `Bearer ${server!.toolToken}` } : { cookie: `d365fo_ui=${server!.token}`, 'x-requested-with': 'd365fo-ui' }), 'content-type': 'application/json' },
+      headers: { ...(tool ? { authorization: `Bearer ${server!.toolToken}` } : { authorization: `Bearer ${server!.token}`, 'x-requested-with': 'd365fo-ui' }), 'content-type': 'application/json' },
       ...(data === undefined ? {} : { body: JSON.stringify(data) }),
     });
   };
@@ -1078,7 +1086,7 @@ it('exposes casePoints in start_run schema, resolves effectiveCompany, and flags
 
   const ui = await startUiServer({ home, root: dir, port: 0, childEnv: () => ({}) });
   t.after(() => ui.close());
-  const headers = { cookie: `d365fo_ui=${ui.token}` };
+  const headers = { authorization: `Bearer ${ui.token}` };
   const state = await (await fetch(`${ui.url}api/state`, { headers })).json() as any;
   assert.equal(state.profiles.find((p: any) => p.name === 'DefaultCo').effectiveCompany, 'USMF');
 
@@ -1106,7 +1114,7 @@ describe('secrets saved with the operating system protection', () => {
     const call = (path: string, method = 'GET', body?: unknown): Promise<Response> =>
       fetch(`http://127.0.0.1:${ui.port}${path}`, {
         method,
-        headers: { cookie: `d365fo_ui=${ui.token}`, 'x-requested-with': 'd365fo-ui', ...(body ? { 'content-type': 'application/json' } : {}) },
+        headers: { authorization: `Bearer ${ui.token}`, 'x-requested-with': 'd365fo-ui', ...(body ? { 'content-type': 'application/json' } : {}) },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
     try {
@@ -1138,7 +1146,7 @@ describe('secrets saved with the operating system protection', () => {
     await writeFile(join(home, 'ai.env'), 'LLM_PROVIDER=anthropic\nANTHROPIC_API_KEY=shared-key\n');
     const ui = await startUiServer({ home, port: 0, cliPath: join(dir, 'cli.mjs'), root: dir, childEnv: () => ({ PATH: process.env.PATH }), secretCipher });
     try {
-      const res = await fetch(`http://127.0.0.1:${ui.port}/api/profiles/One/check`, { method: 'POST', headers: { cookie: `d365fo_ui=${ui.token}`, 'x-requested-with': 'd365fo-ui' } });
+      const res = await fetch(`http://127.0.0.1:${ui.port}/api/profiles/One/check`, { method: 'POST', headers: { authorization: `Bearer ${ui.token}`, 'x-requested-with': 'd365fo-ui' } });
       const { output } = (await res.json()) as { output: string };
       assert.deepEqual(output.split(',').map((v) => Buffer.from(v, 'hex').toString()).sort(), ['password-one', 'refresh-one', 'shared-key']);
     } finally {
@@ -1159,7 +1167,7 @@ describe('secrets this computer cannot unlock', () => {
     const secretCipher = { encrypt: async (plain: string) => Buffer.from(plain), decrypt: async () => { throw new Error('wrong user'); } };
     const ui = await startUiServer({ home, port: 0, cliPath: join(dir, 'cli.mjs'), root: dir, childEnv: () => ({}), secretCipher });
     try {
-      const res = await fetch(`http://127.0.0.1:${ui.port}/api/state`, { headers: { cookie: `d365fo_ui=${ui.token}`, 'x-requested-with': 'd365fo-ui' } });
+      const res = await fetch(`http://127.0.0.1:${ui.port}/api/state`, { headers: { authorization: `Bearer ${ui.token}`, 'x-requested-with': 'd365fo-ui' } });
       assert.equal(res.status, 200);
       const state = (await res.json()) as { aiConfigured: boolean; profiles: Array<{ name: string; host: string; signIn: string }> };
       assert.equal(state.aiConfigured, true, 'the key is there, even if it has to be entered again');

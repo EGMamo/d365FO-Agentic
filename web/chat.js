@@ -88,6 +88,7 @@
         Accept: stream ? 'text/event-stream' : 'application/json',
         'Content-Type': 'application/json',
         'X-Requested-With': 'd365fo-ui',
+        Authorization: 'Bearer ' + sessionStorage.getItem('d365fo.ui'),
       };
     }
 
@@ -95,6 +96,7 @@
       let response;
       try {
         response = await fetch(path, {
+          mode: 'same-origin', redirect: 'error',
           method,
           headers: headers(method),
           body: body === undefined ? undefined : JSON.stringify(body),
@@ -116,6 +118,7 @@
       let response;
       try {
         response = await fetch(path, {
+          mode: 'same-origin', redirect: 'error',
           method: 'POST',
           headers: headers('POST', true),
           body: JSON.stringify(body),

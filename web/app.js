@@ -1,5 +1,5 @@
 // @ts-check
-import { $, api, busy, confirmAction, duration, el, fail, store, toast } from './ui.js';
+import { $, api, readLink, busy, confirmAction, duration, el, fail, store, toast } from './ui.js';
 import { createSettingsPage } from './settings.js';
 import { createTestsPage } from './tests.js';
 import { createResultsPage } from './results.js';
@@ -182,8 +182,17 @@ $('dismissRun').onclick = () => {
 /* Live updates: the server pushes each log line, progress and status. Polling is only the fallback. */
 let events;
 let fallbackTimer;
-function connectEvents() {
-  events = new EventSource('/api/run/events');
+async function connectEvents() {
+  const retry = () => {
+    if (!fallbackTimer) fallbackTimer = setInterval(() => refreshRun().catch(() => undefined), 3000);
+    setTimeout(connectEvents, 5000);
+  };
+  try {
+    events = new EventSource(await readLink('/api/run/events'));
+  } catch {
+    retry();
+    return;
+  }
   events.addEventListener('line', (e) => {
     const d = JSON.parse(e.data);
     if (!run.current || d.id !== run.current.id || d.n !== run.lineCount) return void refreshRun().catch(() => undefined);
@@ -206,7 +215,8 @@ function connectEvents() {
     refreshRun().catch(() => undefined);
   };
   events.onerror = () => {
-    if (!fallbackTimer) fallbackTimer = setInterval(() => refreshRun().catch(() => undefined), 3000);
+    events.close();
+    retry();
   };
 }
 let renderPending = false;

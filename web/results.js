@@ -1,5 +1,5 @@
 // @ts-check
-import { $, api, busy, confirmAction, duration, el, fail, menuAction, plural, promptText, toast } from './ui.js';
+import { $, api, readLink, busy, confirmAction, duration, el, fail, menuAction, plural, promptText, toast } from './ui.js';
 
 export function createResultsPage({ state, run, showTab, startJob }) {
   const OUTCOME_ICON = { passed: '✓', failed: '✕', blocked: '!', skipped: '–' };
@@ -116,9 +116,12 @@ export function createResultsPage({ state, run, showTab, startJob }) {
         ? el('button', { onclick: (e) => busy(e.currentTarget, () => uploadRun(meta, destination, source?.plan)) }, meta.publishState === 'partial' ? 'Resume upload' : meta.upload ? 'Upload again' : 'Upload to Azure DevOps')
         : null,
       el('span', { class: 'spacer' }),
-      rows.length ? el('a', { href: '/report' + q, target: '_blank', rel: 'noopener' }, 'HTML report') : null,
-      rows.length ? el('a', { href: '/download/results.json' + q }, 'JSON') : null,
-      rows.length ? el('a', { href: '/download/results.junit.xml' + q }, 'JUnit') : null,
+      ...['/report', '/download/results.json', '/download/results.junit.xml'].map((path, index) =>
+        rows.length ? el('button', { onclick: (e) => busy(e.currentTarget, async () => {
+          const link = await readLink(path + q);
+          if (index === 0) window.open(link, '_blank', 'noopener,noreferrer');
+          else location.assign(link);
+        }) }, ['HTML report', 'JSON', 'JUnit'][index]) : null),
       meta
         ? el(
             'details',
