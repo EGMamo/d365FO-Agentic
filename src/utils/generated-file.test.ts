@@ -3,7 +3,7 @@ import { linkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { writeOutput } from './generated-file.js';
+import { outputRoot, writeOutput } from './generated-file.js';
 
 test('generated output refuses linked directories and replaces hard links safely', (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'outputs-')));
@@ -21,4 +21,10 @@ test('generated output refuses linked directories and replaces hard links safely
   writeOutput(join(root, 'alias'), 'new');
   assert.equal(readFileSync(keep, 'utf8'), 'original');
   assert.equal(readFileSync(join(root, 'alias'), 'utf8'), 'new');
+});
+
+test('an extended Windows UNC path starts at the share', () => {
+  const share = String.raw`\\?\UNC\server\share`;
+  assert.equal(outputRoot(share), share);
+  assert.equal(outputRoot(share + '\\reports'), share + '\\');
 });

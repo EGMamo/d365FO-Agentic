@@ -2,11 +2,17 @@ import { closeSync, openSync, lstatSync, mkdirSync, readlinkSync, renameSync, un
 import { dirname, join, parse, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
+// Node parses only the namespace prefix of an extended UNC path. The first
+// openable directory on a network path is the share itself.
+export function outputRoot(absolute: string): string {
+  return /^\\\\\?\\UNC\\[^\\]+\\[^\\]+(?:\\|$)/i.exec(absolute)?.[0] ?? parse(absolute).root;
+}
+
 /** Validate each component before creating the next one, including on a first run. */
 export function outputDirectory(folder: string): void {
   if (folder.split(sep === '/' ? '/' : /[\\/]/).includes('..')) throw new Error('Unexpected parent traversal in output directory');
   const absolute = resolve(folder);
-  let current = parse(absolute).root;
+  let current = outputRoot(absolute);
   for (const part of absolute.slice(current.length).split(sep).filter(Boolean)) {
     current = join(current, part);
     if (!lstatSync(current, { throwIfNoEntry: false })) {
