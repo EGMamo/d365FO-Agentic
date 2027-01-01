@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import dotenv from 'dotenv';
 import { addressBound, hostOf } from '../d365fo/environment.js';
 import { AI_KEYS } from '../profiles/ai.js';
@@ -38,43 +38,9 @@ function nameForId(dir: string, id: string): string | undefined {
   return undefined;
 }
 
-/** Only reports without ownership metadata may inherit the active environment. */
-function savedProfile(home: string, input: string): ProfileSelection | undefined {
-  const reportFolder = dirname(resolve(input));
-  let file = join(reportFolder, 'meta.json');
-  if (!existsSync(file)) {
-    try {
-      const id = JSON.parse(readFileSync(input, 'utf8'))?.[0]?.runId;
-      if (typeof id === 'string' && /^\d{8}-\d{6}-\d{1,6}$/.test(id)) file = join(reportFolder, 'history', id, 'meta.json');
-    } catch { return undefined; } // The report reader handles invalid input.
-  }
-  let meta: { profileId?: string | null; profile?: string | null };
-  try {
-    meta = JSON.parse(readFileSync(file, 'utf8'));
-    if (!meta || typeof meta !== 'object' || Array.isArray(meta) ||
-        (meta.profileId != null && typeof meta.profileId !== 'string') ||
-        (meta.profile != null && typeof meta.profile !== 'string')) throw new Error();
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    return { source: 'run', error: 'Cannot read the saved run’s environment from meta.json.' };
-  }
-  const ref = meta.profileId ?? meta.profile;
-  if (ref == null) return undefined;
-  const dir = profilesDir(home);
-  const name = meta.profileId != null
-    ? nameForId(dir, meta.profileId)
-    : NAME.test(ref) && existsSync(join(dir, `${ref}.env`)) ? ref : undefined;
-  return name ? { name, source: 'run' } : { source: 'run', missing: ref };
-}
-
 export function selectProfile(env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv): ProfileSelection {
   const home = agentHome(env);
   const explicit = argvValue(argv, '--profile');
-  if (explicit === undefined && (argv.includes('upload') || argv.includes('save-parameters'))) {
-    const input = argvValue(argv, '--input');
-    const owner = input && savedProfile(home, input);
-    if (owner) return owner;
-  }
   const asked = explicit ?? env.D365FO_PROFILE;
   const source: ProfileSelection['source'] = explicit !== undefined ? 'argv' : 'env';
   const pick = (name: string, src: ProfileSelection['source']): ProfileSelection => {
@@ -102,7 +68,7 @@ const presetKeys = new Set(Object.keys(process.env));
 let loaded: Record<string, string> | undefined;
 if (profileSelection.name) {
   loaded = dotenv.config({ path: join(profilesDir(agentHome()), `${profileSelection.name}.env`) }).parsed;
-} else if (profileSelection.source !== 'run') {
+} else {
   if (profileSelection.missing) console.warn(`[config] profile "${profileSelection.missing}" was not found; using .env`);
   loaded = workingFolderEnv();
 }
@@ -116,7 +82,7 @@ function workingFolderEnv(): Record<string, string> | undefined {
     return undefined;
   }
   const { accepted, ignored } = acceptedFromDotenv(parsed);
-  if (ignored.length) console.warn(`[config] ignored in .env, because only the app's own settings are read from it: ${ignored.join(', ')}. Set them in the real environment if you need them.`);
+  if (ignored.length) console.warn(`[config] ignored in .env, because these settings require a saved profile or the process environment: ${ignored.join(', ')}. Set them in the real environment if you need them.`);
   const ownKey = [...presetKeys].some((key) => ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'].includes(key) && process.env[key]?.trim());
   if (accepted.ANTHROPIC_BASE_URL && ownKey && !presetKeys.has('ANTHROPIC_BASE_URL')) {
     delete accepted.ANTHROPIC_BASE_URL;

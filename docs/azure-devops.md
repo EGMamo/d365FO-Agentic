@@ -40,7 +40,7 @@ AZDO_TEST_SUITE_ID=5678
 
 The sign-in is sent only to `https://dev.azure.com` and `https://*.visualstudio.com`. For your own Azure DevOps Server, use a personal access token and name the server in `AZDO_TRUSTED_HOST` (in the app: **Azure DevOps**, **Advanced**, **Own server host**; for the CLI: a real environment variable, since a `.env` in the working folder cannot set it).
 
-A `.env` in the working folder can come from someone else, so only the app's own settings and the proxy are read from it; the CLI names what it ignored. An environment saved in the app is read in full.
+A `.env` in the working folder can come from someone else, so only a limited set of tuning and credential fields are read from it. Put addresses, policies, tools, file paths, company and proxy settings in a saved profile or the process environment; the CLI names what it ignored. An environment saved in the app is read in full.
 
 ## Test cases
 
@@ -70,7 +70,7 @@ Run history records the plan and suite used, including defaults from the profile
 
 Uploads and parameter saves use the environment that owns the saved run. Renaming that environment preserves the link. Deleting it makes these actions unavailable for runs linked by profile ID, even if a new environment has the same name. For runs without an owner, **Results** asks you to confirm the current destination. If the active environment changes before submission, reopen the run and confirm again.
 
-Both CLI commands resolve the owner from the saved run, including when `--input` points at the latest export. An explicit `--profile` must still match the original Azure destination when recorded. For an older report with unknown mode, use `--legacy-live` only if you verified it was a live run. Legacy uploads omit evidence whose origin cannot be established.
+Both saved-result CLI commands require an active profile or an explicit selection with `--profile` or `D365FO_PROFILE`. Report metadata cannot select credentials. The report must record the exact Azure organization and project, even when `--legacy-live` is used. Regenerate reports missing that destination.
 
 `d365fo-agent run --upload` (after the run) or `d365fo-agent upload --input results.json` will:
 

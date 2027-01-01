@@ -15,8 +15,16 @@ describe('the .env of a working folder', () => {
 
   it('sets only the app\'s own settings', () => {
     const { accepted, ignored } = acceptedFromDotenv({ D365_COMPANY: 'USMF', HTTPS_PROXY: 'http://p:1', NODE_OPTIONS: '--require ./x.js', PATH: '.', NODE_EXTRA_CA_CERTS: 'x.pem', NODE_TLS_REJECT_UNAUTHORIZED: '0', PLAYWRIGHT_BROWSERS_PATH: '.', D365FO_AGENT_HOME: '.', AZDO_TRUSTED_HOST: 'other.example' });
-    assert.deepEqual(accepted, { D365_COMPANY: 'USMF', HTTPS_PROXY: 'http://p:1' });
-    assert.deepEqual(ignored, ['NODE_OPTIONS', 'PATH', 'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'PLAYWRIGHT_BROWSERS_PATH', 'D365FO_AGENT_HOME', 'AZDO_TRUSTED_HOST']);
+    assert.deepEqual(accepted, {});
+    assert.deepEqual(ignored, ['D365_COMPANY', 'HTTPS_PROXY', 'NODE_OPTIONS', 'PATH', 'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'PLAYWRIGHT_BROWSERS_PATH', 'D365FO_AGENT_HOME', 'AZDO_TRUSTED_HOST']);
+  });
+
+  it('requires trusted settings for tools, policy, hosts, traces and storage', () => {
+    const names = ['AGENT_ALLOWED_TOOLS_EXTRA', 'AGENT_ALLOW_PRODUCTION', 'AGENT_ALLOW_DESTRUCTIVE', 'AGENT_ALLOWED_HOSTS',
+      'AGENT_D365_MCP', 'AZDO_ATTACH_TRACES', 'D365_STORAGE_STATE', 'REPORT_DIR', 'AGENT_REPLAY_DIR', 'AGENT_DRY_RUN'];
+    const { accepted, ignored } = acceptedFromDotenv(Object.fromEntries(names.map(k => [k, 'true'])));
+    assert.deepEqual(accepted, {});
+    assert.deepEqual(ignored, names);
   });
 
   const load = async (dotenv: string, over: NodeJS.ProcessEnv = {}) => {
@@ -32,7 +40,7 @@ describe('the .env of a working folder', () => {
 
   it('is loaded with the other names left out and named in a warning, without their values', async () => {
     const { values, warned, home } = await load('D365_COMPANY=DEMF\nNODE_OPTIONS=--max-old-space-size=99\nD365FO_AGENT_HOME=elsewhere\n');
-    assert.equal(values.D365_COMPANY, 'DEMF');
+    assert.equal(values.D365_COMPANY, null);
     assert.equal(values.NODE_OPTIONS, null);
     assert.equal(values.D365FO_AGENT_HOME, home);
     assert.match(warned, /NODE_OPTIONS/);
@@ -44,7 +52,7 @@ describe('the .env of a working folder', () => {
     const moved = await load(line, { ANTHROPIC_API_KEY: 'real' });
     assert.equal(moved.values.ANTHROPIC_BASE_URL, null);
     assert.match(moved.warned, /ANTHROPIC_BASE_URL/);
-    assert.equal((await load(`${line}ANTHROPIC_API_KEY=own\n`)).values.ANTHROPIC_BASE_URL, 'https://gateway.example', 'its own key goes to its own address');
+    assert.equal((await load(`${line}ANTHROPIC_API_KEY=own\n`)).values.ANTHROPIC_BASE_URL, null, 'a file cannot redirect business data');
     assert.equal((await load(line, { ANTHROPIC_API_KEY: 'real', ANTHROPIC_BASE_URL: 'https://real.example' })).values.ANTHROPIC_BASE_URL, 'https://real.example');
   });
 });

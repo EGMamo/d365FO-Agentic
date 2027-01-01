@@ -81,7 +81,7 @@ describe('d365fo-agent CLI', () => {
     assert.equal(meta.totals?.blocked, 1);
   });
 
-  it('stops both Azure write commands when the saved owner has been deleted', async (t) => {
+  it('stops both Azure write commands when only the report selects a profile', async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'd365-deleted-owner-'));
     t.after(() => rm(root, { recursive: true, force: true }));
     await writeFile(join(root, 'meta.json'), JSON.stringify({ profileId: 'oldprofile', profile: 'UAT' }));
@@ -92,7 +92,7 @@ describe('d365fo-agent CLI', () => {
         env: { PATH: process.env.PATH, HOME: root, D365FO_AGENT_HOME: root },
       });
       assert.equal(res.status, 1);
-      assert.match(res.stderr, /oldprofile.*unavailable/);
+      assert.match(res.stderr, /Select the destination/);
       assert.doesNotMatch(res.stderr, /using .env|^\s+at /m);
     }
   });

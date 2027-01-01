@@ -1,5 +1,5 @@
 /**
- * The settings a `.env` in the working folder may set. The folder can come from someone else, so a name that changes
+ * The complete settings schema. The folder can come from someone else, so a name that changes
  * how Node, the browser or another program starts (NODE_OPTIONS, PATH, PLAYWRIGHT_BROWSERS_PATH, D365FO_AGENT_HOME) is
  * not taken from it. A test keeps the list equal to the settings the configuration reads.
  */
@@ -20,13 +20,14 @@ export const SETTING_NAMES = [
   'AZDO_HTTP_TIMEOUT_MS', 'AZDO_HTTP_MAX_RETRIES', 'AZDO_HTTP_RETRY_BASE_MS', 'KB_DIR', 'REPORT_DIR', 'PROFILE_ID',
 ] as const;
 
-/** Read outside the configuration: the corporate proxy, the certificate store switch and the eval folder. */
-const OTHER_NAMES = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'D365FO_SYSTEM_CA', 'AGENT_EVAL_DIR'];
-
-/** Settings by which the user vouches for something a `.env` names, so the same file cannot set them. */
-export const REFUSED_IN_DOTENV: readonly string[] = ['AZDO_TRUSTED_HOST'];
-
-const ACCEPTED = new Set<string>([...SETTING_NAMES, ...OTHER_NAMES].filter((name) => !REFUSED_IN_DOTENV.includes(name)));
+// Project files may supply display and tuning preferences. New settings require an explicit review here.
+const ACCEPTED = new Set<string>([
+  'LLM_MAX_TOKENS', 'LLM_TEMPERATURE', 'LLM_EFFORT', 'LLM_PRICE', 'LLM_PROMPT_CACHE',
+  'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'AZDO_PAT', 'D365_USERNAME', 'D365_PASSWORD',
+  'PW_HEADLESS', 'PW_ACTION_TIMEOUT_MS', 'AGENT_SLIM_SNAPSHOTS', 'AGENT_USAGE_METER',
+  'AGENT_CONTEXT_KEEP_RECENT', 'AGENT_FNO_AUTO_WAIT',
+]);
+export const REFUSED_IN_DOTENV: readonly string[] = SETTING_NAMES.filter(name => !ACCEPTED.has(name));
 
 /** What a working folder's `.env` may set, and the names in it that are ignored. */
 export function acceptedFromDotenv(values: Record<string, string>): { accepted: Record<string, string>; ignored: string[] } {

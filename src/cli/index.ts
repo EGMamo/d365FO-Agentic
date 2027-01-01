@@ -508,6 +508,7 @@ function savedResultConfig() {
   if (profileSelection.missing !== undefined) {
     throw new ProfileError(`The environment for this run (${profileSelection.missing}) is unavailable. Check the saved run or select a destination with --profile.`);
   }
+  if (!profileSelection.name) throw new ProfileError('Select the destination in Settings or with --profile before writing saved results.');
   return loadConfig();
 }
 
@@ -521,7 +522,7 @@ program
     const cfg = savedResultConfig();
     const client = new AzureDevOpsClient(cfg);
     const { results, meta, dir } = await readSavedResults(opts.input, opts.legacyLive);
-    if (meta?.destination && meta.destination !== client.destination) throw new Error('Restore the original Azure project before uploading.');
+    if (!meta?.destination || meta.destination !== client.destination) throw new Error('Restore the original Azure project before uploading.');
     if (meta?.source?.source === 'devops' && results.some(row => !row.testPointId)) throw new Error('A planned result is missing its Azure test point.');
     const planId = opts.plan ?? (meta?.source?.source === 'devops' ? meta.source.plan : cfg.AZDO_TEST_PLAN_ID);
     if (!planId) throw new Error('--plan or AZDO_TEST_PLAN_ID is required');
@@ -565,7 +566,7 @@ program
     const cfg = savedResultConfig();
     const file = opts.input ?? join(resolve(cfg.REPORT_DIR), 'results.json');
     const { results, meta } = await readSavedResults(file, opts.legacyLive);
-    if (meta?.destination && meta.destination !== new AzureDevOpsClient(cfg).destination) throw new Error('Restore the original Azure project before saving parameters.');
+    if (!meta?.destination || meta.destination !== new AzureDevOpsClient(cfg).destination) throw new Error('Restore the original Azure project before saving parameters.');
     const only = (opts.case ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     const list = parameterSuggestions(results, only);
     if (!list.length) {
