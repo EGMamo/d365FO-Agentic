@@ -610,19 +610,26 @@ program
   .command('ui')
   .description('Start the local settings web app and open it in your browser')
   .option('--port <n>', `Port to listen on (default ${DEFAULT_PORT})`, intArg)
-  .option('--no-open', 'Do not open the browser')
+  .option('--no-open', 'Show the private sign-in link in the terminal without opening a browser')
   .action(async (opts: { port?: number; open: boolean;  }) => {
     const home = agentHome();
+    const signIn = async (link: string) => {
+      if (opts.open && await openBrowser(link)) return;
+      // Keep live credentials out of redirected logs and the ordinary status message.
+      const terminal = process.stderr.isTTY ? process.stderr : process.stdout.isTTY ? process.stdout : undefined;
+      if (terminal) terminal.write('Private sign-in link (do not share): ' + link + '\n');
+      else console.warn('Run ui --no-open in an interactive terminal to display the private sign-in link.');
+    };
     const existing = await findRunningUi(home);
     if (existing) {
       console.log(`The settings app is already running: ${existing.split(/[?#]/)[0]}`);
-      if (opts.open) await openBrowser(existing);
+      await signIn(existing);
       return;
     }
     const ui = await startUiServer({ home, port: opts.port, childEnv: environmentForChild, removeOldTraces: true });
     console.log(`Settings app running at ${ui.url} (this computer only). Press Ctrl+C to stop.`);
     console.log(`Profiles are stored in ${home}`);
-    if (opts.open && !(await openBrowser(ui.openUrl))) console.log(`Could not open a browser. Open this address yourself: ${ui.openUrl}`);
+    await signIn(ui.openUrl);
     const stop = (): void => void ui.close().then(() => process.exit(0));
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);

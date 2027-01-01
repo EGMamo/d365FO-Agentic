@@ -191,13 +191,40 @@ describe('settings web server', () => {
     assert.equal((await call('GET', '/api/state')).status, 200);
   });
 
-  it('issues one-use read tickets only to an authenticated page', async () => {
-    const body = { path: '/report' };
-    assert.equal((await call('POST', '/api/read-ticket', { body, auth: false })).status, 403);
-    const { ticket } = json(await call('POST', '/api/read-ticket', { body }));
-    const path = '/report?ticket=' + ticket;
-    assert.notEqual((await call('GET', path, { auth: false })).status, 403);
-    assert.equal((await call('GET', path, { auth: false })).status, 403);
+  it('binds each ticket to one GET and an exact report path until expiry', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'ui-tickets-'));
+    const server = await startUiServer({ root, home: join(root, 'home'), port: 0, childEnv: () => ({}) });
+    t.after(async () => { await server.close(); await rm(root, { recursive: true, force: true }); });
+    await mkdir(join(root, 'reports'), { recursive: true });
+    await writeFile(join(root, 'reports', 'report.html'), '<p>Test report</p>');
+    const issue = (path: string) => fetch(server.url + 'api/read-ticket', {
+      method: 'POST', body: JSON.stringify({ path }),
+      headers: { 'content-type': 'application/json', 'x-requested-with': 'd365fo-ui', authorization: 'Bearer ' + server.token },
+    });
+    const ticket = async (path: string) => {
+      const response = await issue(path);
+      assert.equal(response.status, 200);
+      return (await response.json() as { ticket: string }).ticket;
+    };
+    assert.equal((await call('POST', '/api/read-ticket', { body: { path: '/report' }, auth: false })).status, 403);
+    for (const path of ['/api/state', '/report?extra=1', '/download/other', '/api/run/events?run=1']) {
+      assert.equal((await issue(path)).status, 400);
+    }
+    const first = server.url + 'report?ticket=' + await ticket('/report');
+    const html = await fetch(first);
+    assert.equal(html.status, 200);
+    assert.equal(await html.text(), '<p>Test report</p>');
+    assert.equal((await fetch(first)).status, 403);
+    for (const [wrong, method] of [['download/results.json?run=A', 'GET'], ['report?run=B', 'GET'], ['report?run=A', 'POST']]) {
+      const key = await ticket('/report?run=A');
+      assert.equal((await fetch(server.url + wrong + '&ticket=' + key, { method })).status, 403);
+      assert.equal((await fetch(server.url + 'report?run=A&ticket=' + key)).status, 403);
+    }
+    const late = server.url + 'report?ticket=' + await ticket('/report');
+    const future = Date.now() + 31_000;
+    const clock = t.mock.method(Date, 'now', () => future);
+    try { assert.equal((await fetch(late)).status, 403); }
+    finally { clock.mock.restore(); }
   });
 
   it('serves the page to a signed-in browser', async () => {

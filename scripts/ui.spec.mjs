@@ -1,7 +1,7 @@
 // Browser checks against the real local server. All files live in a temporary workspace and
 // the only child command is a local fixture, so these tests never contact F&O, AI or Azure.
 import { expect, test as base } from '@playwright/test';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startUiServer } from '../dist/ui/server.js';
@@ -159,6 +159,35 @@ test('counts only selected data rows and clears stale suites when changing plans
   await expect(app.locator('#suite')).toHaveValue('201');
 });
 
+test('reconnects with a fresh event ticket and catches up on missed progress and logs', async ({ app }) => {
+  await setup(app, 'fixture-key');
+  await app.addInitScript(() => {
+    window.streams = [];
+    window.EventSource = class extends EventSource {
+      constructor(...args) {
+        super(...args);
+        window.streams.push(this);
+      }
+    };
+  });
+  await app.reload();
+  await app.waitForFunction(() => window.streams[0]?.readyState === 1);
+  await app.evaluate(() => window.streams[0].dispatchEvent(new Event('error')));
+  const response = await app.request.post(new URL('/api/run', app.url()).href, {
+    headers: { 'x-requested-with': 'd365fo-ui', Authorization: 'Bearer ' + await app.evaluate(() => sessionStorage.getItem('d365fo.ui')) },
+    data: { source: 'local', local: 'examples/testcases', cases: ['B'] },
+  });
+  expect(response.ok()).toBe(true);
+  await app.waitForFunction(() => window.streams[1]?.readyState === 1);
+  const tickets = await app.evaluate(() => window.streams.map(stream => new URL(stream.url).searchParams.get('ticket')));
+  expect(tickets[0]).toBeTruthy();
+  expect(tickets[1]).toBeTruthy();
+  expect(tickets[1]).not.toBe(tickets[0]);
+  await expect(app.locator('#runTitle')).toContainText('1 of 1');
+  await app.click('#toggleLog');
+  await expect(app.locator('#runLog')).toContainText('--case B');
+});
+
 test('binds selections to the loaded folder and runs only the confirmed cases', async ({ app }) => {
   await setup(app, 'fixture-key');
   await app.uncheck('[aria-label="Select A"]');
@@ -296,6 +325,8 @@ test('keeps the reports readable after deleting and reusing an environment name'
   await writeFile(join(dir, 'results.json'), JSON.stringify([
     { testCaseId: '11', testPointId: 102, title: 'Purchase order', steps: [], outcome: 'passed', suggestedParameters: [{ name: 'Company', value: 'USMF' }] },
   ]));
+  await writeFile(join(dir, 'report.html'), '<p>Purchase order report</p>');
+  await writeFile(join(dir, 'results.junit.xml'), '<testsuite name="Purchase order"/>');
   await new RunHistory(async () => dir).record({
     profileId: activeId, profile: 'demo', mode: 'live', args: ['run', '--plan', '100', '--suite', '101'],
     startedAt: new Date(Date.now() - 10000).toISOString(), status: 'passed',
@@ -305,6 +336,19 @@ test('keeps the reports readable after deleting and reusing an environment name'
   const save = app.getByRole('button', { name: /Save to test case parameters/ });
   await expect(upload).toBeVisible();
   await expect(save).toBeVisible();
+  const opened = app.waitForEvent('popup');
+  await app.getByRole('button', { name: 'HTML report', exact: true }).click();
+  const report = await opened;
+  await expect(report.locator('body')).toContainText('Purchase order report');
+  expect(await report.evaluate(() => window.opener === null)).toBe(true);
+  await report.close();
+  for (const [button, file] of [['JSON', 'results.json'], ['JUnit', 'results.junit.xml']]) {
+    const pending = app.waitForEvent('download');
+    await app.getByRole('button', { name: button, exact: true }).click();
+    const download = await pending;
+    expect(download.suggestedFilename().endsWith(file)).toBe(true);
+    expect(await readFile(await download.path(), 'utf8')).toBe(await readFile(join(dir, file), 'utf8'));
+  }
   await app.click('[data-tab=settings]');
   await app.click('[aria-label="More actions for demo"]');
   await app.getByRole('button', { name: 'Delete', exact: true }).click();

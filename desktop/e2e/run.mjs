@@ -157,6 +157,21 @@ try {
   });
 
   if (settings) {
+    await check('Same-origin report window opens in Electron', async () => {
+      const opened = settings.evaluate(() => {
+        const popup = window.open('/opening-report', '_blank');
+        if (!popup) return false;
+        popup.opener = null;
+        return true;
+      });
+      if (!await opened) throw new Error('The report window was blocked.');
+      const popup = await findPage('the report window', 15000, async p => p.url() === new URL('/opening-report', settings.url()).href);
+      try {
+        if (!await popup.evaluate(() => window.opener === null)) throw new Error('The report window retained an opener.');
+      } finally { await popup.close(); }
+      return 'Same-origin report window opened in isolation';
+    });
+
     await check('Sample test cases are copied to the workspace', async () => {
       const cases = expectStatus(await api(settings, '/api/cases?local=examples/testcases'), 200);
       if (!Array.isArray(cases) || cases.length < 1) throw new Error(`no cases listed: ${JSON.stringify(cases)}`);
