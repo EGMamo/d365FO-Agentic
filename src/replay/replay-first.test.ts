@@ -105,6 +105,14 @@ describe('the page a replay works on', () => {
   const click = "await page.getByTestId('Save').click();";
   const run = (page: ReturnType<typeof fakePage>, lines: string[], hosts?: string[]) => vmRunner(page)(replayStepCode(lines, {}, {}, BASE, hosts));
 
+  it('stops between two actions if the first changes company', async () => {
+    const page = fakePage({}, [], { Save: BASE + '/?cmp=USMF&CMP=DEMF' });
+    page.moveTo(BASE + '/?cmp=USMF');
+    const result = await vmRunner(page)(replayStepCode([click, click], {}, {}, BASE, undefined, 'USMF'));
+    assert.equal(result.ok, false);
+    assert.equal(page.calls.length, 1);
+  });
+
   it('does not start a step on another host', async () => {
     const page = fakePage();
     page.moveTo('https://other.example/a');

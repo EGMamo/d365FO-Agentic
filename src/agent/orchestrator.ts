@@ -58,7 +58,10 @@ const FNO_BUSY_TEXT = 'Please wait';
 /** The F&O shell for a company, with no menu item, so the navigation search is on the page. */
 function companyHomeUrl(baseUrl: string, company: string): string {
   const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(baseUrl.trim()) ? baseUrl.trim() : `https://${baseUrl.trim()}`);
-  if (company) url.searchParams.set('cmp', company);
+  if (company) {
+    for (const key of [...url.searchParams.keys()]) if (key.toLowerCase() === 'cmp') url.searchParams.delete(key);
+    url.searchParams.set('cmp', company);
+  }
   url.searchParams.delete('mi');
   return url.toString();
 }
@@ -324,6 +327,13 @@ export class AgentOrchestrator {
       return undefined;
     }
     const baseUrl = this.cfg.D365_BASE_URL;
+    const company = tc.legalEntity?.trim() || this.cfg.D365_COMPANY;
+    // Establish the approved company before the first trusted replay block in a reused browser.
+    if (this.mcp.liveBrowser && company) {
+      const home = companyHomeUrl(baseUrl, company);
+      const navigation = await this.tools.call('playwright', 'browser_navigate', { url: home }, this.cfg.AGENT_NAV_TIMEOUT_MS, signal);
+      if (navigation.isError) return undefined;
+    }
     const outcome = await replayRecordedSteps(tc, loaded.plan, baseUrl, async (code) => {
       try {
         const res = await this.tools.call('playwright', runCode, { code }, REPLAY_STEP_TIMEOUT_MS, signal);
@@ -339,7 +349,7 @@ export class AgentOrchestrator {
         signal?.throwIfAborted();
         return { ok: false, error: this.clean(redactSecrets(this.cfg, (e as Error).message), LIMITS.error) };
       }
-    }, signal, allowedHosts(this.cfg));
+    }, signal, allowedHosts(this.cfg), company);
     if (!outcome.handoff && this.cfg.AGENT_RECORD_TESTS !== false) {
       try {
         addOpenedToSpec(loaded.plan.specFile, this.tools.opened.list());
@@ -1024,7 +1034,7 @@ export class AgentOrchestrator {
     // A diagnostic sends no action to the page, so there is nothing to look up.
     const why = await this.tools.destructive.check(toolName, args, this.cfg.AGENT_DRY_RUN ? undefined : look, refused);
     if (!why) return undefined;
-    if (this.tools.offSite) return `the browser is on '${this.tools.offSite}', which this run may not use. Go back to F&O with browser_navigate, browser_navigate_back or browser_tabs`;
+    if (this.tools.offSite) return `${this.tools.refusalReason}. Go back to F&O with browser_navigate, browser_navigate_back or browser_tabs`;
     if (why === UNREADABLE && unread) throw new UncheckedTarget(`Nothing was done: ${UNREADABLE}. The browser said: ${unread}`);
     if (why.endsWith(HANDS_OVER) && this.cfg.AGENT_REASSIGN_APPROVALS) {
       // A replay runs saved code without this check, also in a run that does not take over approvals: leave the step to the agent.
@@ -1057,7 +1067,7 @@ export class AgentOrchestrator {
       if (denied) return this.refuseCall(call.name, denied, ctx);
       if (fno && this.tools.offSite) {
         ctx.page.key = undefined;
-        const note = this.clean(`${call.name}: the browser is on '${this.tools.offSite}', which this run may not use`, LIMITS.blockNote);
+        const note = this.clean(`${call.name}: ${this.tools.refusalReason}`, LIMITS.blockNote);
         ctx.policyBlocks.push(note);
         console.warn(`[guardrail] blocked ${note}`);
         if (RECORDABLE_BROWSER_TOOLS.has(toolName) && this.cfg.AGENT_RECORD_TESTS !== false) recordGap(ctx.recording, ctx.tc, ctx.steps);

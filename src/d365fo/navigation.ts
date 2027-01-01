@@ -199,6 +199,7 @@ export function isMenuItemName(name: string): boolean {
 /** The deep link that opens `mi` in `company`, keeping any path on the base URL. */
 export function menuItemUrl(baseUrl: string, company: string, mi: string): string {
   const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(baseUrl.trim()) ? baseUrl.trim() : `https://${baseUrl.trim()}`);
+  for (const key of [...url.searchParams.keys()]) if (key.toLowerCase() === 'cmp') url.searchParams.delete(key);
   url.searchParams.set('cmp', company);
   url.searchParams.set('mi', mi);
   return url.toString();
