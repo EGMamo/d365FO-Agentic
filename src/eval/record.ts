@@ -52,6 +52,7 @@ export class EvalRecorder {
     const elapsed = () => this.now() - this.startedAt;
     const push = (e: EvalEvent) => this.push(e);
     return {
+      liveBrowser: inner.liveBrowser,
       async listTools(server, signal) {
         const list = await inner.listTools(server, signal);
         tools.set(server, structuredClone(list));

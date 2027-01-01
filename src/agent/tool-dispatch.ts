@@ -54,7 +54,7 @@ export class ToolDispatcher {
     }
     if (server !== 'playwright') return this.send(server, tool, args, timeoutMs, signal);
     const mutation = isMutatingBrowserTool(tool);
-    const verify = Boolean(this.cfg.D365_BASE_URL && this.company && !this.cfg.AGENT_DRY_RUN);
+    const verify = Boolean(this.mcp.liveBrowser && this.cfg.D365_BASE_URL && this.company && !this.cfg.AGENT_DRY_RUN);
     const unknown = 'unverified browser location';
     if (verify && mutation) {
       this.offSite = await this.liveOffSiteHost(signal, unknown) ?? undefined;
