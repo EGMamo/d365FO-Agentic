@@ -405,10 +405,20 @@ test('keeps the reports readable after deleting and reusing an environment name'
   const save = app.getByRole('button', { name: /Save to test case parameters/ });
   await expect(upload).toBeVisible();
   await expect(save).toBeVisible();
-  const opened = app.context().waitForEvent('page');
+  // Hold the ticket response. The isolated popup must already exist, even if
+  // the request takes longer than the browser's transient user activation.
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const pause = async route => {
+    if (route.request().postDataJSON().path.startsWith('/report')) await gate;
+    await route.continue();
+  };
+  await app.route('**/api/read-ticket', pause);
+  const opened = app.context().waitForEvent('page', { timeout: 10000 });
   await app.getByRole('button', { name: 'HTML report', exact: true }).click();
-  const report = await opened;
+  const report = await opened.finally(() => release());
   await expect(report.locator('body')).toContainText('Purchase order report');
+  await app.unroute('**/api/read-ticket', pause);
   expect(await report.evaluate(() => window.opener === null)).toBe(true);
   // The report CSP creates an opaque origin. Navigate to a public same-origin
   // response in this tab to check whether it inherited the app's storage.

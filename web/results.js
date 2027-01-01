@@ -1,6 +1,28 @@
 // @ts-check
 import { $, api, readLink, busy, confirmAction, duration, el, fail, menuAction, plural, promptText, toast } from './ui.js';
 
+// Open synchronously while the click is active. A noopener popup has no usable
+// window handle, so wait for a private ready signal before requesting its ticket.
+async function openReport(path) {
+  const id = crypto.randomUUID();
+  const channel = new BroadcastChannel('report-' + id);
+  try {
+    window.open('/opening-report#' + id, '_blank', 'noopener,noreferrer');
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Allow pop-ups and reopen the HTML report from Results.')), 8000);
+      channel.onmessage = ({ data }) => {
+        if (data !== 'ready') return;
+        clearTimeout(timeout);
+        resolve(true);
+      };
+    });
+    channel.postMessage(await readLink(path));
+  } catch (error) {
+    channel.postMessage(null);
+    throw error;
+  } finally { channel.close(); }
+}
+
 export function createResultsPage({ state, run, showTab, startJob }) {
   const OUTCOME_ICON = { passed: '✓', failed: '✕', blocked: '!', skipped: '–' };
   const when = (iso) => {
@@ -118,16 +140,11 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       el('span', { class: 'spacer' }),
       ...['/report', '/download/results.json', '/download/results.junit.xml'].map((path, index) =>
         rows.length ? el('button', { onclick: (e) => busy(e.currentTarget, async () => {
+          if (index === 0) return openReport(path + q);
           const link = document.createElement('a');
           link.href = await readLink(path + q);
-          if (index === 0) {
-            // Isolate the new context at creation so it cannot inherit sessionStorage.
-            link.target = '_blank';
-            link.rel = 'noopener noreferrer';
-          } else {
-            // Let the response supply the filename without navigating away from edits.
-            link.download = '';
-          }
+          // Let the response supply the filename without navigating away from edits.
+          link.download = '';
           link.click();
         }) }, ['HTML report', 'JSON', 'JUnit'][index]) : null),
       meta
