@@ -93,12 +93,13 @@
     }
 
     async function request(path, method = 'GET', body, signal) {
+      const sent = headers(method);
       let response;
       try {
         response = await fetch(path, {
           mode: 'same-origin', redirect: 'error',
           method,
-          headers: headers(method),
+          headers: sent,
           body: body === undefined ? undefined : JSON.stringify(body),
           signal,
         });
@@ -108,6 +109,8 @@
       }
       const data = await response.json().catch(() => null);
       if (!response.ok) {
+        if (response.status === 403 && data?.code === 'UI_SIGN_IN_REQUIRED' &&
+            sent.Authorization === 'Bearer ' + sessionStorage.getItem('d365fo.ui')) window.dispatchEvent(new Event('ui-expired'));
         const message = data?.error?.message || data?.error || data?.message || `Request failed (${response.status}).`;
         throw new Error(asText(message));
       }
@@ -115,12 +118,13 @@
     }
 
     async function streamRequest(path, body, signal, onEvent) {
+      const sent = headers('POST', true);
       let response;
       try {
         response = await fetch(path, {
           mode: 'same-origin', redirect: 'error',
           method: 'POST',
-          headers: headers('POST', true),
+          headers: sent,
           body: JSON.stringify(body),
           signal,
         });
@@ -131,6 +135,8 @@
 
       if (!response.ok) {
         const data = await response.json().catch(() => null);
+        if (response.status === 403 && data?.code === 'UI_SIGN_IN_REQUIRED' &&
+            sent.Authorization === 'Bearer ' + sessionStorage.getItem('d365fo.ui')) window.dispatchEvent(new Event('ui-expired'));
         const message = data?.error?.message || data?.error || data?.message || `Request failed (${response.status}).`;
         throw new Error(asText(message));
       }

@@ -23,6 +23,7 @@ try {
       if (path.startsWith('/api/')) {
         const remote = url.searchParams.has('plan');
         const fixtures = {
+          '/api/read-ticket': { ticket: 'fixture-ticket' },
           '/api/state': state, '/api/ai': { entries: [] }, '/api/testcases': draft,
           '/api/cases': [remote ? { ...draft, points: [{ id: 7, name: 'Edge' }, { id: 8, name: 'Chrome' }] } :
             { ...draft, module: 'Procurement', legalEntity: 'GBSI', file: 'order.json', steps: 1 }],
@@ -36,7 +37,7 @@ try {
       if (!/^[\w.-]+\.(html|js|css|svg)$/.test(file)) return route.abort();
       return route.fulfill({ body: await readFile('web/' + file), contentType: file.endsWith('js') ? 'text/javascript' : file.endsWith('css') ? 'text/css' : file.endsWith('svg') ? 'image/svg+xml' : 'text/html' });
     });
-    await page.goto('https://offline.invalid/');
+    await page.goto('https://offline.invalid/#token=fixture');
     await page.waitForFunction(() => document.getElementById('environment').textContent === 'Training');
     await page.evaluate(() => window.showTab('cases'));
     const localReview = await page.locator('#runReview').innerText();

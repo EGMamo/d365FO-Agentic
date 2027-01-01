@@ -182,13 +182,26 @@ $('dismissRun').onclick = () => {
 /* Live updates: the server pushes each log line, progress and status. Polling is only the fallback. */
 let events;
 let fallbackTimer;
+let retryTimer;
+let connection = 0;
+function disconnectEvents() {
+  connection++;
+  events?.close();
+  clearInterval(fallbackTimer);
+  fallbackTimer = undefined;
+  clearTimeout(retryTimer);
+}
 async function connectEvents() {
+  const mine = ++connection;
   const retry = () => {
+    if (mine !== connection) return;
     if (!fallbackTimer) fallbackTimer = setInterval(() => refreshRun().catch(() => undefined), 3000);
-    setTimeout(connectEvents, 5000);
+    retryTimer = setTimeout(connectEvents, 5000);
   };
   try {
-    events = new EventSource(await readLink('/api/run/events'));
+    const url = await readLink('/api/run/events');
+    if (mine !== connection) return;
+    events = new EventSource(url);
   } catch {
     retry();
     return;
@@ -215,6 +228,7 @@ async function connectEvents() {
     refreshRun().catch(() => undefined);
   };
   events.onerror = () => {
+    if (mine !== connection) return;
     events.close();
     retry();
   };
@@ -253,23 +267,42 @@ document.addEventListener('keydown', (e) => {
 // Electron supplies its own navigation on each page load, including reloads.
 if (window.rail) document.body.classList.add('embedded');
 Object.assign(window, { appInfo, showTab, useEnvironment, refresh, fail });
-if (!sessionStorage.getItem('d365fo.ui')) {
-  document.body.replaceChildren(el('main', { role: 'alert' },
-    el('h1', {}, 'Open the current sign-in link'),
-    el('p', {}, 'Reopen D365FO Agent from the desktop app or run the ui command in your terminal.'),
-    el('p', {}, 'To copy a private link, run ', el('code', {}, 'd365fo-agent ui --no-open'), ' in an interactive terminal.'),
-  ));
-} else {
-  window.chatPage = window.createChatPage({ root: $('chatRoot'), notify: appChanged, node: el });
-  connectEvents();
-  refresh()
-    .then(async () => {
-      if (currentTab) return; // The user already picked a page while settings were loading.
-      if (!state.profiles.length) {
-        await showTab('settings');
-        settings.openWizard();
-      } else if (!state.active || !state.aiConfigured) await showTab('settings');
-      else await showTab('chat');
-    })
-    .catch(fail);
+window.chatPage = window.createChatPage({ root: $('chatRoot'), notify: appChanged, node: el });
+const signIn = document.createElement('dialog');
+signIn.id = 'signInRequired';
+signIn.append(el('div', { role: 'alert' },
+  el('h2', {}, 'Open the current sign-in link'),
+  el('p', {}, 'Paste the private link into the address bar of this tab to reconnect and keep your unsaved entries.'),
+  el('p', {}, 'Get the link from the desktop app or run ', el('code', {}, 'd365fo-agent ui --no-open'), ' in an interactive terminal.'),
+));
+document.body.append(signIn);
+signIn.addEventListener('cancel', (event) => event.preventDefault());
+function requestSignIn() {
+  disconnectEvents();
+  sessionStorage.removeItem('d365fo.ui');
+  if (!signIn.open) signIn.showModal();
 }
+async function resumeSession() {
+  disconnectEvents();
+  const token = sessionStorage.getItem('d365fo.ui');
+  if (!token) return requestSignIn();
+  try {
+    // An existing tab keeps the same composer, editor and settings controls.
+    if (currentTab) await refreshState();
+    else await refresh();
+    if (token !== sessionStorage.getItem('d365fo.ui')) return;
+    signIn.close();
+    connectEvents();
+    if (currentTab) return;
+    if (!state.profiles.length) {
+      await showTab('settings');
+      settings.openWizard();
+    } else if (!state.active || !state.aiConfigured) await showTab('settings');
+    else await showTab('chat');
+  } catch (error) {
+    if (token === sessionStorage.getItem('d365fo.ui')) fail(error);
+  }
+}
+window.addEventListener('ui-expired', requestSignIn);
+window.addEventListener('ui-sign-in', resumeSession);
+void resumeSession();

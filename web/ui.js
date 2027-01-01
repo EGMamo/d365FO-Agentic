@@ -9,7 +9,7 @@ function consumeToken() {
 }
 consumeToken();
 window.addEventListener('hashchange', () => {
-  if (consumeToken()) location.reload();
+  if (consumeToken()) window.dispatchEvent(new Event('ui-sign-in'));
 });
 
 export async function readLink(path) {
@@ -119,10 +119,11 @@ export const promptText = (message, initial = '', action = 'Continue') => questi
 
 export async function api(path, method = 'GET', body) {
   let res;
+  const token = sessionStorage.getItem('d365fo.ui');
   try {
     res = await fetch(path, {
       method,
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'd365fo-ui', Authorization: 'Bearer ' + sessionStorage.getItem('d365fo.ui') },
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'd365fo-ui', Authorization: 'Bearer ' + token },
       mode: 'same-origin', redirect: 'error',
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -130,9 +131,8 @@ export async function api(path, method = 'GET', body) {
     throw new Error('The app could not be reached. Your entries are kept; check that the app is still running.');
   }
   const data = await res.json().catch(() => null);
-  if (res.status === 403 && data?.code === 'UI_SIGN_IN_REQUIRED') {
-    sessionStorage.removeItem('d365fo.ui');
-    location.reload();
+  if (res.status === 403 && data?.code === 'UI_SIGN_IN_REQUIRED' && token === sessionStorage.getItem('d365fo.ui')) {
+    window.dispatchEvent(new Event('ui-expired'));
   }
   if (!res.ok) throw new Error(data?.error?.message || data?.error || data?.detail || `Request failed (${res.status}).`);
   return data;

@@ -1,5 +1,6 @@
 // Browser checks against the real local server. All files live in a temporary workspace and
 // the only child command is a local fixture, so these tests never contact F&O, AI or Azure.
+import { execFileSync } from 'node:child_process';
 import { expect, test as base } from '@playwright/test';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -46,6 +47,28 @@ const test = base.extend({
   },
 });
 test.use({ launchOptions: { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } });
+
+test('the offline harness can start without a live server or tokenless API calls', () => {
+  execFileSync(process.execPath, ['scripts/offline-ui.mjs'], { timeout: 25_000 });
+});
+
+test('a tokenless background retry preserves the current Chat draft across sign-in', async ({ app }) => {
+  const token = await app.evaluate(() => sessionStorage.getItem('d365fo.ui'));
+  await app.click('#wizardCancel');
+  await app.click('[data-tab=chat]');
+  await app.getByRole('button', { name: 'New chat', exact: true }).click();
+  const draft = app.locator('.chat-composer-input');
+  await draft.fill('Keep this unsent message');
+  await app.evaluate(async () => {
+    sessionStorage.setItem('d365fo.ui', 'expired');
+    const { readLink } = await import('/ui.js');
+    await readLink('/api/run/events').catch(() => undefined);
+  });
+  await expect(app.locator('#signInRequired')).toBeVisible();
+  await app.goto(app.url() + '#token=' + token);
+  await expect(app.locator('#signInRequired')).not.toBeVisible();
+  await expect(draft).toHaveValue('Keep this unsent message');
+});
 
 test('a tokenless or expired tab shows sign-in guidance and can accept a new private link', async ({ app }) => {
   const token = await app.evaluate(() => sessionStorage.getItem('d365fo.ui'));
