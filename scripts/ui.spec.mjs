@@ -254,11 +254,12 @@ test('shows a single empty state and readable IDs on a narrow screen', async ({ 
 
 test('rejects an environment change while confirming writes for an ownerless CLI run', async ({ app, workspace }) => {
   await setup(app, 'fixture-key');
+  const headers = { Authorization: 'Bearer ' + await app.evaluate(() => sessionStorage.getItem('d365fo.ui')) };
   const post = async (path, data) => {
-    const reply = await app.request.post(new URL(path, app.url()).href, { headers: { 'x-requested-with': 'd365fo-ui' }, data });
+    const reply = await app.request.post(new URL(path, app.url()).href, { headers: { ...headers, 'x-requested-with': 'd365fo-ui' }, data });
     expect(reply.ok()).toBe(true);
   };
-  const { activeId } = await (await app.request.get(new URL('/api/state', app.url()).href)).json();
+  const { activeId } = await (await app.request.get(new URL('/api/state', app.url()).href, { headers })).json();
   await post('/api/profiles', { name: 'Beta', entries: [] });
   const dir = join(workspace, 'reports');
   await mkdir(dir, { recursive: true });
@@ -287,7 +288,8 @@ test('rejects an environment change while confirming writes for an ownerless CLI
 
 test('keeps the reports readable after deleting and reusing an environment name', async ({ app, workspace }) => {
   await setup(app, 'fixture-key');
-  const state = await app.request.get(new URL('/api/state', app.url()).href);
+  const headers = { Authorization: 'Bearer ' + await app.evaluate(() => sessionStorage.getItem('d365fo.ui')) };
+  const state = await app.request.get(new URL('/api/state', app.url()).href, { headers });
   const { activeId } = await state.json();
   const dir = join(workspace, 'reports', activeId);
   await mkdir(dir, { recursive: true });

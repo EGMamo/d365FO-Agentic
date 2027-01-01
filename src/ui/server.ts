@@ -1068,6 +1068,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     const url = new URL(req.url ?? '/', `http://${hostHeader}`);
     const method = req.method ?? 'GET';
     if (url.searchParams.has('token')) return send(res, 403, { error: 'Use the current app link.' });
+    if (method === 'GET' && url.pathname === '/opening-report') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+      res.end('Opening report…');
+      return;
+    }
     if (url.pathname === '/api/health') {
       const challenge = url.searchParams.get('challenge') ?? '';
       return send(res, 200, { app: 'd365fo-agent-ui', ...(/^[0-9a-f]{32,128}$/.test(challenge) ? { proof: healthProof(token, challenge, port) } : {}) });

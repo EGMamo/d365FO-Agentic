@@ -615,7 +615,7 @@ program
     const home = agentHome();
     const existing = await findRunningUi(home);
     if (existing) {
-      console.log(`The settings app is already running: ${existing.split('?')[0]}`);
+      console.log(`The settings app is already running: ${existing.split(/[?#]/)[0]}`);
       if (opts.open) await openBrowser(existing);
       return;
     }

@@ -118,9 +118,20 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       el('span', { class: 'spacer' }),
       ...['/report', '/download/results.json', '/download/results.junit.xml'].map((path, index) =>
         rows.length ? el('button', { onclick: (e) => busy(e.currentTarget, async () => {
-          const link = await readLink(path + q);
-          if (index === 0) window.open(link, '_blank', 'noopener,noreferrer');
-          else location.assign(link);
+          if (index !== 0) {
+            location.assign(await readLink(path + q));
+            return;
+          }
+          // Reserve the tab during the click. Electron only accepts same-origin URLs.
+          const popup = window.open('/opening-report', '_blank');
+          if (!popup) throw new Error('Allow pop-ups to open the HTML report.');
+          try {
+            popup.opener = null;
+            popup.location.replace(await readLink(path + q));
+          } catch (error) {
+            popup.close();
+            throw error;
+          }
         }) }, ['HTML report', 'JSON', 'JUnit'][index]) : null),
       meta
         ? el(

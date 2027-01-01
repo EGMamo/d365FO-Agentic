@@ -1,10 +1,16 @@
 // @ts-check
 // The fragment is never sent in HTTP requests. Storage is scoped to this tab and origin, including the port.
-const bootstrapToken = new URLSearchParams(location.hash.slice(1)).get('token');
-if (bootstrapToken) {
-  history.replaceState(null, '', location.pathname);
-  sessionStorage.setItem('d365fo.ui', bootstrapToken);
+function consumeToken() {
+  const token = new URLSearchParams(location.hash.slice(1)).get('token');
+  if (!token) return false;
+  history.replaceState(null, '', location.pathname + location.search);
+  sessionStorage.setItem('d365fo.ui', token);
+  return true;
 }
+consumeToken();
+window.addEventListener('hashchange', () => {
+  if (consumeToken()) location.reload();
+});
 
 export async function readLink(path) {
   const { ticket } = await api('/api/read-ticket', 'POST', { path });
