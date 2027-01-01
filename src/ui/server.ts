@@ -664,13 +664,13 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       env.D365FO_WRITE_DESTINATION = state.approvedDestination;
       env.D365FO_WRITE_PROFILE_ID = state.destinationId;
     }
-    if (digest) env.D365FO_APPROVED_CASES = digest;
-    else delete env.D365FO_APPROVED_CASES;
     const secrets = active ? await profileSecrets(store, active, env) : (await ai.read(true)).filter((e) => isSecretKey(e.key)).map((e) => e.value);
     if (state.kind === 'upload') await currentProfile(state.destinationId);
     if (state.stopRequested) return { error: 'The job was stopped before it started.' };
     state.profile = active;
     state.args = args;
+    if (digest) env.D365FO_APPROVED_CASES = digest;
+    else delete env.D365FO_APPROVED_CASES;
     state.phase = 'running';
     const kind = state.kind;
     const push = (line: string): void => {
