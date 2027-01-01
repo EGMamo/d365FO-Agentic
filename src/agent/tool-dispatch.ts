@@ -50,19 +50,10 @@ export class ToolDispatcher {
    * there until the browser is back.
    */
   async call(server: string, tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<ToolResult> {
-    const res = await this.guardedCall(server, tool, args, timeoutMs, signal);
-    if (server === 'playwright') {
-      this.destructive.note(tool, args, responseText(res.content), res.isError);
-      if (!this.offSite && !/run_code/.test(tool)) this.opened.see(pageInfo(responseText(res.content)), tool === 'browser_navigate' && !res.isError);
-    }
-    return res;
-  }
-
-  private async guardedCall(server: string, tool: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<ToolResult> {
     if (this.cfg.AGENT_DRY_RUN && server === 'playwright' && isMutatingBrowserTool(tool)) {
       return { isError: true, content: 'Action skipped during diagnostics.' };
     }
-    if (server !== 'playwright') return this.send(server, tool, args, timeoutMs, signal);
+    if (server !== 'playwright' || tool === 'browser_start_tracing' || tool === 'browser_stop_tracing') return this.send(server, tool, args, timeoutMs, signal);
     const verify = Boolean(this.mcp.liveBrowser && this.cfg.D365_BASE_URL && this.company);
     const recovery = ['browser_navigate', 'browser_navigate_back', 'browser_tabs', 'browser_close'].includes(tool);
     if (verify && !recovery) {
@@ -72,9 +63,18 @@ export class ToolDispatcher {
       this.offSite = await this.liveOffSiteHost(signal) ?? undefined;
       if (this.offSite) return offSiteResult(this.offSite, this.needsSignIn, this.company);
     }
+    // Only dispatched calls can invalidate evidence from a pending dialog.
+    const res = await this.dispatchBrowser(tool, args, verify, timeoutMs, signal);
+    const text = responseText(res.content);
+    this.destructive.note(tool, args, text, res.isError);
+    if (!this.offSite && !/run_code/.test(tool)) this.opened.see(pageInfo(text), tool === 'browser_navigate' && !res.isError);
+    return res;
+  }
+
+  private async dispatchBrowser(tool: string, args: Record<string, unknown>, verify: boolean, timeoutMs?: number, signal?: AbortSignal): Promise<ToolResult> {
     if (tool === 'browser_navigate') this.signIn.arrived = hostOf(String(args.url ?? '')) === hostOf(this.cfg.D365_BASE_URL);
     else if (MOVES_THE_PAGE.test(tool)) this.signIn.arrived = false;
-    const res = await this.send(server, tool, args, timeoutMs, signal);
+    const res = await this.send('playwright', tool, args, timeoutMs, signal);
     const urls = pageUrls(responseText(res.content));
     if (verify && tool !== 'browser_close') {
       const text = responseText(res.content);
@@ -126,6 +126,21 @@ export class ToolDispatcher {
     }
   }
 
+  /** Preserve a form left open by the preceding case only when the live URL confirms the approved company. */
+  async prepareReplay(home: string, signal?: AbortSignal): Promise<boolean> {
+    try {
+      if (await this.liveOffSiteHost(signal, 'unverified browser location', true) === null) {
+        this.offSite = undefined;
+        return true;
+      }
+      const navigation = await this.call('playwright', 'browser_navigate', { url: home }, this.cfg.AGENT_NAV_TIMEOUT_MS, signal);
+      return !navigation.isError;
+    } catch {
+      signal?.throwIfAborted();
+      return false;
+    }
+  }
+
   private async verifyLocation(signal?: AbortSignal, modal?: string): Promise<string | undefined> {
     this.needsSignIn = false;
     const unknown = 'unverified browser location';
@@ -147,7 +162,7 @@ export class ToolDispatcher {
   }
 
   /** The page the browser is on when this run may not work there, null when its page is fine. Without an answer it stays `otherwise`. */
-  private async liveOffSiteHost(signal?: AbortSignal, otherwise = this.offSite): Promise<string | null | undefined> {
+  private async liveOffSiteHost(signal?: AbortSignal, otherwise = this.offSite, requireCompany = false): Promise<string | null | undefined> {
     const tool = this.runCodeTool();
     if (!tool || (this.cfg.AGENT_DRY_RUN && !this.mcp.liveBrowser)) return otherwise;
     try {
@@ -157,6 +172,9 @@ export class ToolDispatcher {
       if (!url) return otherwise;
       const live = String(JSON.parse(url));
       if (!live.trim()) return otherwise;
+      if (requireCompany && (hostOf(live) !== hostOf(this.cfg.D365_BASE_URL)
+          || !Array.from(new URL(live).searchParams).some(([key, value]) =>
+            key.toLowerCase() === 'cmp' && value.toLowerCase() === this.company?.toLowerCase()))) return otherwise;
       const refused = this.refusedPage(live);
       if (!refused) this.followSignIn([live]);
       return refused ?? null;

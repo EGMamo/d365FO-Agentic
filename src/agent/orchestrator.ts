@@ -331,8 +331,7 @@ export class AgentOrchestrator {
     // Establish the approved company before the first trusted replay block in a reused browser.
     if (this.mcp.liveBrowser && company) {
       const home = companyHomeUrl(baseUrl, company);
-      const navigation = await this.tools.call('playwright', 'browser_navigate', { url: home }, this.cfg.AGENT_NAV_TIMEOUT_MS, signal);
-      if (navigation.isError) return undefined;
+      if (!await this.tools.prepareReplay(home, signal)) return undefined;
     }
     const outcome = await replayRecordedSteps(tc, loaded.plan, baseUrl, async (code) => {
       try {
