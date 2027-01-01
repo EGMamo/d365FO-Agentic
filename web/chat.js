@@ -17,7 +17,7 @@
 
   const errorMessage = (error) => error?.message || asText(error) || 'Something went wrong.';
 
-  window.createChatPage = function createChatPage({ root, notify, node }) {
+  window.createChatPage = function createChatPage({ root, notify, node, uiToken }) {
     if (!root) throw new Error('Chat needs a root element.');
 
     const idPrefix = `chat-${++instanceNumber}`;
@@ -88,7 +88,7 @@
         Accept: stream ? 'text/event-stream' : 'application/json',
         'Content-Type': 'application/json',
         'X-Requested-With': 'd365fo-ui',
-        Authorization: 'Bearer ' + sessionStorage.getItem('d365fo.ui'),
+        Authorization: 'Bearer ' + uiToken(),
       };
     }
 
@@ -110,7 +110,7 @@
       const data = await response.json().catch(() => null);
       if (!response.ok) {
         if (response.status === 403 && data?.code === 'UI_SIGN_IN_REQUIRED' &&
-            sent.Authorization === 'Bearer ' + sessionStorage.getItem('d365fo.ui')) window.dispatchEvent(new Event('ui-expired'));
+            sent.Authorization === 'Bearer ' + uiToken()) window.dispatchEvent(new Event('ui-expired'));
         const message = data?.error?.message || data?.error || data?.message || `Request failed (${response.status}).`;
         throw new Error(asText(message));
       }
@@ -136,7 +136,7 @@
       if (!response.ok) {
         const data = await response.json().catch(() => null);
         if (response.status === 403 && data?.code === 'UI_SIGN_IN_REQUIRED' &&
-            sent.Authorization === 'Bearer ' + sessionStorage.getItem('d365fo.ui')) window.dispatchEvent(new Event('ui-expired'));
+            sent.Authorization === 'Bearer ' + uiToken()) window.dispatchEvent(new Event('ui-expired'));
         const message = data?.error?.message || data?.error || data?.message || `Request failed (${response.status}).`;
         throw new Error(asText(message));
       }

@@ -1,5 +1,5 @@
 // @ts-check
-import { $, api, readLink, busy, confirmAction, duration, el, fail, store, toast } from './ui.js';
+import { $, api, uiToken, clearUiToken, readLink, busy, confirmAction, duration, el, fail, store, toast } from './ui.js';
 import { createSettingsPage } from './settings.js';
 import { createTestsPage } from './tests.js';
 import { createResultsPage } from './results.js';
@@ -267,7 +267,7 @@ document.addEventListener('keydown', (e) => {
 // Electron supplies its own navigation on each page load, including reloads.
 if (window.rail) document.body.classList.add('embedded');
 Object.assign(window, { appInfo, showTab, useEnvironment, refresh, fail });
-window.chatPage = window.createChatPage({ root: $('chatRoot'), notify: appChanged, node: el });
+window.chatPage = window.createChatPage({ root: $('chatRoot'), notify: appChanged, node: el, uiToken });
 const signIn = document.createElement('dialog');
 signIn.id = 'signInRequired';
 signIn.append(el('div', { role: 'alert' },
@@ -279,18 +279,18 @@ document.body.append(signIn);
 signIn.addEventListener('cancel', (event) => event.preventDefault());
 function requestSignIn() {
   disconnectEvents();
-  sessionStorage.removeItem('d365fo.ui');
+  clearUiToken();
   if (!signIn.open) signIn.showModal();
 }
 async function resumeSession() {
   disconnectEvents();
-  const token = sessionStorage.getItem('d365fo.ui');
+  const token = uiToken();
   if (!token) return requestSignIn();
   try {
     // An existing tab keeps the same composer, editor and settings controls.
     if (currentTab) await refreshState();
     else await refresh();
-    if (token !== sessionStorage.getItem('d365fo.ui')) return;
+    if (token !== uiToken()) return;
     signIn.close();
     connectEvents();
     if (currentTab) return;
@@ -300,7 +300,7 @@ async function resumeSession() {
     } else if (!state.active || !state.aiConfigured) await showTab('settings');
     else await showTab('chat');
   } catch (error) {
-    if (token === sessionStorage.getItem('d365fo.ui')) fail(error);
+    if (token === uiToken()) fail(error);
   }
 }
 window.addEventListener('ui-expired', requestSignIn);

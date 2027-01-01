@@ -52,6 +52,30 @@ test('the offline harness can start without a live server or tokenless API calls
   execFileSync(process.execPath, ['scripts/offline-ui.mjs'], { timeout: 25_000 });
 });
 
+test('signs in and reconnects without session storage, including Chat', async ({ app }) => {
+  const token = await app.evaluate(() => sessionStorage.getItem('d365fo.ui'));
+  const other = await app.context().newPage();
+  const errors = [];
+  other.on('pageerror', e => errors.push(e.message));
+  await other.addInitScript(() => Object.defineProperty(window, 'sessionStorage', {
+    get() { throw new DOMException('Storage blocked', 'SecurityError'); },
+  }));
+  try {
+    await other.goto(app.url() + '#token=' + token);
+    await expect(other.locator('#wizard')).toBeVisible();
+    expect(new URL(other.url()).hash).toBe('');
+    await other.click('#wizardCancel');
+    await other.click('[data-tab=chat]');
+    await other.getByRole('button', { name: 'New chat', exact: true }).click();
+    await expect(other.locator('.chat-composer-input')).toBeVisible();
+    await other.goto(app.url() + '#token=expired');
+    await expect(other.locator('#signInRequired')).toBeVisible();
+    await other.goto(app.url() + '#token=' + token);
+    await expect(other.locator('#signInRequired')).not.toBeVisible();
+    expect(errors).toEqual([]);
+  } finally { await other.close(); }
+});
+
 test('a tokenless background retry preserves the current Chat draft across sign-in', async ({ app }) => {
   const token = await app.evaluate(() => sessionStorage.getItem('d365fo.ui'));
   await app.click('#wizardCancel');
@@ -381,18 +405,26 @@ test('keeps the reports readable after deleting and reusing an environment name'
   const save = app.getByRole('button', { name: /Save to test case parameters/ });
   await expect(upload).toBeVisible();
   await expect(save).toBeVisible();
-  const opened = app.waitForEvent('popup');
+  const opened = app.context().waitForEvent('page');
   await app.getByRole('button', { name: 'HTML report', exact: true }).click();
   const report = await opened;
   await expect(report.locator('body')).toContainText('Purchase order report');
   expect(await report.evaluate(() => window.opener === null)).toBe(true);
+  // The report CSP creates an opaque origin. Navigate to a public same-origin
+  // response in this tab to check whether it inherited the app's storage.
+  await report.goto(new URL('/api/health', app.url()).href);
+  expect(await report.evaluate(() => sessionStorage.getItem('d365fo.ui'))).toBeNull();
   await report.close();
+  await app.evaluate(() => {
+    window.addEventListener('beforeunload', () => { document.body.dataset.unloading = 'yes'; });
+  });
   for (const [button, file] of [['JSON', 'results.json'], ['JUnit', 'results.junit.xml']]) {
     const pending = app.waitForEvent('download');
     await app.getByRole('button', { name: button, exact: true }).click();
     const download = await pending;
     expect(download.suggestedFilename().endsWith(file)).toBe(true);
     expect(await readFile(await download.path(), 'utf8')).toBe(await readFile(join(dir, file), 'utf8'));
+    expect(await app.locator('body').getAttribute('data-unloading')).toBeNull();
   }
   await app.click('[data-tab=settings]');
   await app.click('[aria-label="More actions for demo"]');

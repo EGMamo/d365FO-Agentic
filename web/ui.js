@@ -1,10 +1,30 @@
 // @ts-check
 // The fragment is never sent in HTTP requests. Storage is scoped to this tab and origin, including the port.
+// Keep the current tab usable if private browsing blocks storage. A successful
+// write permits reloads, while an in-memory sign-in lasts only for this document.
+let memoryToken = null;
+let memoryOnly = false;
+export function uiToken() {
+  if (!memoryOnly) {
+    try { return sessionStorage.getItem('d365fo.ui'); }
+    catch { memoryOnly = true; }
+  }
+  return memoryToken;
+}
+export function clearUiToken() {
+  memoryToken = null;
+  try { sessionStorage.removeItem('d365fo.ui'); }
+  catch { memoryOnly = true; }
+}
 function consumeToken() {
   const token = new URLSearchParams(location.hash.slice(1)).get('token');
   if (!token) return false;
+  memoryToken = token;
+  try {
+    sessionStorage.setItem('d365fo.ui', token);
+    memoryOnly = sessionStorage.getItem('d365fo.ui') !== token;
+  } catch { memoryOnly = true; }
   history.replaceState(null, '', location.pathname + location.search);
-  sessionStorage.setItem('d365fo.ui', token);
   return true;
 }
 consumeToken();
@@ -119,7 +139,7 @@ export const promptText = (message, initial = '', action = 'Continue') => questi
 
 export async function api(path, method = 'GET', body) {
   let res;
-  const token = sessionStorage.getItem('d365fo.ui');
+  const token = uiToken();
   try {
     res = await fetch(path, {
       method,
@@ -131,7 +151,7 @@ export async function api(path, method = 'GET', body) {
     throw new Error('The app could not be reached. Your entries are kept; check that the app is still running.');
   }
   const data = await res.json().catch(() => null);
-  if (res.status === 403 && data?.code === 'UI_SIGN_IN_REQUIRED' && token === sessionStorage.getItem('d365fo.ui')) {
+  if (res.status === 403 && data?.code === 'UI_SIGN_IN_REQUIRED' && token === uiToken()) {
     window.dispatchEvent(new Event('ui-expired'));
   }
   if (!res.ok) throw new Error(data?.error?.message || data?.error || data?.detail || `Request failed (${res.status}).`);

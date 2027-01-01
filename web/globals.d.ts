@@ -3,7 +3,7 @@
 type NodeFactory = (tag: string, props?: Record<string, unknown>, ...children: unknown[]) => PageElement;
 
 interface Window {
-  createChatPage(options: { root: HTMLElement | null; notify?: (state: { busy: boolean; title?: string }) => void; node: NodeFactory }): ChatPage;
+  createChatPage(options: { root: HTMLElement | null; notify?: (state: { busy: boolean; title?: string }) => void; node: NodeFactory; uiToken: () => string | null }): ChatPage;
   chatPage?: ChatPage;
   chatMarkdown?: {
     parseMarkdown(text: string): unknown[];

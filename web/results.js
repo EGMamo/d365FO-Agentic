@@ -118,20 +118,17 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       el('span', { class: 'spacer' }),
       ...['/report', '/download/results.json', '/download/results.junit.xml'].map((path, index) =>
         rows.length ? el('button', { onclick: (e) => busy(e.currentTarget, async () => {
-          if (index !== 0) {
-            location.assign(await readLink(path + q));
-            return;
+          const link = document.createElement('a');
+          link.href = await readLink(path + q);
+          if (index === 0) {
+            // Isolate the new context at creation so it cannot inherit sessionStorage.
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+          } else {
+            // Let the response supply the filename without navigating away from edits.
+            link.download = '';
           }
-          // Reserve the tab during the click. Electron only accepts same-origin URLs.
-          const popup = window.open('/opening-report', '_blank');
-          if (!popup) throw new Error('Allow pop-ups to open the HTML report.');
-          try {
-            popup.opener = null;
-            popup.location.replace(await readLink(path + q));
-          } catch (error) {
-            popup.close();
-            throw error;
-          }
+          link.click();
         }) }, ['HTML report', 'JSON', 'JUnit'][index]) : null),
       meta
         ? el(

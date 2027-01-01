@@ -40,8 +40,8 @@ import { JsonChatRepository } from './chat/store.js';
 import type { ChatRepository } from './chat/types.js';
 
 /**
- * The UI binds to loopback and checks the Host header. The app shell, static assets, report
- * placeholder and health check are public. Protected UI requests use a fresh bearer token
+ * The UI binds to loopback and checks the Host header. The app shell, static assets and
+ * health check are public. Protected UI requests use a fresh bearer token
  * for each server start. Reports, downloads and the event stream also accept a single-use
  * ticket for one exact GET. Writes require the UI header and reject foreign origins.
  * The optional tool API uses a separate credential and rejects requests with an Origin.
@@ -1068,11 +1068,6 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     const url = new URL(req.url ?? '/', `http://${hostHeader}`);
     const method = req.method ?? 'GET';
     if (url.searchParams.has('token')) return send(res, 403, { error: 'Use the current app link.' });
-    if (method === 'GET' && url.pathname === '/opening-report') {
-      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
-      res.end('Opening report…');
-      return;
-    }
     if (url.pathname === '/api/health') {
       const challenge = url.searchParams.get('challenge') ?? '';
       return send(res, 200, { app: 'd365fo-agent-ui', uiAuth: 'fragment', ...(/^[0-9a-f]{32,128}$/.test(challenge) ? { proof: healthProof(token, challenge, port) } : {}) });
