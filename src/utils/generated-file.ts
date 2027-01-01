@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readlinkSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, parse, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -12,7 +12,14 @@ export function outputDirectory(folder: string): void {
       try { mkdirSync(current, { mode: 0o700 }); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     }
-    if (!lstatSync(current).isDirectory()) throw new Error('Expected an ordinary output directory: ' + current);
+    // macOS owns the root-level /var and /tmp aliases. Only accept their exact system targets.
+    const info = lstatSync(current);
+    if (process.platform === 'darwin' && info.uid === 0 && info.isSymbolicLink() &&
+        (current === '/var' || current === '/tmp') && resolve('/', readlinkSync(current)) === '/private' + current) {
+      current = '/private' + current;
+      if (lstatSync(current).isDirectory()) continue;
+    }
+    if (!info.isDirectory()) throw new Error('Expected an ordinary output directory: ' + current);
   }
 }
 
