@@ -400,6 +400,14 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     for (const wake of [...settleWaiters]) wake();
     broadcast('status', { ...publicRun(state), settled: true, savedAs: state.savedAs });
   };
+  // Hold the same slot as profile switches while reading the request and saving
+  // settings. A run must never start approval halfway through a settings change.
+  async function saveSettings<T>(save: () => Promise<T>): Promise<T> {
+    if (jobBusy()) throw new ProfileError('Wait for the current job before changing settings.', 409);
+    switching = true;
+    try { return await save(); } finally { switching = false; }
+  }
+
   /** Claim the slot before the first await, including source lookup and native approval. */
   async function reservedJob(kind: RunState['kind'], action: (state: RunState) => Promise<StartResult>): Promise<StartResult> {
     if (jobBusy()) return { error: 'A run is already in progress', busy: true };
@@ -1209,11 +1217,13 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         return send(res, 200, { active: (await store.getActive()) ?? null });
       }
       if (method === 'POST' && url.pathname === '/api/profiles') {
-        if (jobBusy()) return send(res, 409, { error: 'Wait for the current job before changing environments.' });
-        const body = await readJson(req);
-        const name = String(body.name ?? '');
-        if (typeof body.copyFrom === 'string' && body.copyFrom) await store.duplicate(body.copyFrom, name);
-        else await store.write(name, body.entries ?? [], 'create');
+        const name = await saveSettings(async () => {
+          const body = await readJson(req);
+          const target = String(body.name ?? '');
+          if (typeof body.copyFrom === 'string' && body.copyFrom) await store.duplicate(body.copyFrom, target);
+          else await store.write(target, body.entries ?? [], 'create');
+          return target;
+        });
         return send(res, 201, { name });
       }
       const m = /^\/api\/profiles\/([^/]+)(\/check|\/devops-login|\/session-login|\/d365-data-login)?$/.exec(url.pathname);
@@ -1231,16 +1241,19 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         }
         if (!m[2] && method === 'GET') return send(res, 200, { name, id: await store.idOf(name), entries: await store.read(name) });
         if (!m[2] && method === 'PUT') {
-          const { cleared } = await store.write(name, (await readJson(req)).entries, 'replace');
+          const { cleared } = await saveSettings(async () => store.write(name, (await readJson(req)).entries, 'replace'));
           return send(res, 200, { name, cleared });
         }
         if (!m[2] && method === 'PATCH') {
-          const to = String((await readJson(req)).name ?? '');
-          await store.rename(name, to);
+          const to = await saveSettings(async () => {
+            const target = String((await readJson(req)).name ?? '');
+            await store.rename(name, target);
+            return target;
+          });
           return send(res, 200, { name: to });
         }
         if (!m[2] && method === 'DELETE') {
-          await store.delete(name);
+          await saveSettings(() => store.delete(name));
           return send(res, 200, { deleted: name });
         }
       }
@@ -1248,7 +1261,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         if (method === 'GET') return send(res, 200, { entries: await ai.read() });
         if (method === 'PUT') {
           if (jobBusy()) return send(res, 409, { error: 'Wait for the current run before changing the AI connection.' });
-          await ai.write((await readJson(req)).entries);
+          await saveSettings(async () => ai.write((await readJson(req)).entries));
           return send(res, 200, { saved: true });
         }
       }

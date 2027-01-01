@@ -890,6 +890,27 @@ describe('atomic job reservations and native tool approval', () => {
     assert.equal((await readFile(join(dir, 'spawned.log'), 'utf8')).trim().split('\n').length, 1);
   });
 
+  it('blocks a run until an earlier AI connection change finishes', async (t) => {
+    const { AiSettings } = await import('../profiles/ai.js');
+    await start();
+    const entered = deferred();
+    const release = deferred();
+    const write = AiSettings.prototype.write;
+    t.mock.method(AiSettings.prototype, 'write', async function (this: InstanceType<typeof AiSettings>, ...args: Parameters<typeof write>) {
+      entered.resolve();
+      await release.promise;
+      return write.apply(this, args);
+    });
+    const saving = call('/api/ai', 'PUT', { entries: [{ key: 'ANTHROPIC_API_KEY', value: 'fixture-key' }] });
+    try {
+      await entered.promise;
+      assert.equal((await call('/tools/runs', 'POST', body)).status, 409);
+      assert.equal((await call('/api/active', 'POST', { name: 'Beta' })).status, 409);
+    } finally { release.resolve(); }
+    assert.equal((await saving).status, 200);
+    assert.equal((await call('/api/active', 'POST', { name: 'Beta' })).status, 200);
+  });
+
   it('shows and stops a pending start before it can create a child, then releases the slot', async () => {
     await start();
     const entered = deferred(); const release = deferred();
@@ -1057,7 +1078,7 @@ describe('atomic job reservations and native tool approval', () => {
     const seen: ToolActionApproval[] = [];
     await start(async (action) => { seen.push(action); return false; }, () => ({ ANTHROPIC_BASE_URL: 'https://model.example/api' }));
     const files = new TestCaseFiles(dir);
-    await files.save('cases', { id: 'TC-4', title: 'Label', steps: [{ action: 'Read\u2028\u202eitems\u2069 now' }] });
+    await files.save('cases', { id: 'TC-4', title: 'Label', steps: [{ action: 'Read\u0000\u2028\u2029\u202eitems\u2069 now' }] });
     const submit = (id: string) => call('/tools/runs', 'POST', { ...body, cases: [id] });
     assert.equal((await submit('TC-4')).status, 403);
     assert.equal(seen[0].review?.provider, 'anthropic at https://model.example/api');
