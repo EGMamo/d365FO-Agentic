@@ -529,7 +529,7 @@ describe('test-case editor, run history and upload', () => {
     assert.deepEqual(await (await hcall('/api/history')).json(), []);
   });
 
-  it('uploads a run with the profile it belongs to, not the one in use now, and keeps each profile\'s runs apart', async () => {
+  it('requires the original environment to be active, and keeps each profile\'s runs apart', async () => {
     for (const name of ['Alpha', 'Beta']) assert.equal((await hcall('/api/profiles', { method: 'POST', body: JSON.stringify({ name, entries: [] }) })).status, 201);
     assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'Alpha' }) })).status, 200);
     assert.equal((await hcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases' }) })).status, 200);
@@ -538,6 +538,8 @@ describe('test-case editor, run history and upload', () => {
     assert.equal(run.profile, 'Alpha');
     assert.ok(run.profileId);
     assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'Beta' }) })).status, 200);
+    assert.equal((await hcall(`/api/history/${run.id}/upload`, { method: 'POST', body: '{}' })).status, 400);
+    assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'Alpha' }) })).status, 200);
     assert.equal((await hcall(`/api/history/${run.id}/upload`, { method: 'POST', body: JSON.stringify({}) })).status, 200);
     const up = await waitFor((r) => r.kind === 'upload' && r.status === 'passed');
     assert.match(up.lines.join('\n'), /UPLOAD_PROFILE Alpha/);
@@ -939,7 +941,7 @@ describe('atomic job reservations and native tool approval', () => {
     await wait((s) => s?.settled);
   });
 
-  it('denies model-supplied confirmations without a native approver, while diagnostics remain available', async () => {
+  it('denies model-supplied confirmations without a native approver, including diagnostic runs', async () => {
     await start();
     const forged = { ...body, confirmed: true, approval: 'user confirmed', userConfirmation: true };
     assert.equal((await call('/tools/runs', 'POST', forged)).status, 403);
@@ -947,9 +949,9 @@ describe('atomic job reservations and native tool approval', () => {
     assert.equal((await call(`/tools/history/${savedId}/upload`, 'POST', { confirmed: true, plan: '7' })).status, 403);
     assert.equal((await call(`/tools/history/${savedId}/parameters`, 'POST', { confirmed: true })).status, 404, 'parameter writes are not exposed as model tools');
     await assert.rejects(readFile(join(dir, 'spawned.log')), { code: 'ENOENT' });
-    await writeFile(join(dir, 'release'), '');
-    assert.equal((await call('/tools/runs', 'POST', { ...body, dryRun: true })).status, 200);
-    await wait((s) => s?.settled);
+    assert.equal((await call('/tools/runs', 'POST', { ...body, dryRun: true })).status, 403);
+    assert.equal((await call(`/tools/history/${savedId}/rerun`, 'POST', { dryRun: true })).status, 403);
+    await assert.rejects(readFile(join(dir, 'spawned.log')), { code: 'ENOENT' });
   });
 
   it('does not let Chat silently select all iterations', async () => {
@@ -1034,7 +1036,11 @@ describe('atomic job reservations and native tool approval', () => {
     const request = call('/tools/runs', 'POST', { ...body, profile: 'Beta', confirmed: true });
     try {
       await entered.promise;
+      assert.match(shown?.review?.digest ?? '', /^[a-f0-9]{64}$/);
+      assert.equal(shown?.review?.diagnostic, false);
+      assert.deepEqual(shown?.review?.actions, ['TC-1 — Read a list', 'TC-2 — Read a list']);
       assert.deepEqual(shown, {
+        review: shown?.review,
         kind: 'run', profile: 'Alpha', environment: { url: 'https://alpha.sandbox.operations.dynamics.com', company: 'GBSI' },
         legalEntities: [{ company: 'GBSI', cases: ['TC-1', 'TC-2'] }],
         source: { type: 'local', folder: join(dir, 'cases') }, cases: ['TC-1', 'TC-2'],

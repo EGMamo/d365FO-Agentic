@@ -166,6 +166,12 @@ async function approveToolAction(action) {
   const [message, button] = TOOL_ACTIONS[action.kind];
   const companies = action.legalEntities?.length ? action.legalEntities : undefined;
   const details = [
+    ...(action.review ? [
+      action.review.diagnostic ? 'Diagnostic run with authenticated reads' : 'Live run with authenticated access',
+      'Business data may be sent to the configured AI provider.',
+      'Case digest ' + action.review.digest,
+    ] : []),
+    ...(action.devops ? [action.devops.organization + ' / ' + action.devops.project] : []),
     ...(action.kind === 'switch' ? [`In use now: ${action.from || 'None selected'}`] : []),
     `${action.kind === 'switch' ? 'New environment' : 'Environment'}: ${action.profile || 'None selected'}`,
     ...(action.environment ? [`F&O address: ${action.environment.url}`] : []),
@@ -178,6 +184,7 @@ async function approveToolAction(action) {
     ...(action.casePoints?.length ? [`Selected test points (case:point): ${action.casePoints.join(', ')}`] : []),
     ...(action.caseRows?.length ? [`Selected data rows (case:row): ${action.caseRows.join(', ')}`] : []),
     ...(action.runId ? [`Saved run: ${action.runId}`] : []),
+    ...(action.review?.actions ?? []),
     ...(action.plan ? [`Upload plan: ${action.plan}`] : []),
   ];
   const result = await dialog.showMessageBox(win, {

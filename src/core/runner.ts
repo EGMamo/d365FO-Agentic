@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { selectPoints } from './points.js';
 import { RunArchive, runCost } from '../reporting/archive.js';
 import { formatUsd } from '../llm/pricing.js';
@@ -95,6 +96,13 @@ export async function discoverTestCases(cfg: AppConfig, opts: SourceOptions): Pr
   return loadCases(cfg, resolveRunSource(cfg, opts));
 }
 
+// Both processes use the same loader and selection order. Include every action, parameter and test point.
+export function approvalDigest(cfg: AppConfig, cases: TestCase[], diagnostic: boolean): string {
+  return createHash('sha256').update(JSON.stringify([
+    cfg.D365_BASE_URL, cfg.D365_COMPANY, cfg.AZDO_ORG_URL, cfg.AZDO_PROJECT, diagnostic, cases,
+  ])).digest('hex');
+}
+
 export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions): Promise<RunExecutionResult> {
   if (opts.dryRun) cfg = { ...cfg, AGENT_DRY_RUN: true };
   if (cfg.AGENT_DRY_RUN && opts.upload) throw new CaseSelectionError('Diagnostics stay local. Remove --upload.');
@@ -112,6 +120,10 @@ export async function executeTestRun(cfg: AppConfig, opts: RunExecutionOptions):
   const unknown = unknownCaseIds(cases, opts.caseId);
   if (unknown.length) throw new CaseSelectionError(`Unavailable case IDs: ${unknown.join(', ')}. Check --case and the source. Nothing was run.`);
   const filtered = selectCases(cases, opts);
+  const approved = process.env.D365FO_APPROVED_CASES;
+  if (approved && approved !== approvalDigest(cfg, filtered, Boolean(cfg.AGENT_DRY_RUN))) {
+    throw new CaseSelectionError('The cases or environment changed after approval. Review them again before running.');
+  }
   // Validate requested rows before provider setup, browser downloads or report writes.
   const points = selectPoints(filtered, opts.casePoints);
   if (opts.upload && source.source === 'devops' && filtered.some(tc => !tc.testPointId)) {

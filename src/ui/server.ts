@@ -13,7 +13,7 @@ import { serverFile, tokenFile, legacyToolTokenFile, toolTokenFile } from '../pr
 import { ID as PROFILE_ID, ID_KEY, isSecretKey, keepSaved, MASK, ProfileError, ProfileStore, type ProfileEntry } from '../profiles/store.js';
 import { AiSettings } from '../profiles/ai.js';
 import { publicationBlock } from '../core/verdict.js';
-import { discoverTestCases } from '../core/runner.js';
+import { approvalDigest, discoverTestCases, selectCases } from '../core/runner.js';
 import { parameterSuggestions } from '../core/suggestions.js';
 import { CaseSync } from './case-sync.js';
 import { resolveCaseDir, TestCaseFileError, TestCaseFiles } from '../testing/store.js';
@@ -104,6 +104,7 @@ export interface ToolActionApproval {
   profile: string | null;
   /** For `switch`: the environment in use until now. */
   from?: string | null;
+  review?: { digest: string; diagnostic: boolean; actions: string[] };
   environment?: { url: string; company: string };
   /** The company each case runs in, when it is known: its own, else the environment's. */
   legalEntities?: Array<{ company: string; cases: string[] }>;
@@ -138,7 +139,7 @@ export interface UiServerOptions {
   modelLister?: (cfg: AppConfig) => Promise<ModelListing>;
   /** Builds the Azure DevOps client for the profile in use (test plans and suites). Tests pass a fake. */
   devopsClient?: (cfg: AppConfig) => Pick<AzureDevOpsClient, 'listPlans' | 'listSuites'>;
-  /** Native, non-model approval for live chat runs/reruns and uploads. Without it those tool actions are denied. */
+  /** Native, non-model approval for chat runs/reruns and uploads. Without it those tool actions are denied. */
   approveToolAction?: (action: ToolActionApproval) => Promise<boolean>;
   /** Conversation persistence. Defaults to private per-user JSON storage in the agent home. */
   chatRepository?: ChatRepository;
@@ -485,7 +486,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     if (body.dryRun === true) args.push('--dry-run');
     if (body.allIterations === true) args.push('--all-iterations');
     args.push('--fail-on', 'failed,blocked');
-    return { args, cases: caseIds, source, profileId: body.profileId, needsApproval: fromTools && !body.dryRun };
+    return { args, cases: caseIds, source, profileId: body.profileId, needsApproval: fromTools };
   }
 
   async function configForProfile(profile: string | undefined): Promise<AppConfig> {
@@ -498,16 +499,17 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     const active = await currentProfile(request.profileId);
     state.profile = active;
     state.args = args;
+    let digest: string | undefined;
     if (request.needsApproval) {
-      if (!opts.approveToolAction) return { error: 'A native approval is required for live chat runs. Start this run from Tests instead.', status: 403 };
+      if (!opts.approveToolAction) return { error: 'A native approval is required for chat runs. Start this run from Tests instead.', status: 403 };
       const cfg = await configForProfile(active);
-      if (!active || !cfg.D365_BASE_URL) return { error: 'Choose an environment with an F&O address before starting a live chat run.' };
+      if (!active || !cfg.D365_BASE_URL) return { error: 'Choose an environment with an F&O address before starting a chat run.' };
       if (source.type === 'devops') {
         source.plan ||= cfg.AZDO_TEST_PLAN_ID;
         source.suite ||= cfg.AZDO_TEST_SUITE_ID;
       }
       const available = source.type === 'local'
-        ? (await caseFiles.list(source.folder)).filter((c) => !c.error)
+        ? (await discoverTestCases(cfg, { local: source.folder }))
         : await discoverTestCases(cfg, source);
       const known = new Set(available.map((c) => c.id));
       const cases = request.cases.length ? request.cases : [...known];
@@ -519,17 +521,22 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         if (!byCompany.get(company)?.includes(c.id)) byCompany.set(company, [...(byCompany.get(company) ?? []), c.id]);
       }
       const casePoints = args.flatMap((arg, i) => arg === '--case-point' ? [args[i + 1]] : []);
+      const selected = selectCases(available, { caseId: cases.join(',') });
+      const diagnostic = args.includes('--dry-run');
+      digest = approvalDigest(cfg, selected, diagnostic);
+      const actions = selected.flatMap(tc => tc.steps.map(step => tc.id + ' — ' + step.action.replace(/[\r\n]+/g, ' ')));
       const approved = await opts.approveToolAction({
+        review: { digest, diagnostic, actions },
         ...(casePoints.length ? { casePoints } : {}),
         kind: rerun ? 'rerun' : 'run', profile: active, environment: { url: cfg.D365_BASE_URL, company: cfg.D365_COMPANY },
         legalEntities: [...byCompany].map(([company, ids]) => ({ company, cases: ids })),
         source, cases, ...(rerun ? { runId: rerun.id } : {}), ...(rerun?.caseRows.length ? { caseRows: rerun.caseRows } : {}),
       });
-      if (!approved) return { error: 'The live run was not approved.', status: 403 };
+      if (!approved) return { error: 'The run was not approved.', status: 403 };
       // Bind an "all cases" approval to the exact selection shown in the native dialog.
       if (!request.cases.length) args.push('--case', cases.join(','));
     }
-    return startCli(state, args, active);
+    return startCli(state, args, active, undefined, digest);
   }
 
   async function startRun(body: Record<string, unknown>, fromTools = false): Promise<StartResult> {
@@ -544,11 +551,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       const input = await history.file(id, 'results.json');
       const meta = await history.meta(id);
       if (!input || !meta) return { error: 'That run has no results to upload.' };
+      // The report can constrain a write, never select a credential.
       if (meta.profileId || meta.profile) {
-        state.profile = meta.profileId ? await store.nameForId(meta.profileId) : await store.resolve(meta.profile!);
-        if (!state.profile) return { error: `The environment for this run (${meta.profile ?? meta.profileId}) no longer exists. Its Azure DevOps settings are unavailable.` };
-        if (expectedId != null && expectedId !== await store.idOf(state.profile)) {
-          throw new ProfileError('The destination environment changed. Refresh the page and check the saved run.', 409);
+        state.profile = await currentProfile(expectedId ?? undefined);
+        if (!state.profile || (meta.profileId ? meta.profileId !== await store.idOf(state.profile) : meta.profile !== state.profile)) {
+          return { error: 'Select the original environment in Settings. It may have changed or no longer exists.' };
         }
       } else {
         state.profile = await currentProfile(expectedId);
@@ -604,9 +611,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     args: string[],
     active: string | undefined,
     onDone?: (state: RunState) => Promise<void>,
+    digest?: string,
   ): Promise<StartResult> {
     if (active) await store.idOf(active); // older profiles get their id (and report folder) before the run reads the file
     const env = await commandEnv(active);
+    if (digest) env.D365FO_APPROVED_CASES = digest;
+    else delete env.D365FO_APPROVED_CASES;
     const secrets = active ? await profileSecrets(store, active, env) : (await ai.read(true)).filter((e) => isSecretKey(e.key)).map((e) => e.value);
     if (state.stopRequested) return { error: 'The job was stopped before it started.' };
     state.profile = active;
