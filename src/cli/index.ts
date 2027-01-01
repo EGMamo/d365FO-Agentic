@@ -20,10 +20,10 @@ import { checkPlaywrightBrowser } from '../mcp/playwright-browser.js';
 import { ANTHROPIC_DEFAULT_BASE_URL, checkAnthropicEndpoint, normalizeAnthropicBaseUrl } from '../llm/endpoint.js';
 import { normalizeOpenAiBaseUrl } from '../llm/openai.js';
 import { allowedHosts, assertSafeEnvironment, describeEnvironment } from '../d365fo/environment.js';
-import { environmentForChild, lockedKeys, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
+import { pendingMigration, requireMigratedSettings, environmentForChild, lockedKeys, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
 import { lockedMessage } from '../profiles/secrets.js';
 import { checkResults } from '../reporting/results-file.js';
-import { readSavedResults } from '../reporting/saved.js';
+import { readSavedResults as loadSavedResults } from '../reporting/saved.js';
 import { agentHome } from '../profiles/paths.js';
 import { ProfileError } from '../profiles/store.js';
 import { DEFAULT_PORT, findRunningUi, startUiServer } from '../ui/server.js';
@@ -46,6 +46,12 @@ program
   .version('0.1.0')
   .option('--profile <name>', 'Use an environment profile (name or permanent id)');
 
+program.hook('preAction', (_program, command) => {
+  if (['run', 'replay', 'session-login', 'd365-data-login', 'devops-login', 'discover', 'upload', 'save-parameters'].includes(command.name())) {
+    requireMigratedSettings();
+  }
+});
+
 program
   .command('doctor')
   .description('Validate configuration and MCP server connectivity')
@@ -53,6 +59,7 @@ program
   .action(async (opts: { probe?: boolean }) => {
     const cfg = loadConfig();
     const issues = validateForRun(cfg);
+    if (pendingMigration.length) issues.push('Move these .env settings to a saved profile or the process environment: ' + pendingMigration.join(', '));
     for (const p of dotenvFileProblems()) issues.push(p.message);
     for (const key of lockedKeys) issues.push(lockedMessage(key));
     console.log(profileSelection.name ? `Settings profile: ${profileSelection.name}` : 'Settings profile: none (using .env)');
@@ -501,6 +508,23 @@ program
     const paths = await writeReports(resolve(opts.output), results);
     console.log(`Reports:\n  ${paths.html}\n  ${paths.json}\n  ${paths.junit}`);
   });
+
+async function readSavedResults(input: string, legacyLive = false) {
+  const saved = await loadSavedResults(input, legacyLive);
+  const expected = process.env.D365FO_WRITE_PROFILE_ID;
+  if (expected) {
+    const { meta } = saved;
+    const destination = process.env.D365FO_WRITE_DESTINATION;
+    if (!profileSelection.name || expected !== loadConfig().PROFILE_ID ||
+        (meta?.profileId ? meta.profileId !== expected : meta?.profile && meta.profile.toLowerCase() !== profileSelection.name.toLowerCase())) {
+      throw new ProfileError('The saved run or selected environment changed. Review the destination again.');
+    }
+    if (destination !== undefined && (!destination || destination !== new AzureDevOpsClient(loadConfig()).destination)) {
+      throw new ProfileError('The approved Azure project changed. Review the destination again.');
+    }
+  }
+  return saved;
+}
 
 /** A missing owner is never permission to write to the active project or a fallback .env. */
 function savedResultConfig() {

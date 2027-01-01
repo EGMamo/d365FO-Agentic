@@ -430,6 +430,7 @@ describe('test-case editor, run history and upload', () => {
     "} else if (args[0] === 'upload') {",
     "  console.log('INPUT ' + args[2] + ' PLAN ' + (args[4] ?? '-'));",
     "  console.log('UPLOAD_PROFILE ' + process.env.D365FO_PROFILE);",
+    "  console.log('PIN ' + process.argv[process.argv.indexOf('--profile')+1] + ' ' + process.env.D365FO_WRITE_PROFILE_ID);",
     "  console.log('Uploaded run #42: https://dev.azure.com/org/p/_testManagement/runs?runId=42');",
     "} else if (args[0] === 'save-parameters') {",
     "  console.log('SAVE_INPUT ' + args[2] + ' CONFIRMED ' + args.includes('--yes'));",
@@ -531,7 +532,7 @@ describe('test-case editor, run history and upload', () => {
     assert.deepEqual(await (await hcall('/api/history')).json(), []);
   });
 
-  it('uploads a run with the profile it belongs to, not the one in use now, and keeps each profile\'s runs apart', async () => {
+  it('requires the original environment to be active, and keeps each profile\'s runs apart', async () => {
     for (const name of ['Alpha', 'Beta']) assert.equal((await hcall('/api/profiles', { method: 'POST', body: JSON.stringify({ name, entries: [] }) })).status, 201);
     assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'Alpha' }) })).status, 200);
     assert.equal((await hcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases' }) })).status, 200);
@@ -540,9 +541,16 @@ describe('test-case editor, run history and upload', () => {
     assert.equal(run.profile, 'Alpha');
     assert.ok(run.profileId);
     assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'Beta' }) })).status, 200);
+    for (const action of ['upload', 'parameters']) {
+      const wrong = await hcall('/api/history/' + run.id + '/' + action, { method: 'POST', body: JSON.stringify({ profileId: run.profileId }) });
+      assert.equal(wrong.status, 400);
+      assert.match(await wrong.text(), /original environment .*Alpha/);
+    }
+    assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'Alpha' }) })).status, 200);
     assert.equal((await hcall(`/api/history/${run.id}/upload`, { method: 'POST', body: JSON.stringify({}) })).status, 200);
     const up = await waitFor((r) => r.kind === 'upload' && r.status === 'passed');
     assert.match(up.lines.join('\n'), /UPLOAD_PROFILE Alpha/);
+    assert.ok(up.lines.includes('PIN ' + run.profileId + ' ' + run.profileId));
     // Renamed profile: the run still finds it by id.
     assert.equal((await hcall('/api/profiles/Alpha', { method: 'PATCH', body: JSON.stringify({ name: 'Alpha 2' }) })).status, 200);
     assert.equal((await hcall(`/api/history/${run.id}/upload`, { method: 'POST', body: JSON.stringify({}) })).status, 200);

@@ -31,7 +31,7 @@ describe('the .env of a working folder', () => {
     const dir = await mkdtemp(join(tmpdir(), 'dotenv-'));
     await writeFile(join(dir, '.env'), dotenv);
     const names = ['D365_COMPANY', 'NODE_OPTIONS', 'D365FO_AGENT_HOME', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'AGENT_DRY_RUN', 'PW_TRACE'];
-    const source = `await import(${JSON.stringify(new URL('./load-env.js', import.meta.url).href)});console.log(JSON.stringify(Object.fromEntries(${JSON.stringify(names)}.map((n)=>[n,process.env[n]??null]))));`;
+    const source = `const settings = await import(${JSON.stringify(new URL('./load-env.js', import.meta.url).href)});settings.requireMigratedSettings();console.log(JSON.stringify(Object.fromEntries(${JSON.stringify(names)}.map((n)=>[n,process.env[n]??null]))));`;
     const env = { ...environmentForChild(), D365FO_AGENT_HOME: join(dir, 'home'), D365FO_PROFILE: undefined, ...Object.fromEntries(names.filter((n) => n !== 'D365FO_AGENT_HOME').map((n) => [n, undefined])), ...over };
     const res = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8', cwd: dir, env });
     assert.equal(res.status, 0, res.stderr);
@@ -48,7 +48,7 @@ describe('the .env of a working folder', () => {
   });
 
   it('stops before ignored settings change the company, live mode or trace retention', async () => {
-    for (const line of ['D365_COMPANY=DEMF', 'AGENT_DRY_RUN=true', 'PW_TRACE=off']) {
+    for (const line of ['D365_COMPANY=DEMF', 'AGENT_DRY_RUN=true', 'PW_TRACE=off', 'AGENT_IGNORE_USER_ROLE=false', 'AGENT_JUDGE_UNSET=false', 'AGENT_RECORD_TESTS=false', 'AGENT_ODATA=false', 'AGENT_D365_MCP=false', 'AGENT_TEST_TIMEOUT_MS=5000', 'AGENT_MAX_TOKENS_PER_TEST=1000']) {
       await assert.rejects(load(line), /Move these .env settings/);
     }
     const { values } = await load('D365_COMPANY=DEMF', { D365_COMPANY: 'GBSI' });

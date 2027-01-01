@@ -83,6 +83,8 @@ interface RunState {
   args: string[];
   /** The profile the run belongs to. */
   profile?: string;
+  destinationId?: string;
+  approvedDestination?: string;
   startedAt: string;
   finishedAt?: string;
   exitCode?: number | null;
@@ -378,7 +380,14 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   };
   const sync = new CaseSync(store.home, caseFiles, profileIds);
   let syncing = false;
-  const jobBusy = (): boolean => syncing || Boolean(run && !run.settled);
+  let switching = false;
+  const jobBusy = (): boolean => switching || syncing || Boolean(run && !run.settled);
+
+  async function switchActive(name?: string): Promise<void> {
+    if (jobBusy()) throw new ProfileError('Wait for the current job before switching environments.', 409);
+    switching = true;
+    try { await store.setActive(name); } finally { switching = false; }
+  }
   const publicRun = (r: RunState) => ({ id: r.id, kind: r.kind, status: r.settled ? r.status : 'running', phase: r.phase, args: r.args, profile: r.profile ?? null, startedAt: r.startedAt, finishedAt: r.finishedAt, exitCode: r.exitCode });
   type StartResult = { error?: string; status?: number; busy?: boolean; run?: ReturnType<typeof publicRun>; cases?: string[] };
   const settleJob = (state: RunState): void => {
@@ -538,21 +547,33 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     return reservedJob('run', (state) => launchRun(state, request));
   }
 
-  /** Only ownerless runs use the active profile. Verify the destination while holding the job slot. */
+  /** Verify the active profile and the recorded destination while holding the job slot. */
   function withSavedResults(id: string, expectedId: unknown, start: (state: RunState, input: string) => Promise<StartResult>): Promise<StartResult> {
     return reservedJob('upload', async (state) => {
       const input = await history.file(id, 'results.json');
       const meta = await history.meta(id);
       if (!input || !meta) return { error: 'That run has no results to upload.' };
+      // The report can constrain a write, never select a credential.
       if (meta.profileId || meta.profile) {
-        state.profile = meta.profileId ? await store.nameForId(meta.profileId) : await store.resolve(meta.profile!);
-        if (!state.profile) return { error: `The environment for this run (${meta.profile ?? meta.profileId}) no longer exists. Its Azure DevOps settings are unavailable.` };
+        state.profile = await currentProfile();
+        const owner = meta.profileId ? await store.nameForId(meta.profileId) : await store.resolve(meta.profile!);
+        if (!state.profile || owner !== state.profile) {
+          return { error: 'Select the original environment (' + (owner || meta.profile || meta.profileId) + ') in Settings. It may have changed or no longer exists.' };
+        }
         if (expectedId != null && expectedId !== await store.idOf(state.profile)) {
           throw new ProfileError('The destination environment changed. Refresh the page and check the saved run.', 409);
         }
       } else {
         state.profile = await currentProfile(expectedId);
         if (!state.profile) return { error: 'Select an environment in Settings before writing to Azure DevOps.' };
+      }
+      state.destinationId = await store.idOf(state.profile);
+      if (meta.profileId && meta.profileId !== state.destinationId) throw new ProfileError('The environment changed.', 409);
+      const cfg = await configForProfile(state.profile);
+      state.approvedDestination = cfg.AZDO_ORG_URL && cfg.AZDO_PROJECT
+        ? cfg.AZDO_ORG_URL.replace(/\/$/, '') + '/' + encodeURIComponent(cfg.AZDO_PROJECT) : '';
+      if (meta.destination && meta.destination !== state.approvedDestination) {
+        return { error: 'Restore the original Azure project before publishing.' };
       }
       const rows = JSON.parse(await readFile(input, 'utf8')) as TestResult[];
       const reason = publicationBlock(rows, meta.args?.includes('--dry-run') ? 'dry-run' : meta.mode, meta.status);
@@ -578,6 +599,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         if (!cfg.AZDO_ORG_URL || !cfg.AZDO_PROJECT || !/^\d+$/.test(plan)) {
           return { error: 'The saved run needs a configured Azure DevOps organization, project and numeric test plan.' };
         }
+        const destination = cfg.AZDO_ORG_URL.replace(/\/$/, '') + '/' + encodeURIComponent(cfg.AZDO_PROJECT);
+        if (state.approvedDestination !== destination) return { error: 'The Azure project changed. Review the destination again.' };
         const results = JSON.parse(await readFile(input, 'utf8')) as TestResult[];
         const approved = await opts.approveToolAction({
           kind: 'upload', profile: state.profile ?? null, cases: results.map((r) => String(r.testCaseId)), runId: id, plan,
@@ -608,7 +631,15 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   ): Promise<StartResult> {
     if (active) await store.idOf(active); // older profiles get their id (and report folder) before the run reads the file
     const env = await commandEnv(active);
+    if (state.kind === 'upload') {
+      if (!active || !state.destinationId || state.destinationId !== await store.idOf(active)) return { error: 'The environment changed. Review the destination again.' };
+      // Explicit selection takes precedence over the saved run, even if metadata changed during approval.
+      args = [...args, '--profile', state.destinationId];
+      env.D365FO_WRITE_DESTINATION = state.approvedDestination;
+      env.D365FO_WRITE_PROFILE_ID = state.destinationId;
+    }
     const secrets = active ? await profileSecrets(store, active, env) : (await ai.read(true)).filter((e) => isSecretKey(e.key)).map((e) => e.value);
+    if (state.kind === 'upload') await currentProfile(state.destinationId);
     if (state.stopRequested) return { error: 'The job was stopped before it started.' };
     state.profile = active;
     state.args = args;
@@ -970,7 +1001,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         });
         if (!approved) throw new ProfileError('Switching the environment was not approved.', 403);
         if (jobBusy()) throw new ProfileError('Stop the current run before switching environments.', 409);
-        await store.setActive(to);
+        await switchActive(to);
         return { active: await store.getActive() };
       }
       case 'list_test_cases': {
@@ -1126,7 +1157,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
       if (method === 'POST' && url.pathname === '/api/active') {
         const body = await readJson(req);
         if (jobBusy()) return send(res, 409, { error: 'A run is in progress. Wait for it to finish or stop it before switching profiles.' });
-        await store.setActive(typeof body.name === 'string' ? body.name : undefined);
+        await switchActive(typeof body.name === 'string' ? body.name : undefined);
         return send(res, 200, { active: (await store.getActive()) ?? null });
       }
       if (method === 'POST' && url.pathname === '/api/profiles') {

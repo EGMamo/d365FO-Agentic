@@ -63,6 +63,11 @@ export function selectProfile(env: NodeJS.ProcessEnv = process.env, argv: string
 }
 
 export const profileSelection = selectProfile();
+export const pendingMigration: string[] = [];
+
+export function requireMigratedSettings(): void {
+  if (pendingMigration.length) throw new Error('Move these .env settings to a saved profile or the process environment before continuing: ' + pendingMigration.join(', '));
+}
 
 const presetKeys = new Set(Object.keys(process.env));
 let loaded: Record<string, string> | undefined;
@@ -88,14 +93,20 @@ function workingFolderEnv(): Record<string, string> | undefined {
     delete accepted.ANTHROPIC_AUTH_TOKEN;
     console.warn('[config] Withheld gateway credentials from .env. Configure the connection in Settings or the process environment.');
   }
-  const migrate: string[] = [];
+  const migrate = pendingMigration;
+  for (const key of ['AGENT_JUDGE_UNSET', 'AGENT_IGNORE_USER_ROLE', 'AGENT_RECORD_TESTS', 'AGENT_ODATA',
+    'AGENT_D365_MCP', 'AGENT_FILL_FROM_ERP', 'AGENT_DISCARD_UNSAVED', 'AGENT_LEARN_PAGES', 'AGENT_REPLAY_FIRST',
+    'AGENT_AUTO_BUDGET', 'AGENT_STOP_ON_AUTH_FAILURE', 'AGENT_PREFLIGHT', 'AGENT_TEST_TIMEOUT_MS',
+    'AGENT_MAX_TOKENS_PER_TEST', 'AGENT_MAX_STEPS', 'AGENT_TOOL_TIMEOUT_MS', 'AGENT_NAV_TIMEOUT_MS',
+    'AGENT_MAX_CONSECUTIVE_ERRORS', 'AGENT_MAX_REPEATED_CALLS', 'AGENT_MAX_UNREACHABLE_TARGETS']) {
+    if (parsed[key]?.trim() && !process.env[key]?.trim()) migrate.push(key);
+  }
   if (parsed.D365_COMPANY?.trim() && !process.env.D365_COMPANY?.trim()) migrate.push('D365_COMPANY');
   if (parsed.PW_TRACE === 'off' && !process.env.PW_TRACE?.trim()) migrate.push('PW_TRACE');
   if (parsed.AGENT_DRY_RUN?.toLowerCase() === 'true' && !process.env.AGENT_DRY_RUN?.trim()) {
     if (process.argv.includes('--dry-run')) process.env.AGENT_DRY_RUN = 'true';
     else migrate.push('AGENT_DRY_RUN');
   }
-  if (migrate.length) throw new Error('Move these .env settings to a saved profile or the process environment before continuing: ' + migrate.join(', '));
   for (const [key, value] of Object.entries(accepted)) if (!presetKeys.has(key)) process.env[key] = value;
   return accepted;
 }
