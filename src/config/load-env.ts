@@ -83,11 +83,19 @@ function workingFolderEnv(): Record<string, string> | undefined {
   }
   const { accepted, ignored } = acceptedFromDotenv(parsed);
   if (ignored.length) console.warn(`[config] ignored in .env, because these settings require a saved profile or the process environment: ${ignored.join(', ')}. Set them in the real environment if you need them.`);
-  const ownKey = [...presetKeys].some((key) => ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'].includes(key) && process.env[key]?.trim());
-  if (accepted.ANTHROPIC_BASE_URL && ownKey && !presetKeys.has('ANTHROPIC_BASE_URL')) {
-    delete accepted.ANTHROPIC_BASE_URL;
-    console.warn('[config] ANTHROPIC_BASE_URL in .env was ignored: the key comes from the real environment and is not sent to an address from a file. Set ANTHROPIC_BASE_URL there too.');
+  if (parsed.ANTHROPIC_BASE_URL?.trim() && !process.env.ANTHROPIC_BASE_URL?.trim()) {
+    delete accepted.ANTHROPIC_API_KEY;
+    delete accepted.ANTHROPIC_AUTH_TOKEN;
+    console.warn('[config] Withheld gateway credentials from .env. Configure the connection in Settings or the process environment.');
   }
+  const migrate: string[] = [];
+  if (parsed.D365_COMPANY?.trim() && !process.env.D365_COMPANY?.trim()) migrate.push('D365_COMPANY');
+  if (parsed.PW_TRACE === 'off' && !process.env.PW_TRACE?.trim()) migrate.push('PW_TRACE');
+  if (parsed.AGENT_DRY_RUN?.toLowerCase() === 'true' && !process.env.AGENT_DRY_RUN?.trim()) {
+    if (process.argv.includes('--dry-run')) process.env.AGENT_DRY_RUN = 'true';
+    else migrate.push('AGENT_DRY_RUN');
+  }
+  if (migrate.length) throw new Error('Move these .env settings to a saved profile or the process environment before continuing: ' + migrate.join(', '));
   for (const [key, value] of Object.entries(accepted)) if (!presetKeys.has(key)) process.env[key] = value;
   return accepted;
 }

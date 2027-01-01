@@ -486,6 +486,8 @@ describe('test-case editor, run history and upload', () => {
   });
 
   it('keeps each finished run in the history and uploads one to Azure DevOps on request', async () => {
+    assert.equal((await hcall('/api/profiles', { method: 'POST', body: JSON.stringify({ name: 'History', entries: [] }) })).status, 201);
+    assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'History' }) })).status, 200);
     assert.equal((await hcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases' }) })).status, 200);
     await waitFor((r) => r.status === 'failed' && r.lines.some((l: string) => l.startsWith('Saved to run history')));
     const runs = (await (await hcall('/api/history')).json()) as any[];

@@ -30,7 +30,7 @@ describe('the .env of a working folder', () => {
   const load = async (dotenv: string, over: NodeJS.ProcessEnv = {}) => {
     const dir = await mkdtemp(join(tmpdir(), 'dotenv-'));
     await writeFile(join(dir, '.env'), dotenv);
-    const names = ['D365_COMPANY', 'NODE_OPTIONS', 'D365FO_AGENT_HOME', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY'];
+    const names = ['D365_COMPANY', 'NODE_OPTIONS', 'D365FO_AGENT_HOME', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'AGENT_DRY_RUN', 'PW_TRACE'];
     const source = `await import(${JSON.stringify(new URL('./load-env.js', import.meta.url).href)});console.log(JSON.stringify(Object.fromEntries(${JSON.stringify(names)}.map((n)=>[n,process.env[n]??null]))));`;
     const env = { ...environmentForChild(), D365FO_AGENT_HOME: join(dir, 'home'), D365FO_PROFILE: undefined, ...Object.fromEntries(names.filter((n) => n !== 'D365FO_AGENT_HOME').map((n) => [n, undefined])), ...over };
     const res = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8', cwd: dir, env });
@@ -39,7 +39,7 @@ describe('the .env of a working folder', () => {
   };
 
   it('is loaded with the other names left out and named in a warning, without their values', async () => {
-    const { values, warned, home } = await load('D365_COMPANY=DEMF\nNODE_OPTIONS=--max-old-space-size=99\nD365FO_AGENT_HOME=elsewhere\n');
+    const { values, warned, home } = await load('NODE_OPTIONS=--max-old-space-size=99\nD365FO_AGENT_HOME=elsewhere\n');
     assert.equal(values.D365_COMPANY, null);
     assert.equal(values.NODE_OPTIONS, null);
     assert.equal(values.D365FO_AGENT_HOME, home);
@@ -47,8 +47,19 @@ describe('the .env of a working folder', () => {
     assert.doesNotMatch(warned, /max-old-space/);
   });
 
+  it('stops before ignored settings change the company, live mode or trace retention', async () => {
+    for (const line of ['D365_COMPANY=DEMF', 'AGENT_DRY_RUN=true', 'PW_TRACE=off']) {
+      await assert.rejects(load(line), /Move these .env settings/);
+    }
+    const { values } = await load('D365_COMPANY=DEMF', { D365_COMPANY: 'GBSI' });
+    assert.equal(values.D365_COMPANY, 'GBSI');
+  });
+
   it('does not send a key from the real environment to an address from the file', async () => {
     const line = 'ANTHROPIC_BASE_URL=https://gateway.example\n';
+    const withheld = await load(line + 'ANTHROPIC_API_KEY=own\nANTHROPIC_AUTH_TOKEN=private\n');
+    assert.equal(withheld.values.ANTHROPIC_API_KEY, null);
+    assert.equal(withheld.values.ANTHROPIC_AUTH_TOKEN, null);
     const moved = await load(line, { ANTHROPIC_API_KEY: 'real' });
     assert.equal(moved.values.ANTHROPIC_BASE_URL, null);
     assert.match(moved.warned, /ANTHROPIC_BASE_URL/);

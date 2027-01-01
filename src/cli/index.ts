@@ -209,7 +209,7 @@ program
     console.log('Sign in yourself (MFA included), wait for the F&O dashboard, then close the browser window to save.');
     const saved = await interactiveSessionLogin(cfg, out);
     console.log(`\nSession saved to ${saved} (owner-only, gitignored by default; it grants access to your account, so keep it private).`);
-    console.log(`Set D365_STORAGE_STATE=${out} in .env to use it. Run \`doctor\` to check it later.`);
+    console.log(`Set D365_STORAGE_STATE=${out} in your saved profile or process environment to use it. Run \`doctor\` to check it later.`);
   });
 
 program

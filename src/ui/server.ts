@@ -552,6 +552,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         }
       } else {
         state.profile = await currentProfile(expectedId);
+        if (!state.profile) return { error: 'Select an environment in Settings before writing to Azure DevOps.' };
       }
       const rows = JSON.parse(await readFile(input, 'utf8')) as TestResult[];
       const reason = publicationBlock(rows, meta.args?.includes('--dry-run') ? 'dry-run' : meta.mode, meta.status);
