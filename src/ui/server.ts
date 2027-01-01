@@ -11,7 +11,7 @@ import { FIELD_CATALOG, GROUP_INFO, PROVIDER_LABELS } from '../profiles/catalog.
 import { FAILURE_CATEGORY_HINTS } from '../testing/triage.js';
 import { serverFile, tokenFile, legacyToolTokenFile, toolTokenFile } from '../profiles/paths.js';
 import { ID as PROFILE_ID, ID_KEY, isSecretKey, keepSaved, MASK, ProfileError, ProfileStore, type ProfileEntry } from '../profiles/store.js';
-import { AiSettings } from '../profiles/ai.js';
+import { AiSettings, aiFile } from '../profiles/ai.js';
 import { publicationBlock } from '../core/verdict.js';
 import { CaseSelectionError, iterationCount, iterationPlan, testCaseForIteration } from '../core/iterations.js';
 import { approvalDigest, discoverTestCases, selectCases } from '../core/runner.js';
@@ -118,6 +118,36 @@ export interface ToolActionApproval {
   runId?: string;
   plan?: string;
   devops?: { organization: string; project: string };
+}
+
+/** Build the complete, sanitized native prompt before requesting user approval. */
+export function toolActionDetail(action: ToolActionApproval): string | undefined {
+  const companies = action.legalEntities?.length ? action.legalEntities : undefined;
+  const details = [
+    ...(action.review ? [
+      action.review.diagnostic ? 'Diagnostic run with authenticated reads' : 'Live run with authenticated access',
+      'Business data may be sent to ' + action.review.provider,
+      'Case digest ' + action.review.digest,
+    ] : []),
+    ...(action.devops ? [action.devops.organization + ' / ' + action.devops.project] : []),
+    ...(action.kind === 'switch' ? [`In use now: ${action.from || 'None selected'}`] : []),
+    `${action.kind === 'switch' ? 'New environment' : 'Environment'}: ${action.profile || 'None selected'}`,
+    ...(action.environment ? [`F&O address: ${action.environment.url}`] : []),
+    ...(companies?.length === 1 ? [`Legal entity: ${companies[0].company}`] : []),
+    ...(companies && companies.length > 1 ? companies.map((c) => `Legal entity ${c.company}: ${c.cases.join(', ')}`) : []),
+    ...(action.environment && !companies ? [`Legal entity: ${action.environment.company}`] : []),
+    ...(action.source?.type === 'local' ? [`Cases folder: ${action.source.folder}`] : []),
+    ...(action.source?.type === 'devops' ? [`DevOps plan/suite: ${action.source.plan || 'default'} / ${action.source.suite || 'default'}`] : []),
+    ...(action.cases?.length ? [`Cases: ${action.cases.join(', ')}`] : []),
+    ...(action.casePoints?.length ? [`Selected test points (case:point): ${action.casePoints.join(', ')}`] : []),
+    ...(action.caseRows?.length ? [`Selected data rows (case:row): ${action.caseRows.join(', ')}`] : []),
+    ...(action.runId ? [`Saved run: ${action.runId}`] : []),
+    ...(action.review?.actions ?? []),
+    ...(action.plan ? [`Upload plan: ${action.plan}`] : []),
+  ];
+  const lines = details.map(line => line.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]+/gu, ' '));
+  const detail = lines.join('\n');
+  return action.review && (detail.length > 1800 || lines.length > 28) ? undefined : detail;
 }
 
 export interface UiServerOptions {
@@ -521,9 +551,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     if (request.needsApproval) {
       if (!opts.approveToolAction) return { error: 'A native approval is required for chat runs. Start this run from Tests instead.', status: 403 };
       const profileId = active ? await store.idOf(active) : undefined;
-      const model = await modelConfig();
+      const profile = await configForProfile(active);
+      // Match load-env: a shared file replaces all legacy model settings. In its
+      // absence the profile supplies them, with process overrides already applied.
+      const model = existsSync(aiFile(opts.home)) ? await modelConfig() : profile;
       const cfg = {
-        ...await configForProfile(active), PROFILE_ID: profileId, LLM_PROVIDER: model.LLM_PROVIDER,
+        ...profile, PROFILE_ID: profileId, LLM_PROVIDER: model.LLM_PROVIDER,
         LLM_API_FORMAT: model.LLM_API_FORMAT, ANTHROPIC_BASE_URL: model.ANTHROPIC_BASE_URL, LLM_MODEL: model.LLM_MODEL,
       };
       const endpoint = cfg.ANTHROPIC_BASE_URL || ANTHROPIC_DEFAULT_BASE_URL;
@@ -579,13 +612,15 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         if (error instanceof CaseSelectionError) return { error: error.message };
         throw error;
       }
-      const approved = await opts.approveToolAction({
+      const action: ToolActionApproval = {
         review: { digest, diagnostic, actions, provider },
         ...(casePoints.length ? { casePoints } : {}),
         kind: rerun ? 'rerun' : 'run', profile: active, environment: { url: cfg.D365_BASE_URL, company: cfg.D365_COMPANY },
         legalEntities: [...byCompany].map(([company, ids]) => ({ company, cases: ids })),
         source, cases, ...(rerun ? { runId: rerun.id } : {}), ...(rerun?.caseRows.length ? { caseRows: rerun.caseRows } : {}),
-      });
+      };
+      if (toolActionDetail(action) === undefined) return { error: tooLarge };
+      const approved = await opts.approveToolAction(action);
       if (!approved) return { error: 'The run was not approved.', status: 403 };
       // Bind an "all cases" approval to the exact selection shown in the native dialog.
       if (!request.cases.length) args.push('--case', cases.join(','));

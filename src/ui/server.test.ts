@@ -1090,6 +1090,40 @@ describe('atomic job reservations and native tool approval', () => {
     assert.equal(seen.length, 1);
   });
 
+  it('counts legal entities and all other prompt lines before asking for native approval', async () => {
+    let asked = false;
+    await start(async () => { asked = true; return false; });
+    const files = new TestCaseFiles(dir);
+    const cases = Array.from({ length: 12 }, (_, i) => 'MULTI-' + i);
+    for (const [i, id] of cases.entries()) {
+      await files.save('cases', { id, title: id, legalEntity: 'C' + i, steps: [{ action: 'Read' }] });
+    }
+    const response = await call('/tools/runs', 'POST', { ...body, cases });
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /complete review does not fit/);
+    assert.equal(asked, false);
+  });
+
+  it('uses the legacy model only until a shared connection exists', async () => {
+    await writeFile(join(home, 'settings-v1.json'), '{}');
+    const file = join(home, 'profiles', 'Alpha.env');
+    await writeFile(file, await readFile(file, 'utf8') + '\nLLM_MODEL=legacy\nANTHROPIC_BASE_URL=https://legacy.example/api\n');
+    const shown: ToolActionApproval[] = [];
+    await start(async action => { shown.push(action); return false; }, () => ({}));
+    const review = async () => {
+      assert.equal((await call('/tools/runs', 'POST', body)).status, 403);
+      return shown.at(-1)!.review!;
+    };
+    const legacy = await review();
+    assert.equal(legacy.provider, 'anthropic at https://legacy.example/api');
+    await writeFile(join(home, 'ai.env'), 'LLM_MODEL=legacy\nANTHROPIC_BASE_URL=https://legacy.example/api\n');
+    assert.equal((await review()).digest, legacy.digest);
+    await writeFile(join(home, 'ai.env'), 'LLM_MODEL=shared\n');
+    const shared = await review();
+    assert.notEqual(shared.digest, legacy.digest);
+    assert.doesNotMatch(shared.provider, /legacy/);
+  });
+
   it('shows preconditions and expectations and reports missing folders before approval', async () => {
     let shown: ToolActionApproval | undefined;
     await start(async (action) => { shown = action; return false; });
