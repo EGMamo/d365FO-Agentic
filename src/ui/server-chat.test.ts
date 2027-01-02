@@ -57,7 +57,7 @@ describe('owned Chat HTTP API', () => {
     const approvals: ToolActionApproval[] = [];
     const requests: LlmCompleteRequest[] = [];
     const responses = [
-      answer('', [{ id: 'run-1', name: 'start_run', arguments: { source: 'local', local: 'examples/testcases', dryRun: false } }]),
+      answer('', [{ id: 'run-1', name: 'start_run', arguments: { source: 'local', local: 'examples/testcases', cases: ['TC-SMOKE-LOGIN'], dryRun: false } }]),
       answer('I could not start the run.'),
     ];
     const ui = await startUiServer({
@@ -67,12 +67,13 @@ describe('owned Chat HTTP API', () => {
     });
     try {
       const { id } = await (await api(ui, 'POST', '/api/chat/conversations')).json() as ChatConversation;
-      const reply = await api(ui, 'POST', `/api/chat/conversations/${id}/messages`, { text: 'Run the examples against UAT' });
+      const reply = await api(ui, 'POST', `/api/chat/conversations/${id}/messages`, { text: 'Run the login smoke case against UAT' });
       const streamed = events(await reply.text());
       assert.equal(streamed.at(-1)?.type, 'done');
       assert.equal(approvals.length, 1);
       assert.equal(approvals[0].profile, 'UAT');
-      assert.ok((approvals[0].cases ?? []).includes('TC-SMOKE-LOGIN'));
+      assert.deepEqual(approvals[0].cases, ['TC-SMOKE-LOGIN']);
+      assert.equal(approvals[0].review?.provider, 'anthropic at https://api.anthropic.com/');
       const toolMessage = requests[1].messages.find((m) => m.role === 'tool');
       assert.match(toolMessage?.content ?? '', /not approved/);
     } finally {

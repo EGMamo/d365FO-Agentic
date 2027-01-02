@@ -11,9 +11,10 @@ import { FIELD_CATALOG, GROUP_INFO, PROVIDER_LABELS } from '../profiles/catalog.
 import { FAILURE_CATEGORY_HINTS } from '../testing/triage.js';
 import { serverFile, tokenFile, legacyToolTokenFile, toolTokenFile } from '../profiles/paths.js';
 import { ID as PROFILE_ID, ID_KEY, isSecretKey, keepSaved, MASK, ProfileError, ProfileStore, type ProfileEntry } from '../profiles/store.js';
-import { AiSettings } from '../profiles/ai.js';
+import { AiSettings, aiFile } from '../profiles/ai.js';
 import { publicationBlock } from '../core/verdict.js';
-import { discoverTestCases } from '../core/runner.js';
+import { CaseSelectionError, iterationCount, iterationPlan, testCaseForIteration } from '../core/iterations.js';
+import { approvalDigest, discoverTestCases, selectCases } from '../core/runner.js';
 import { parameterSuggestions } from '../core/suggestions.js';
 import { CaseSync } from './case-sync.js';
 import { resolveCaseDir, TestCaseFileError, TestCaseFiles } from '../testing/store.js';
@@ -106,6 +107,7 @@ export interface ToolActionApproval {
   profile: string | null;
   /** For `switch`: the environment in use until now. */
   from?: string | null;
+  review?: { digest: string; diagnostic: boolean; actions: string[]; provider: string };
   environment?: { url: string; company: string };
   /** The company each case runs in, when it is known: its own, else the environment's. */
   legalEntities?: Array<{ company: string; cases: string[] }>;
@@ -116,6 +118,36 @@ export interface ToolActionApproval {
   runId?: string;
   plan?: string;
   devops?: { organization: string; project: string };
+}
+
+/** Build the complete, sanitized native prompt before requesting user approval. */
+export function toolActionDetail(action: ToolActionApproval): string | undefined {
+  const companies = action.legalEntities?.length ? action.legalEntities : undefined;
+  const details = [
+    ...(action.review ? [
+      action.review.diagnostic ? 'Diagnostic run with authenticated reads' : 'Live run with authenticated access',
+      'Business data may be sent to ' + action.review.provider,
+      'Case digest ' + action.review.digest,
+    ] : []),
+    ...(action.devops ? [action.devops.organization + ' / ' + action.devops.project] : []),
+    ...(action.kind === 'switch' ? [`In use now: ${action.from || 'None selected'}`] : []),
+    `${action.kind === 'switch' ? 'New environment' : 'Environment'}: ${action.profile || 'None selected'}`,
+    ...(action.environment ? [`F&O address: ${action.environment.url}`] : []),
+    ...(companies?.length === 1 ? [`Legal entity: ${companies[0].company}`] : []),
+    ...(companies && companies.length > 1 ? companies.map((c) => `Legal entity ${c.company}: ${c.cases.join(', ')}`) : []),
+    ...(action.environment && !companies ? [`Legal entity: ${action.environment.company}`] : []),
+    ...(action.source?.type === 'local' ? [`Cases folder: ${action.source.folder}`] : []),
+    ...(action.source?.type === 'devops' ? [`DevOps plan/suite: ${action.source.plan || 'default'} / ${action.source.suite || 'default'}`] : []),
+    ...(action.cases?.length ? [`Cases: ${action.cases.join(', ')}`] : []),
+    ...(action.casePoints?.length ? [`Selected test points (case:point): ${action.casePoints.join(', ')}`] : []),
+    ...(action.caseRows?.length ? [`Selected data rows (case:row): ${action.caseRows.join(', ')}`] : []),
+    ...(action.runId ? [`Saved run: ${action.runId}`] : []),
+    ...(action.review?.actions ?? []),
+    ...(action.plan ? [`Upload plan: ${action.plan}`] : []),
+  ];
+  const lines = details.map(line => line.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]+/gu, ' '));
+  const detail = lines.join('\n');
+  return action.review && (detail.length > 1800 || lines.length > 28) ? undefined : detail;
 }
 
 export interface UiServerOptions {
@@ -140,7 +172,7 @@ export interface UiServerOptions {
   modelLister?: (cfg: AppConfig) => Promise<ModelListing>;
   /** Builds the Azure DevOps client for the profile in use (test plans and suites). Tests pass a fake. */
   devopsClient?: (cfg: AppConfig) => Pick<AzureDevOpsClient, 'listPlans' | 'listSuites'>;
-  /** Native, non-model approval for live chat runs/reruns and uploads. Without it those tool actions are denied. */
+  /** Native, non-model approval for chat runs/reruns and uploads. Without it those tool actions are denied. */
   approveToolAction?: (action: ToolActionApproval) => Promise<boolean>;
   /** Conversation persistence. Defaults to private per-user JSON storage in the agent home. */
   chatRepository?: ChatRepository;
@@ -399,6 +431,14 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     for (const wake of [...settleWaiters]) wake();
     broadcast('status', { ...publicRun(state), settled: true, savedAs: state.savedAs });
   };
+  // Hold the same slot as profile switches while reading the request and saving
+  // settings. A run must never start approval halfway through a settings change.
+  async function saveSettings<T>(save: () => Promise<T>): Promise<T> {
+    if (jobBusy()) throw new ProfileError('Wait for the current job before changing settings.', 409);
+    switching = true;
+    try { return await save(); } finally { switching = false; }
+  }
+
   /** Claim the slot before the first await, including source lookup and native approval. */
   async function reservedJob(kind: RunState['kind'], action: (state: RunState) => Promise<StartResult>): Promise<StartResult> {
     if (jobBusy()) return { error: 'A run is already in progress', busy: true };
@@ -495,7 +535,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     if (body.dryRun === true) args.push('--dry-run');
     if (body.allIterations === true) args.push('--all-iterations');
     args.push('--fail-on', 'failed,blocked');
-    return { args, cases: caseIds, source, profileId: body.profileId, needsApproval: fromTools && !body.dryRun };
+    return { args, cases: caseIds, source, profileId: body.profileId, needsApproval: fromTools };
   }
 
   async function configForProfile(profile: string | undefined): Promise<AppConfig> {
@@ -508,16 +548,32 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     const active = await currentProfile(request.profileId);
     state.profile = active;
     state.args = args;
+    let digest: string | undefined;
     if (request.needsApproval) {
-      if (!opts.approveToolAction) return { error: 'A native approval is required for live chat runs. Start this run from Tests instead.', status: 403 };
-      const cfg = await configForProfile(active);
-      if (!active || !cfg.D365_BASE_URL) return { error: 'Choose an environment with an F&O address before starting a live chat run.' };
+      if (!opts.approveToolAction) return { error: 'A native approval is required for chat runs. Start this run from Tests instead.', status: 403 };
+      const profileId = active ? await store.idOf(active) : undefined;
+      const profile = await configForProfile(active);
+      // Match load-env: a shared file replaces all legacy model settings. In its
+      // absence the profile supplies them, with process overrides already applied.
+      const model = existsSync(aiFile(opts.home)) ? await modelConfig() : profile;
+      const cfg = {
+        ...profile, PROFILE_ID: profileId, LLM_PROVIDER: model.LLM_PROVIDER,
+        LLM_API_FORMAT: model.LLM_API_FORMAT, ANTHROPIC_BASE_URL: model.ANTHROPIC_BASE_URL, LLM_MODEL: model.LLM_MODEL,
+      };
+      const endpoint = cfg.ANTHROPIC_BASE_URL || ANTHROPIC_DEFAULT_BASE_URL;
+      if (!isAllowedApiUrl(endpoint)) return { error: 'Check the model endpoint in Settings before running.' };
+      const address = new URL(endpoint);
+      if (address.username || address.password || address.search || address.hash) {
+        return { error: 'Use a model endpoint without embedded credentials, query or fragment before running from Chat.' };
+      }
+      const provider = cfg.LLM_API_FORMAT + ' at ' + address.href;
+      if (!active || !cfg.D365_BASE_URL) return { error: 'Choose an environment with an F&O address before starting a chat run.' };
       if (source.type === 'devops') {
         source.plan ||= cfg.AZDO_TEST_PLAN_ID;
         source.suite ||= cfg.AZDO_TEST_SUITE_ID;
       }
       const available = source.type === 'local'
-        ? (await caseFiles.list(source.folder)).filter((c) => !c.error)
+        ? await caseFiles.approvalCases(source.folder, !request.cases.length)
         : await discoverTestCases(cfg, source);
       const known = new Set(available.map((c) => c.id));
       const cases = request.cases.length ? request.cases : [...known];
@@ -529,17 +585,48 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         if (!byCompany.get(company)?.includes(c.id)) byCompany.set(company, [...(byCompany.get(company) ?? []), c.id]);
       }
       const casePoints = args.flatMap((arg, i) => arg === '--case-point' ? [args[i + 1]] : []);
-      const approved = await opts.approveToolAction({
+      const selected = selectCases(available, { caseId: cases.join(',') });
+      const diagnostic = args.includes('--dry-run');
+      digest = approvalDigest(cfg, selected, diagnostic);
+      const actions: string[] = [];
+      let reviewLength = provider.length;
+      const tooLarge = 'The complete review does not fit in the approval dialog. Select fewer cases or shorten the steps.';
+      try {
+        for (const { tc, rows } of iterationPlan(selected, { caseRows: rerun?.caseRows, allIterations: args.includes('--all-iterations') })) {
+          for (const row of rows) {
+            const label = tc.id + (iterationCount(tc) > 1 ? ' row ' + (row + 1) : '');
+            const reviewed = testCaseForIteration(tc, row);
+            const show = (value: string): void => {
+              const line = (label + ' — ' + value).replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]+/gu, ' ');
+              reviewLength += line.length + 1;
+              if (actions.length >= 16 || reviewLength > 1200) throw new CaseSelectionError(tooLarge);
+              actions.push(line);
+            };
+            if (reviewed.preconditions) show('Preconditions: ' + reviewed.preconditions);
+            for (const step of reviewed.steps) {
+              show(step.action);
+              if (step.expected) show('Expected: ' + step.expected);
+            }
+          }
+        }
+      } catch (error) {
+        if (error instanceof CaseSelectionError) return { error: error.message };
+        throw error;
+      }
+      const action: ToolActionApproval = {
+        review: { digest, diagnostic, actions, provider },
         ...(casePoints.length ? { casePoints } : {}),
         kind: rerun ? 'rerun' : 'run', profile: active, environment: { url: cfg.D365_BASE_URL, company: cfg.D365_COMPANY },
         legalEntities: [...byCompany].map(([company, ids]) => ({ company, cases: ids })),
         source, cases, ...(rerun ? { runId: rerun.id } : {}), ...(rerun?.caseRows.length ? { caseRows: rerun.caseRows } : {}),
-      });
-      if (!approved) return { error: 'The live run was not approved.', status: 403 };
+      };
+      if (toolActionDetail(action) === undefined) return { error: tooLarge };
+      const approved = await opts.approveToolAction(action);
+      if (!approved) return { error: 'The run was not approved.', status: 403 };
       // Bind an "all cases" approval to the exact selection shown in the native dialog.
       if (!request.cases.length) args.push('--case', cases.join(','));
     }
-    return startCli(state, args, active);
+    return startCli(state, args, active, undefined, digest);
   }
 
   async function startRun(body: Record<string, unknown>, fromTools = false): Promise<StartResult> {
@@ -630,6 +717,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     args: string[],
     active: string | undefined,
     onDone?: (state: RunState) => Promise<void>,
+    digest?: string,
   ): Promise<StartResult> {
     if (active) await store.idOf(active); // older profiles get their id (and report folder) before the run reads the file
     const env = await commandEnv(active);
@@ -645,6 +733,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     if (state.stopRequested) return { error: 'The job was stopped before it started.' };
     state.profile = active;
     state.args = args;
+    if (digest) env.D365FO_APPROVED_CASES = digest;
+    else delete env.D365FO_APPROVED_CASES;
     state.phase = 'running';
     const kind = state.kind;
     const push = (line: string): void => {
@@ -1163,11 +1253,13 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         return send(res, 200, { active: (await store.getActive()) ?? null });
       }
       if (method === 'POST' && url.pathname === '/api/profiles') {
-        if (jobBusy()) return send(res, 409, { error: 'Wait for the current job before changing environments.' });
-        const body = await readJson(req);
-        const name = String(body.name ?? '');
-        if (typeof body.copyFrom === 'string' && body.copyFrom) await store.duplicate(body.copyFrom, name);
-        else await store.write(name, body.entries ?? [], 'create');
+        const name = await saveSettings(async () => {
+          const body = await readJson(req);
+          const target = String(body.name ?? '');
+          if (typeof body.copyFrom === 'string' && body.copyFrom) await store.duplicate(body.copyFrom, target);
+          else await store.write(target, body.entries ?? [], 'create');
+          return target;
+        });
         return send(res, 201, { name });
       }
       const m = /^\/api\/profiles\/([^/]+)(\/check|\/devops-login|\/session-login|\/d365-data-login)?$/.exec(url.pathname);
@@ -1185,16 +1277,19 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         }
         if (!m[2] && method === 'GET') return send(res, 200, { name, id: await store.idOf(name), entries: await store.read(name) });
         if (!m[2] && method === 'PUT') {
-          const { cleared } = await store.write(name, (await readJson(req)).entries, 'replace');
+          const { cleared } = await saveSettings(async () => store.write(name, (await readJson(req)).entries, 'replace'));
           return send(res, 200, { name, cleared });
         }
         if (!m[2] && method === 'PATCH') {
-          const to = String((await readJson(req)).name ?? '');
-          await store.rename(name, to);
+          const to = await saveSettings(async () => {
+            const target = String((await readJson(req)).name ?? '');
+            await store.rename(name, target);
+            return target;
+          });
           return send(res, 200, { name: to });
         }
         if (!m[2] && method === 'DELETE') {
-          await store.delete(name);
+          await saveSettings(() => store.delete(name));
           return send(res, 200, { deleted: name });
         }
       }
@@ -1202,7 +1297,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
         if (method === 'GET') return send(res, 200, { entries: await ai.read() });
         if (method === 'PUT') {
           if (jobBusy()) return send(res, 409, { error: 'Wait for the current run before changing the AI connection.' });
-          await ai.write((await readJson(req)).entries);
+          await saveSettings(async () => ai.write((await readJson(req)).entries));
           return send(res, 200, { saved: true });
         }
       }

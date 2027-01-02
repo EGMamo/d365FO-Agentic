@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, open, readFile, readdir, rm, unlink, writeFile } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { executeTestRun, resolveRunSource, runCases, selectCases, unknownCaseIds } from './runner.js';
+import { approvalDigest, discoverTestCases, executeTestRun, resolveRunSource, runCases, selectCases, unknownCaseIds } from './runner.js';
 import { RunArchive } from '../reporting/archive.js';
 import { REPORT_FILES } from '../ui/history.js';
 import { parseConfig } from '../config/index.js';
@@ -65,6 +65,37 @@ describe('runCases', () => {
     assert.deepEqual(resolveRunSource(cfg, {}), { source: 'devops', plan: '100', suite: '200' });
     assert.deepEqual(resolveRunSource(cfg, { suite: '300' }), { source: 'devops', plan: '100', suite: '300' });
     assert.deepEqual(resolveRunSource(cfg, { local: '.' }), { source: 'local', local: process.cwd() });
+  });
+
+  it('checks the reviewed cases, environment and mode before provider setup or report writes', async (t) => {
+    const local = await mkdtemp(join(tmpdir(), 'reviewed-cases-'));
+    const previous = process.env.D365FO_APPROVED_CASES;
+    t.after(async () => {
+      if (previous === undefined) delete process.env.D365FO_APPROVED_CASES;
+      else process.env.D365FO_APPROVED_CASES = previous;
+      await rm(local, { recursive: true, force: true });
+    });
+    const cfg = parseConfig({ D365_BASE_URL: 'https://demo.sandbox.operations.dynamics.com', D365_COMPANY: 'USMF',
+      REPORT_DIR: join(local, 'reports'), AGENT_REPLAY_FIRST: 'true' });
+    const write = (action: string) => writeFile(join(local, 'one.json'), JSON.stringify({ id: 'A', title: 'One', steps: [{ action }] }));
+    await write('Read');
+    const selection = await discoverTestCases(cfg, { local });
+    const digest = approvalDigest(cfg, selection, false);
+    process.env.D365FO_APPROVED_CASES = digest;
+    // An unchanged selection reaches normal provider validation.
+    await assert.rejects(executeTestRun(cfg, { local }), /API key or token/);
+    await assert.rejects(executeTestRun(cfg, { local, dryRun: true }), /changed after approval/);
+    await assert.rejects(executeTestRun({ ...cfg, D365_COMPANY: 'GBSI' }, { local }), /changed after approval/);
+    await assert.rejects(executeTestRun({ ...cfg, PROFILE_ID: 'changed01' }, { local }), /changed after approval/);
+    await assert.rejects(executeTestRun({ ...cfg, ANTHROPIC_BASE_URL: 'https://changed.example' }, { local }), /changed after approval/);
+    await assert.rejects(executeTestRun({ ...cfg, LLM_API_FORMAT: 'openai' }, { local }), /changed after approval/);
+    const withData = selection.map(tc => ({ ...tc, parameterData: [{ names: ['Account'], rows: [{ Account: 'One' }] }] }));
+    process.env.D365FO_APPROVED_CASES = approvalDigest(cfg, withData, false);
+    await assert.rejects(executeTestRun(cfg, { local }), /changed after approval/);
+    process.env.D365FO_APPROVED_CASES = digest;
+    await write('Edit');
+    await assert.rejects(executeTestRun(cfg, { local }), /changed after approval/);
+    assert.ok(!(await readdir(local)).includes('reports'));
   });
 
   it('refuses incomplete directory or explicit selections before provider setup or report writes', async (t) => {

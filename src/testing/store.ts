@@ -203,6 +203,26 @@ export class TestCaseFiles {
     try { return await handle.readFile('utf8'); } finally { await handle.close(); }
   }
 
+  /** Use the same guarded reads, parser and duplicate policy for a native approval as for the picker. */
+  async approvalCases(dir: string, wholeFolder: boolean): Promise<TestCase[]> {
+    const cases: TestCase[] = [];
+    const files = await this.directory(dir).then(caseFileNames).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const file of files) {
+      const raw = await this.readFile(dir, file);
+      try {
+        cases.push({ ...parseCaseFile(file, raw), source: 'local' });
+      } catch (error) {
+        if (!(error instanceof TestCaseFileError) || wholeFolder) throw error;
+      }
+    }
+    const duplicates = duplicateCaseIds(cases);
+    if (wholeFolder && duplicates.size) throw new TestCaseFileError('Duplicate case IDs. Select valid cases or fix the folder.');
+    return cases.filter(tc => !duplicates.has(tc.id));
+  }
+
   async list(dir: string): Promise<TestCaseFileSummary[]> {
     resolveCaseDir(this.root, dir);
     let names: string[];

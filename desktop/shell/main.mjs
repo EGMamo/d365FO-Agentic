@@ -161,28 +161,19 @@ const TOOL_ACTIONS = {
   stop: ['Allow Chat to stop the job in progress?', 'Stop'],
 };
 
-async function approveToolAction(action) {
+async function approveToolAction(action, detail) {
   if (quitting || !win || win.isDestroyed() || !Object.hasOwn(TOOL_ACTIONS, action.kind)) return false;
   const [message, button] = TOOL_ACTIONS[action.kind];
-  const companies = action.legalEntities?.length ? action.legalEntities : undefined;
-  const details = [
-    ...(action.kind === 'switch' ? [`In use now: ${action.from || 'None selected'}`] : []),
-    `${action.kind === 'switch' ? 'New environment' : 'Environment'}: ${action.profile || 'None selected'}`,
-    ...(action.environment ? [`F&O address: ${action.environment.url}`] : []),
-    ...(companies?.length === 1 ? [`Legal entity: ${companies[0].company}`] : []),
-    ...(companies?.length > 1 ? companies.map((c) => `Legal entity ${c.company}: ${c.cases.join(', ')}`) : []),
-    ...(action.environment && !companies ? [`Legal entity: ${action.environment.company}`] : []),
-    ...(action.source?.type === 'local' ? [`Cases folder: ${action.source.folder}`] : []),
-    ...(action.source?.type === 'devops' ? [`DevOps plan/suite: ${action.source.plan || 'default'} / ${action.source.suite || 'default'}`] : []),
-    ...(action.cases?.length ? [`Cases: ${action.cases.join(', ')}`] : []),
-    ...(action.casePoints?.length ? [`Selected test points (case:point): ${action.casePoints.join(', ')}`] : []),
-    ...(action.caseRows?.length ? [`Selected data rows (case:row): ${action.caseRows.join(', ')}`] : []),
-    ...(action.runId ? [`Saved run: ${action.runId}`] : []),
-    ...(action.plan ? [`Upload plan: ${action.plan}`] : []),
-  ];
+  if (detail === undefined) {
+    await dialog.showMessageBox(win, {
+      type: 'warning', buttons: ['Close'], message: 'The review is too long to display in full.',
+      detail: 'Select fewer cases or shorten the steps and try again.',
+    });
+    return false;
+  }
   const result = await dialog.showMessageBox(win, {
     type: 'question', buttons: ['Cancel', button], defaultId: 0, cancelId: 0,
-    message, detail: details.join('\n'), noLink: true,
+    message, detail, noLink: true,
   });
   return !quitting && result.response === 1;
 }
@@ -253,7 +244,7 @@ async function main() {
   // Child processes inherit HTTPS_PROXY/NO_PROXY and run the same setup in the CLI.
   const setup = network.configureNetwork();
   for (const note of setup.notes) console.warn(`[network] ${note}`);
-  const { startUiServer } = await lib('ui/server.js');
+  const { startUiServer, toolActionDetail } = await lib('ui/server.js');
   const { agentHome } = await lib('profiles/paths.js');
   const home = agentHome();
   const { environmentForChild } = await lib('config/load-env.js');
@@ -263,7 +254,7 @@ async function main() {
     home,
     root,
     childEnv,
-    approveToolAction,
+    approveToolAction: action => approveToolAction(action, toolActionDetail(action)),
     secretCipher: await secretCipher(),
   });
   await appView.webContents.loadURL(ui.openUrl);
