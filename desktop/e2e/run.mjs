@@ -114,11 +114,11 @@ const findPage = (what, ms, test) =>
   });
 const shot = (page, name) => page.screenshot({ path: join(shots, `${name}.png`) }).catch((e) => console.log(`(screenshot ${name} failed: ${e.message})`));
 
-/** Calls the settings app's API from inside its own page, so the session cookie and origin checks apply as for a user. */
+/** Calls the settings app's API from inside its own page, so the session header and origin checks apply as for a user. */
 const api = (page, path, method = 'GET', body) =>
   page.evaluate(
     async ([path, method, body]) => {
-      const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'd365fo-ui' }, body: body === undefined ? undefined : JSON.stringify(body) });
+      const r = await fetch(path, { method, mode: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'd365fo-ui', Authorization: 'Bearer ' + sessionStorage.getItem('d365fo.ui') }, body: body === undefined ? undefined : JSON.stringify(body) });
       const text = await r.text();
       let json;
       try {
@@ -265,6 +265,39 @@ try {
       }
       const name = await until('the strip to show the e2e profile', 10_000, async () => ((await rail.textContent('#pname'))?.trim() === 'e2e' ? 'e2e' : undefined));
       return `${tabs.join(', ')}; strip shows profile ${name}`;
+    });
+
+    await check('Results opens a ticketed HTML report in an isolated Electron window', async () => {
+      const { activeId } = expectStatus(await api(settings, '/api/state'), 200);
+      if (!activeId) throw new Error('Missing active profile for the report fixture.');
+      const id = '20260101-120000-1';
+      const dir = join(workspace, 'reports', activeId, 'history', id);
+      mkdirSync(dir, { recursive: true });
+      try {
+        writeFileSync(join(dir, 'meta.json'), JSON.stringify({
+          id, profileId: activeId, profile: 'e2e', mode: 'dry-run', args: ['run', '--dry-run'],
+          startedAt: new Date().toISOString(), status: 'passed', totals: { total: 1, passed: 1, failed: 0, blocked: 0, skipped: 0 },
+        }));
+        writeFileSync(join(dir, 'results.json'), JSON.stringify([
+          { testCaseId: 'TC-REPORT', title: 'Report fixture', steps: [], outcome: 'passed' },
+        ]));
+        writeFileSync(join(dir, 'report.html'), '<p>Electron report fixture TC-REPORT</p>');
+        await rail.click('button[data-id="results"]');
+        await settings.getByRole('button', { name: 'HTML report', exact: true }).click({ timeout: 15000 });
+        const popup = await findPage('the selected report', 15000, async p => {
+          const url = new URL(p.url());
+          return url.origin === new URL(settings.url()).origin && url.pathname === '/report'
+            && url.searchParams.get('run') === id && !!url.searchParams.get('ticket');
+        });
+        try {
+          await popup.getByText('Electron report fixture TC-REPORT', { exact: true }).waitFor({ timeout: 10000 });
+          if (!await popup.evaluate(() => window.opener === null)) throw new Error('The report window retained an opener.');
+        } finally { await popup.close(); }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        await rail.click('button[data-id="settings"]');
+      }
+      return 'Verified the selected report content and opener isolation';
     });
 
     if (creds) {

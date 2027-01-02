@@ -41,14 +41,13 @@ import { JsonChatRepository } from './chat/store.js';
 import type { ChatRepository } from './chat/types.js';
 
 /**
- * Local web UI for managing profiles. It binds to the loopback interface only and is meant to be opened from the
- * desktop app or `npm run ui`. Three checks keep other web pages and other local users away from the secrets it manages:
- * the Host header must be this server (blocks DNS rebinding), writes must come from this page (Origin and a custom
- * header, blocks cross-site forms) and every request needs the per-machine token held in a cookie.
- * Optional OpenAPI integration routes under /tools are the exception: they take a bearer token instead (see tools.ts).
+ * The UI binds to loopback and checks the Host header. The app shell, report placeholder,
+ * static assets and health check are public. Protected UI requests use a fresh bearer token
+ * for each server start. Reports, downloads and the event stream also accept a single-use
+ * ticket for one exact GET. Writes require the UI header and reject foreign origins.
+ * The optional tool API uses a separate credential and rejects requests with an Origin.
  */
 export const DEFAULT_PORT = 4365;
-const COOKIE = 'd365fo_ui';
 const MAX_BODY = 256 * 1024;
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
 const MAX_LINES = 5000;
@@ -61,6 +60,7 @@ const STATIC_ASSETS: Record<string, string> = {
   'settings.js': 'text/javascript; charset=utf-8',
   'sync.js': 'text/javascript; charset=utf-8',
   'tests.js': 'text/javascript; charset=utf-8',
+  'opening-report.js': 'text/javascript; charset=utf-8',
   'results.js': 'text/javascript; charset=utf-8',
   'chat.css': 'text/css; charset=utf-8',
   'chat.js': 'text/javascript; charset=utf-8',
@@ -197,7 +197,7 @@ export interface RunningUi {
   port: number;
   token: string;
   url: string;
-  /** The URL that signs the browser in (sets the cookie) and then lands on the app. */
+  /** The URL that signs the browser in (fragment bootstrap) and then lands on the app. */
   openUrl: string;
   /** Bearer token for the optional OpenAPI integration endpoint at `<url>tools`. */
   toolToken: string;
@@ -236,28 +236,12 @@ const same = (a: string, b: string): boolean => {
   return left.length === right.length && timingSafeEqual(left, right);
 };
 
-function cookieValue(req: IncomingMessage): string {
-  const header = req.headers.cookie ?? '';
-  for (const part of header.split(';')) {
-    const [k, ...v] = part.trim().split('=');
-    if (k === COOKIE) {
-      try {
-        return decodeURIComponent(v.join('='));
-      } catch {
-        // Malformed credentials are unauthenticated, not server errors.
-        return '';
-      }
-    }
-  }
-  return '';
-}
-
 /** The app page loads its scripts from files, so no inline script may run there. Inline styles stay: the page uses style attributes. */
 const APP_POLICY = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 /**
  * A saved report holds text from the system under test and from the model. It is escaped when written, but the file
  * can also be edited or replaced on disk, so it is shown as a document with no origin: no scripts, no requests, no
- * access to the app's cookie-protected API.
+ * access to the app's token-protected API.
  */
 const REPORT_POLICY = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -358,7 +342,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
   for (const problem of [...await ai.protectAll(), ...await store.protectAll(), ...await protectStoredSecrets(opts.home, secrets)]) console.warn(`[settings] ${problem}`);
   /** A command the app started may have written a renewed data-access sign-in as plain text: encrypt it again. */
   const protectAgain = (): Promise<void> => protectStoredSecrets(opts.home, secrets).then((problems) => { for (const p of problems) console.warn(`[settings] ${p}`); }, (e: Error) => console.warn(`[settings] ${e.message}`));
-  // New at each start, so an address or cookie from an earlier one opens nothing.
+  // New at each start, so an address or token from an earlier one opens nothing.
   const token = randomBytes(24).toString('hex');
   const toolToken = await loadOrCreateToolToken(opts.home);
   const host = opts.host ?? '127.0.0.1';
@@ -1190,6 +1174,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     return tsend(res, 404, { error: 'Not found.' });
   }
 
+  // Browser APIs that cannot set headers get a single-use grant for an exact read, never the UI token.
+  const tickets = new Map<string, { path: string; expires: number }>();
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method0 = req.method ?? 'GET';
     const path0 = (req.url ?? '/').split('?')[0];
@@ -1206,19 +1192,30 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     if (hostHeader !== `127.0.0.1:${port}` && hostHeader !== `localhost:${port}`) return send(res, 403, { error: 'Unexpected Host header.' });
     const url = new URL(req.url ?? '/', `http://${hostHeader}`);
     const method = req.method ?? 'GET';
-    // Chat uses the same cookie-authenticated app API as Tests/Results; there is no second model protocol bridge.
-
-    if (method === 'GET' && url.pathname === '/' && url.searchParams.has('token')) {
-      if (!same(url.searchParams.get('token') ?? '', token)) return send(res, 403, { error: 'Wrong token.' });
-      return send(res, 302, '', { Location: '/', 'Set-Cookie': `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict` });
+    if (url.searchParams.has('token')) return send(res, 403, { error: 'Use the current app link.' });
+    if (method === 'GET' && url.pathname === '/opening-report') {
+      return send(res, 200, '<!doctype html><meta charset="utf-8"><title>Opening report</title><p>Opening report…</p><script src="/opening-report.js"></script>');
     }
     if (url.pathname === '/api/health') {
       const challenge = url.searchParams.get('challenge') ?? '';
-      return send(res, 200, { app: 'd365fo-agent-ui', ...(/^[0-9a-f]{32,128}$/.test(challenge) ? { proof: healthProof(token, challenge, port) } : {}) });
+      return send(res, 200, { app: 'd365fo-agent-ui', uiAuth: 'fragment', ...(/^[0-9a-f]{32,128}$/.test(challenge) ? { proof: healthProof(token, challenge, port) } : {}) });
     }
 
-    if (!same(cookieValue(req), token)) {
-      return send(res, 403, '<!doctype html><meta charset="utf-8"><title>D365FO Agent</title><body style="font:16px system-ui;margin:3rem"><h2>Open this from the app</h2><p>Use the D365FO Agent desktop app, or run <code>npm run ui</code>.</p>');
+    const assetName = url.pathname.slice(1);
+    const publicAsset = method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html' || Object.hasOwn(STATIC_ASSETS, assetName));
+    const ticket = url.searchParams.get('ticket') ?? '';
+    const grant = tickets.get(ticket);
+    if (grant) tickets.delete(ticket);
+    url.searchParams.delete('ticket');
+    const allowedRead = method === 'GET' && grant && grant.expires > Date.now() && grant.path === url.pathname + url.search;
+    if (!publicAsset && !allowedRead && !same(req.headers.authorization ?? '', 'Bearer ' + token)) {
+      if (ticket) {
+        const error = url.pathname === '/api/run/events'
+          ? 'This event link has expired or was used. Reconnect to get a new link.'
+          : 'This link has expired or was used. Reopen the report or download from Results.';
+        return send(res, 403, { code: 'UI_READ_TICKET_INVALID', error });
+      }
+      return send(res, 403, { code: 'UI_SIGN_IN_REQUIRED', error: 'Open the current link from the app.' });
     }
     if (method !== 'GET') {
       const origin = req.headers.origin;
@@ -1226,6 +1223,18 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     }
 
     try {
+      if (method === 'POST' && url.pathname === '/api/read-ticket') {
+        const { path } = await readJson(req);
+        if (typeof path !== 'string' || !/^(?:\/api\/run\/events|(?:\/report|\/download\/results\.(?:json|junit\.xml))(?:\?run=[\w-]+)?)$/.test(path)) {
+          return send(res, 400, { error: 'Unsupported read.' });
+        }
+        const now = Date.now();
+        for (const [key, item] of tickets) if (item.expires <= now) tickets.delete(key);
+        if (tickets.size >= 128) return send(res, 429, { error: 'Too many pending reads.' });
+        const key = randomBytes(24).toString('hex');
+        tickets.set(key, { path, expires: now + 30_000 });
+        return send(res, 200, { ticket: key });
+      }
       if (method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
         return send(res, 200, (await asset('index.html')).toString('utf8'));
       }
@@ -1496,7 +1505,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<RunningUi> {
     port,
     token,
     url,
-    openUrl: `${url}?token=${token}`,
+    openUrl: `${url}#token=${token}`,
     toolToken,
     close: async () => {
       // A run in progress gets SIGTERM and time to mark its case interrupted and write its partial reports
@@ -1524,11 +1533,14 @@ export async function findRunningUi(home: string): Promise<string | undefined> {
     if (!token || !Number.isInteger(port)) return undefined;
     const challenge = randomBytes(32).toString('hex');
     const res = await fetch(`http://127.0.0.1:${port}/api/health?challenge=${challenge}`, { signal: AbortSignal.timeout(1500), redirect: 'error' });
-    const { proof } = (await res.json()) as { proof?: unknown };
-    return typeof proof === 'string' && same(proof, healthProof(token, challenge, port)) ? `http://127.0.0.1:${port}/?token=${token}` : undefined;
+    const { proof, uiAuth } = (await res.json()) as { proof?: unknown; uiAuth?: unknown };
+    if (!res.ok || typeof proof !== 'string' || !same(proof, healthProof(token, challenge, port))) return undefined;
+    if (uiAuth === 'fragment') return `http://127.0.0.1:${port}/#token=${token}`;
   } catch {
     return undefined;
   }
+  // A verified older server only accepts a query-string credential. Never send one or start a competing server.
+  throw new ProfileError('An older settings app is running. Close it and run the ui command again to sign in securely.');
 }
 
 export const webAssetsPresent = (): boolean => existsSync(join(WEB_DIR, 'index.html'));

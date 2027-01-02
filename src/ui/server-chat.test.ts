@@ -13,7 +13,7 @@ const answer = (text: string, toolCalls: LlmCompleteResponse['toolCalls'] = []):
 async function api(ui: RunningUi, method: string, path: string, body?: unknown): Promise<Response> {
   return fetch(new URL(path, ui.url), {
     method,
-    headers: { cookie: `d365fo_ui=${ui.token}`, 'x-requested-with': 'd365fo-ui', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    headers: { authorization: `Bearer ${ui.token}`, 'x-requested-with': 'd365fo-ui', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }

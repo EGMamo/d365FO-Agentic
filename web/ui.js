@@ -1,4 +1,42 @@
 // @ts-check
+// The fragment is never sent in HTTP requests. Storage is scoped to this tab and origin, including the port.
+// Keep the current tab usable if private browsing blocks storage. A successful
+// write permits reloads, while an in-memory sign-in lasts only for this document.
+let memoryToken = null;
+let memoryOnly = false;
+export function uiToken() {
+  if (!memoryOnly) {
+    try { return sessionStorage.getItem('d365fo.ui'); }
+    catch { memoryOnly = true; }
+  }
+  return memoryToken;
+}
+export function clearUiToken() {
+  memoryToken = null;
+  try { sessionStorage.removeItem('d365fo.ui'); }
+  catch { memoryOnly = true; }
+}
+function consumeToken() {
+  const token = new URLSearchParams(location.hash.slice(1)).get('token');
+  if (!token) return false;
+  memoryToken = token;
+  try {
+    sessionStorage.setItem('d365fo.ui', token);
+    memoryOnly = sessionStorage.getItem('d365fo.ui') !== token;
+  } catch { memoryOnly = true; }
+  history.replaceState(null, '', location.pathname + location.search);
+  return true;
+}
+consumeToken();
+window.addEventListener('hashchange', () => {
+  if (consumeToken()) window.dispatchEvent(new Event('ui-sign-in'));
+});
+
+export async function readLink(path) {
+  const { ticket } = await api('/api/read-ticket', 'POST', { path });
+  return path + (path.includes('?') ? '&' : '?') + 'ticket=' + ticket;
+}
+
 /** @param {string} id @returns {PageElement} */
 export const $ = (id) => /** @type {PageElement} */ (document.getElementById(id));
 export const el = (tag, props = {}, ...children) => {
@@ -101,16 +139,21 @@ export const promptText = (message, initial = '', action = 'Continue') => questi
 
 export async function api(path, method = 'GET', body) {
   let res;
+  const token = uiToken();
   try {
     res = await fetch(path, {
       method,
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'd365fo-ui' },
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'd365fo-ui', Authorization: 'Bearer ' + token },
+      mode: 'same-origin', redirect: 'error',
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
     throw new Error('The app could not be reached. Your entries are kept; check that the app is still running.');
   }
   const data = await res.json().catch(() => null);
+  if (res.status === 403 && data?.code === 'UI_SIGN_IN_REQUIRED' && token === uiToken()) {
+    window.dispatchEvent(new Event('ui-expired'));
+  }
   if (!res.ok) throw new Error(data?.error?.message || data?.error || data?.detail || `Request failed (${res.status}).`);
   return data;
 }
