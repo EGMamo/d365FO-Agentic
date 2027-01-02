@@ -15,6 +15,7 @@ type OData = Pick<ODataClient, 'query'>;
  * Wrap the run's providers with `llm`, `mcp` and `odata`, then call `capture` when the case ends.
  */
 export class EvalRecorder {
+  private liveBrowser = false;
   private events: EvalEvent[] = [];
   private tools = new Map<string, McpToolDescriptor[]>();
   private toolsListedAt = new Map<string, number>();
@@ -47,11 +48,13 @@ export class EvalRecorder {
   }
 
   mcp(inner: McpTools): McpTools {
+    this.liveBrowser = Boolean(inner.liveBrowser);
     const tools = this.tools;
     const listedAt = this.toolsListedAt;
     const elapsed = () => this.now() - this.startedAt;
     const push = (e: EvalEvent) => this.push(e);
     return {
+      liveBrowser: inner.liveBrowser,
       async listTools(server, signal) {
         const list = await inner.listTools(server, signal);
         tools.set(server, structuredClone(list));
@@ -104,6 +107,7 @@ export class EvalRecorder {
       testCase: structuredClone(tc),
       config: behaviourConfig(cfg),
       mcpServers: [...mcpServers],
+      ...(this.liveBrowser ? { liveBrowser: true } : {}),
       tools: Object.fromEntries(this.tools),
       toolsListedAt: Object.fromEntries(this.toolsListedAt),
       ...(menuItems ? { menuItems } : {}),

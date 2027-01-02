@@ -160,9 +160,11 @@ export function checkNavigation(cfg: EnvCfg, rawUrl: string, legalEntity: string
       : `navigation to '${host}' is not allowed; only the configured F&O host is permitted`;
   }
   if (host === base) {
-    const cmp = url.searchParams.get('cmp');
-    if (cmp && legalEntity && cmp.toLowerCase() !== legalEntity.toLowerCase()) {
-      return `the URL selects company '${cmp}', but this test is restricted to legal entity '${legalEntity}'`;
+    for (const [key, cmp] of url.searchParams) {
+      if (key.toLowerCase() !== 'cmp' || !legalEntity) continue;
+      if (cmp.toLowerCase() !== legalEntity.toLowerCase()) {
+        return `the URL selects company '${cmp}', but this test is restricted to legal entity '${legalEntity}'`;
+      }
     }
   }
   return undefined;

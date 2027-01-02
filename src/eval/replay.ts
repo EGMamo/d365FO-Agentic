@@ -147,8 +147,9 @@ class RecordedRun {
     };
   }
 
-  mcp(): McpTools {
+  mcp(liveBrowser = false): McpTools {
     return {
+      liveBrowser,
       listTools: async (server) => {
         // The case's time budget starts after tool discovery, as it did in the recorded run.
         this.time = Math.max(this.time, this.toolsListedAt[server] ?? this.time);
@@ -230,7 +231,7 @@ export async function replayFixture(f: Fixture, opts: ReplayOptions = {}): Promi
       await mkdir(cfg.KB_DIR, { recursive: true });
       await writeFile(join(cfg.KB_DIR, MENU_ITEM_FILE), JSON.stringify(f.menuItems), 'utf8');
     }
-    const orchestrator = new AgentOrchestrator({ cfg, llm: opts.llm ?? run.llm(), mcp: run.mcp(), mcpServers: f.mcpServers, odata: run.odata(), ...(run.clock() ? { clock: run.clock() } : {}) });
+    const orchestrator = new AgentOrchestrator({ cfg, llm: opts.llm ?? run.llm(), mcp: run.mcp(f.liveBrowser), mcpServers: f.mcpServers, odata: run.odata(), ...(run.clock() ? { clock: run.clock() } : {}) });
     const result = await orchestrator.runTestCase(structuredClone(f.testCase));
     if (strict) {
       if (run.unused('model')) divergences.push(`${run.unused('model')} recorded model answer(s) were not used`);

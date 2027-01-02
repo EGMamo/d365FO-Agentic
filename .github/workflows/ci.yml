@@ -38,6 +38,13 @@ jobs:
       - name: Build and test
         run: npm test
 
+      - name: Exercise company checks with the pinned Playwright MCP server
+        if: matrix.node == '24'
+        timeout-minutes: 5
+        run: |
+          npm ci --prefix desktop/runtime --ignore-scripts
+          CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)" node scripts/company-smoke.mjs
+
   # Check pull requests too, so vulnerable dependency changes cannot bypass this gate.
   audit:
     runs-on: ubuntu-latest

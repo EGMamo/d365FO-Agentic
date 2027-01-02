@@ -38,6 +38,7 @@ interface Recording {
   config: Partial<AppConfig>;
   mcpServers: string[];
   /** What each server listed as its tools, once per case. */
+  liveBrowser?: boolean;
   tools: Record<string, McpToolDescriptor[]>;
   /** When each server's tool list came back (ms from the start of the case): the case's time budget starts after it. */
   toolsListedAt?: Record<string, number>;

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { FORMS_IN_PAGE, readForms, type PageForm } from '../d365fo/opened-pages.js';
 import type { StepResult, TestCase } from '../testing/types.js';
 import { iterationCount } from '../core/iterations.js';
-import { allowedHosts } from '../d365fo/environment.js';
+import { allowedHosts, hostOf } from '../d365fo/environment.js';
 import { dataFileFor, needsLookup, readSpecFingerprint, replayDataKeys, specFileName, type ReplayProjectConfig } from './spec.js';
 
 /**
@@ -147,13 +147,24 @@ const WAIT_FOR_D365 = `const __wait = async (page, timeout = 120000) => {
  * Stops a step on a page outside the allowed hosts, asked from the browser before the step, after each navigation and
  * around each wait. Written without the URL global, which the sandbox may not expose.
  */
-const ON_SITE = `const __onSite = () => {
-  const href = String(page.url()).replace(/^blob:/i, '');
+const ON_SITE = `const __onSite = (address = page.url()) => {
+  const href = String(address).replace(/^blob:/i, '');
   if (/^(?:about|chrome-error):/i.test(href)) return;
   const authority = /^https?:\\/\\/([^\\/\\\\?#]*)/i.exec(href);
   const host = authority ? authority[1].slice(authority[1].lastIndexOf('@') + 1).replace(/:\\d*$/, '').replace(/\\.$/, '').toLowerCase() : '';
   if (!host || !hosts.some((h) => h.startsWith('*.') ? host === h.slice(2) || host.endsWith(h.slice(1)) : host === h)) {
     throw new Error("The browser is on '" + host + "', which this run may not use.");
+  }
+  if (company && host === fno) {
+    const address = href.split('#')[0];
+    const query = address.indexOf('?');
+    if (query >= 0) for (const pair of address.slice(query + 1).split('&')) {
+      const eq = pair.indexOf('=');
+      const key = decodeURIComponent(eq === -1 ? pair : pair.slice(0, eq));
+      if (key.toLowerCase() !== 'cmp') continue;
+      const value = eq === -1 ? '' : decodeURIComponent(pair.slice(eq + 1).split('+').join(' '));
+      if (value.toLowerCase() !== company.toLowerCase()) throw new Error('Replay stopped outside approved legal entity ' + company);
+    }
   }
 };
 const pages = [];
@@ -209,14 +220,16 @@ const EXPECT = `const expect = (target) => {
  * address. It returns the captured variables, which later steps read, and the page after each action (every recorded
  * action is followed by waitForD365), also when the step fails. See `readStepResult`.
  */
-export function replayStepCode(lines: string[], data: Record<string, string>, vars: Record<string, string>, baseUrl: string, hosts = allowedHosts({ D365_BASE_URL: baseUrl })): string {
-  const base = baseUrl.replace(/\/?$/, '/');
-  const body = lines.join('\n').replace(/\bpage\.goto\(/g, '__goto(');
+export function replayStepCode(lines: string[], data: Record<string, string>, vars: Record<string, string>, baseUrl: string, hosts = allowedHosts({ D365_BASE_URL: baseUrl }), company?: string): string {
+  const base = baseUrl.split(/[?#]/)[0].replace(/\/?$/, '/');
+  const body = lines.join('\n__onSite();\n').replace(/\bpage\.goto\(/g, '__goto(');
   return `async (page) => {
 const data = ${JSON.stringify(data)};
 const vars = ${JSON.stringify(vars)};
 const hosts = ${JSON.stringify(hosts)};
-const __goto = async (url, options) => { await page.goto(/^[a-z][a-z0-9+.-]*:/i.test(String(url)) ? String(url) : ${JSON.stringify(base)} + String(url).replace(/^\\.?\\//, ''), options); __onSite(); await seePage(true); };
+const company = ${JSON.stringify(company ?? '')};
+const fno = ${JSON.stringify(hostOf(baseUrl) ?? '')};
+const __goto = async (url, options) => { const target = /^[a-z][a-z0-9+.-]*:/i.test(String(url)) ? String(url) : ${JSON.stringify(base)} + String(url).replace(/^\\.?\\//, ''); if (company) __onSite(target); await page.goto(target, options); __onSite(); await seePage(true); };
 const setTimeout = (fn, ms) => { page.waitForTimeout(ms || 0).then(fn); };
 ${WAIT_FOR_D365}
 ${ON_SITE}
@@ -258,14 +271,14 @@ export interface ReplayOutcome {
 }
 
 /** Runs the recorded setup and steps in order until a step cannot be replayed. Never calls a model. */
-export async function replayRecordedSteps(tc: TestCase, plan: ReplayPlan, baseUrl: string, runCode: RunCode, signal?: AbortSignal, hosts?: string[]): Promise<ReplayOutcome> {
+export async function replayRecordedSteps(tc: TestCase, plan: ReplayPlan, baseUrl: string, runCode: RunCode, signal?: AbortSignal, hosts?: string[], company = tc.legalEntity): Promise<ReplayOutcome> {
   const replayed: StepResult[] = [];
   let vars: Record<string, string> = {};
   let changed = false;
   const run = async (lines: string[]): Promise<string | undefined> => {
     signal?.throwIfAborted();
     changed = true;
-    const res = await runCode(replayStepCode(lines, plan.data, vars, baseUrl, hosts));
+    const res = await runCode(replayStepCode(lines, plan.data, vars, baseUrl, hosts, company));
     if (!res.ok) return res.error;
     vars = { ...vars, ...res.vars };
     return undefined;

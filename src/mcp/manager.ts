@@ -37,7 +37,10 @@ export interface McpToolDescriptor {
 }
 
 /** The part of the manager a test run uses: what an eval recording wraps and a replay stands in for. */
-export type McpTools = Pick<McpManager, 'listTools' | 'callTool'>;
+export type McpTools = Pick<McpManager, 'listTools' | 'callTool'> & {
+  /** Set by transports that drive an actual browser. Recorded responses have no live page to query. */
+  readonly liveBrowser?: boolean;
+};
 
 /**
  * How a stdio server is started. Outside Windows it goes through `shield.js`, which keeps the terminal's Ctrl+C
@@ -65,6 +68,7 @@ export function stdioLaunch(
  * shutdown of all servers at process exit.
  */
 export class McpManager {
+  readonly liveBrowser = true;
   private clients = new Map<string, Client>();
   private specs = new Map<string, McpServerSpec>();
 

@@ -110,6 +110,8 @@ describe('checkNavigation', () => {
 
   it('keeps company deep links inside the test legal entity', () => {
     assert.equal(checkNavigation(cfg, `${BASE}/?cmp=usmf&mi=x`), undefined);
+    assert.match(checkNavigation(cfg, `${BASE}/?cmp=USMF&CMP=DEMF`) ?? '', /DEMF/);
+    assert.ok(checkNavigation(cfg, `${BASE}/?cmp=`));
     assert.match(checkNavigation(cfg, `${BASE}/?cmp=DEMF`) ?? '', /company 'DEMF'.*'USMF'/);
     assert.equal(checkNavigation(cfg, `${BASE}/?cmp=DEMF`, 'DEMF'), undefined, 'per-test legal entity wins');
     assert.match(checkNavigation(cfg, `${BASE}/?cmp=USMF`, 'DEMF') ?? '', /USMF.*'DEMF'/);
