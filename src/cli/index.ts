@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { Command, InvalidArgumentError } from 'commander';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { describeSuggestions, parameterSuggestions } from '../core/suggestions.js';
@@ -508,7 +508,6 @@ program
   .action(async (opts: { input: string; output: string }) => {
     const raw = await import('node:fs').then((m) => m.promises.readFile(resolve(opts.input), 'utf8'));
     const results = checkResults(JSON.parse(raw));
-    await mkdir(resolve(opts.output), { recursive: true });
     const paths = await writeReports(resolve(opts.output), results);
     console.log(`Reports:\n  ${paths.html}\n  ${paths.json}\n  ${paths.junit}`);
   });
