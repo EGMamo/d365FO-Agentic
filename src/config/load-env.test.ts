@@ -41,7 +41,7 @@ test('a profile can be named by its permanent id, and an AI model by id or name'
 
 });
 
-test('both saved-result commands use permanent IDs even across renames and name reuse', async (t) => {
+test('saved reports cannot select the credential profile', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'up-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const profiles = new ProfileStore(home);
@@ -59,20 +59,17 @@ test('both saved-result commands use permanent IDs even across renames and name 
   await profiles.write(id, [], 'create');
   const env = { D365FO_AGENT_HOME: home };
   const input = join(dir, 'results.json');
+  assert.equal(selectProfile({ ...env, D365FO_WRITE_PROFILE_ID: id }, ['upload', '--profile', id]).name, 'Renamed');
   const commands = [['upload', '--input', input], ['save-parameters', '--input=' + input]];
   for (const argv of commands) {
-    assert.deepEqual(selectProfile(env, argv), { name: 'Renamed', source: 'run' });
-    assert.equal(selectProfile({ ...env, D365FO_PROFILE: 'B' }, argv).name, 'Renamed');
-    assert.equal(selectProfile(env, [...argv, '--profile', 'B']).name, 'B');
+    assert.deepEqual(selectProfile(env, argv), { name: 'B', source: 'ui' });
+    assert.equal(selectProfile({ ...env, D365FO_PROFILE: 'A' }, argv).name, 'A');
+    assert.equal(selectProfile(env, [...argv, '--profile', 'Renamed']).name, 'Renamed');
   }
-  await profiles.delete('Renamed');
-  for (const argv of commands) assert.deepEqual(selectProfile(env, argv), { source: 'run', missing: id });
-  await writeFile(metadata, JSON.stringify({ profile: 'A' }));
-  for (const argv of commands) assert.equal(selectProfile(env, argv).name, 'A');
-  await writeFile(metadata, '{');
-  for (const argv of commands) assert.match(selectProfile(env, argv).error!, /meta.json/);
-  await writeFile(metadata, JSON.stringify({ profile: null, profileId: null }));
-  for (const argv of commands) assert.equal(selectProfile(env, argv).name, 'B');
+  for (const content of ['{', JSON.stringify({ profile: 'A' }), JSON.stringify({ profileId: 'deleted' })]) {
+    await writeFile(metadata, content);
+    for (const argv of commands) assert.equal(selectProfile(env, argv).name, 'B');
+  }
   assert.equal(selectProfile(env, ['run']).name, 'B', 'other commands keep using the profile picked in the app');
 });
 

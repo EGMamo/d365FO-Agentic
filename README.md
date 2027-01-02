@@ -87,7 +87,7 @@ To start in the middle of a chain of cases, add `--values-from <results.json>` o
 
 The Tests page and CLI both read visible `.json` files with names of 1–80 letters, digits, dots, dashes or underscores before the extension. Hidden files and other filenames are ignored. A folder run stops if a case file is invalid or two cases share an ID. You can still run specific valid cases with `--case A,B`. If either ID is missing or ambiguous, the run stops before executing any cases.
 
-An explicit `--profile` selects an environment by name or permanent ID. The shared AI connection still applies. Process environment variables override saved settings. The setup check reports overrides. Without an active profile, the CLI can read `.env` (see [.env.example](.env.example)).
+An explicit `--profile` selects an environment by name or permanent ID. The shared AI connection still applies. Process environment variables override saved settings. The setup check reports overrides. Use [.env.example](.env.example) as a reference for process variables. Configure endpoints, company, model, paths and safety settings in Settings or the process environment. The working folder’s `.env` accepts only selected credentials and tuning options. Migrate company, diagnostic mode and disabled tracing before running.
 
 ## Existing installations
 

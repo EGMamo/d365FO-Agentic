@@ -80,7 +80,8 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       return;
     }
     if (request !== results.request) return;
-    const { rows, source, rerun, suggestions = [], publishBlock, uploadBlock, caseHistory = {} } = detail;
+    const { rows, source, rerun, suggestions = [], publishBlock: reason, uploadBlock, caseHistory = {} } = detail;
+    const publishBlock = reason || (meta && !meta.destination ? 'This report has no recorded Azure destination. Run the tests again with the intended Azure project before publishing.' : '');
     if (!meta && !rows.length) {
       const running = run.current?.kind === 'run' && !run.current.settled;
       box.replaceChildren(el('div', { class: 'empty' },
@@ -90,13 +91,14 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       ));
       return;
     }
-    const owner = state.profiles.find((p) => meta?.profileId ? p.id === meta.profileId : p.name === meta?.profile);
+    const owner = state.profiles.find((p) => meta?.profileId ? p.id === meta.profileId : p.name.toLowerCase() === meta?.profile?.toLowerCase());
     const missingOwner = (meta?.profileId || meta?.profile) && !owner;
+    const needsProfile = !state.activeId || (owner && owner.id !== state.activeId);
     const ownerNotice = missingOwner
       ? el('div', { class: 'callout info' }, 'The original environment was deleted. You can still review the reports. Uploads and parameter saves are unavailable.')
-      : null;
+      : needsProfile ? el('div', { class: 'callout info' }, owner ? 'Select ' + owner.name + ' in Settings to publish this run.' : 'Select an environment in Settings to upload or save parameters.') : null;
     // Capture the ID with the label shown in the dialog, even for a CLI run without an owner.
-    const destination = owner ?? { name: state.active || 'the current settings', id: state.activeId ?? null };
+    const destination = { name: state.active, id: state.activeId };
     const head = el('div', {},
       el('h2', { style: 'margin:0' }, meta ? new Date(meta.startedAt).toLocaleString() : 'Latest results'),
       meta ? el('div', { class: 'muted' }, [
@@ -112,7 +114,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       { class: 'actions' },
       failedCount ? el('button', { class: 'primary', onclick: (e) => busy(e.currentTarget, () => rerunFailed(meta, rerun)) }, `Rerun ${plural(failedCount, 'case')}`) : null,
       meta && rows.length ? el('button', { onclick: (e) => busy(e.currentTarget, () => compareRun(meta)) }, 'Compare with previous') : null,
-      meta && !missingOwner && !uploadBlock && !publishBlock && meta.mode !== 'dry-run' && !['completed', 'publishing', 'uncertain'].includes(meta.publishState) && rows.some((r) => !r.interrupted)
+      meta && !needsProfile && !missingOwner && !uploadBlock && !publishBlock && meta.mode !== 'dry-run' && !['completed', 'publishing', 'uncertain'].includes(meta.publishState) && rows.some((r) => !r.interrupted)
         ? el('button', { onclick: (e) => busy(e.currentTarget, () => uploadRun(meta, destination, source?.plan)) }, meta.publishState === 'partial' ? 'Resume upload' : meta.upload ? 'Upload again' : 'Upload to Azure DevOps')
         : null,
       el('span', { class: 'spacer' }),
@@ -133,7 +135,7 @@ export function createResultsPage({ state, run, showTab, startJob }) {
       el('a', { href: meta.upload.url, target: '_blank', rel: 'noopener' }, meta.upload.runId ? `run #${meta.upload.runId}` : 'run'),
       ` on ${new Date(meta.upload.at).toLocaleString()}.`,
     ) : null;
-    const params = !missingOwner && !publishBlock && suggestions.length
+    const params = !needsProfile && !missingOwner && !publishBlock && suggestions.length
       ? el(
           'div',
           { class: 'callout info' },

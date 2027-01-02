@@ -416,6 +416,7 @@ describe('run management', () => {
 });
 
 describe('test-case editor, run history and upload', () => {
+  const azure = [{ key: 'AZDO_ORG_URL', value: 'https://dev.azure.com/org' }, { key: 'AZDO_PROJECT', value: 'p' }];
   // Fake CLI: `run` writes a results.json like the real one, `upload` prints the line the real one prints.
   const FAKE_CLI = [
     "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
@@ -430,6 +431,7 @@ describe('test-case editor, run history and upload', () => {
     "} else if (args[0] === 'upload') {",
     "  console.log('INPUT ' + args[2] + ' PLAN ' + (args[4] ?? '-'));",
     "  console.log('UPLOAD_PROFILE ' + process.env.D365FO_PROFILE);",
+    "  console.log('PIN ' + process.argv[process.argv.indexOf('--profile')+1] + ' ' + process.env.D365FO_WRITE_PROFILE_ID);",
     "  console.log('Uploaded run #42: https://dev.azure.com/org/p/_testManagement/runs?runId=42');",
     "} else if (args[0] === 'save-parameters') {",
     "  console.log('SAVE_INPUT ' + args[2] + ' CONFIRMED ' + args.includes('--yes'));",
@@ -486,12 +488,15 @@ describe('test-case editor, run history and upload', () => {
   });
 
   it('keeps each finished run in the history and uploads one to Azure DevOps on request', async () => {
+    assert.equal((await hcall('/api/profiles', { method: 'POST', body: JSON.stringify({ name: 'History', entries: azure }) })).status, 201);
+    assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'History' }) })).status, 200);
     assert.equal((await hcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases' }) })).status, 200);
     await waitFor((r) => r.status === 'failed' && r.lines.some((l: string) => l.startsWith('Saved to run history')));
     const runs = (await (await hcall('/api/history')).json()) as any[];
     assert.equal(runs.length, 1);
     assert.deepEqual(runs[0].totals, { total: 2, passed: 1, failed: 1, blocked: 0, skipped: 0 });
     const id = runs[0].id;
+    await new RunHistory(async () => join(dir, 'reports', runs[0].profileId)).update(id, { destination: 'https://dev.azure.com/org/p' });
     const detail = (await (await hcall(`/api/history/${id}`)).json()) as any;
     for (const r of detail.rows) {
       assert.deepEqual(detail.caseHistory[`${r.testCaseId}#${r.iteration?.row ?? 1}#${r.testPointId ?? ''}#${r.company ?? ''}`].outcomes.map((o: any) => [o.runId, o.outcome]), [[id, r.outcome]]);
@@ -529,18 +534,26 @@ describe('test-case editor, run history and upload', () => {
     assert.deepEqual(await (await hcall('/api/history')).json(), []);
   });
 
-  it('uploads a run with the profile it belongs to, not the one in use now, and keeps each profile\'s runs apart', async () => {
-    for (const name of ['Alpha', 'Beta']) assert.equal((await hcall('/api/profiles', { method: 'POST', body: JSON.stringify({ name, entries: [] }) })).status, 201);
+  it('requires the original environment to be active, and keeps each profile\'s runs apart', async () => {
+    for (const name of ['Alpha', 'Beta']) assert.equal((await hcall('/api/profiles', { method: 'POST', body: JSON.stringify({ name, entries: azure }) })).status, 201);
     assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'Alpha' }) })).status, 200);
     assert.equal((await hcall('/api/run', { method: 'POST', body: JSON.stringify({ source: 'local', local: 'cases' }) })).status, 200);
     await waitFor((r) => r.status === 'failed' && r.lines.some((l: string) => l.startsWith('Saved to run history')));
     const [run] = (await (await hcall('/api/history')).json()) as any[];
     assert.equal(run.profile, 'Alpha');
     assert.ok(run.profileId);
+    await new RunHistory(async () => join(dir, 'reports', run.profileId)).update(run.id, { destination: 'https://dev.azure.com/org/p' });
     assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'Beta' }) })).status, 200);
+    for (const action of ['upload', 'parameters']) {
+      const wrong = await hcall('/api/history/' + run.id + '/' + action, { method: 'POST', body: JSON.stringify({ profileId: run.profileId }) });
+      assert.equal(wrong.status, 400);
+      assert.match(await wrong.text(), /original environment .*Alpha/);
+    }
+    assert.equal((await hcall('/api/active', { method: 'POST', body: JSON.stringify({ name: 'Alpha' }) })).status, 200);
     assert.equal((await hcall(`/api/history/${run.id}/upload`, { method: 'POST', body: JSON.stringify({}) })).status, 200);
     const up = await waitFor((r) => r.kind === 'upload' && r.status === 'passed');
     assert.match(up.lines.join('\n'), /UPLOAD_PROFILE Alpha/);
+    assert.ok(up.lines.includes('PIN ' + run.profileId + ' ' + run.profileId));
     // Renamed profile: the run still finds it by id.
     assert.equal((await hcall('/api/profiles/Alpha', { method: 'PATCH', body: JSON.stringify({ name: 'Alpha 2' }) })).status, 200);
     assert.equal((await hcall(`/api/history/${run.id}/upload`, { method: 'POST', body: JSON.stringify({}) })).status, 200);
@@ -721,6 +734,7 @@ describe('OpenAPI integration endpoint', () => {
       await new Promise((res) => setTimeout(res, 20));
     }
     assert.equal(runs.length, 1);
+    await new RunHistory(async () => join(dir, 'reports', runs[0].profileId)).update(runs[0].id, { destination: 'https://dev.azure.com/org/p' });
     assert.equal(((await (await tcall(`/results?run=${runs[0].id}`)).json()) as any).totals.total, 2);
     assert.equal((await tcall('/history/20990101-000000-1/upload', { method: 'POST', body: '{}' })).status, 404);
     assert.equal((await tcall(`/history/${runs[0].id}/upload`, { method: 'POST', body: JSON.stringify({ plan: '5' }) })).status, 200);
@@ -824,7 +838,7 @@ describe('atomic job reservations and native tool approval', () => {
       { testCaseId: 'TC-2', title: 'Two', outcome: 'failed', steps: [], durationMs: 1 },
     ]));
     savedId = (await new RunHistory(async () => reportDir).record({
-      profile: 'Alpha', profileId, mode: 'live', status: 'failed', args: ['run', '--local', 'cases'], startedAt: new Date(Date.now() - 5000).toISOString(),
+      profile: 'Alpha', profileId, destination: 'https://dev.azure.com/example/Finance', mode: 'live', status: 'failed', args: ['run', '--local', 'cases'], startedAt: new Date(Date.now() - 5000).toISOString(),
     }, 41)).id;
     for (const id of ['TC-1', 'TC-2']) await new TestCaseFiles(dir).save('cases', { id, title: id, steps: [{ action: 'Read a list' }] });
     await writeFile(join(dir, 'cli.mjs'), [
@@ -981,6 +995,19 @@ describe('atomic job reservations and native tool approval', () => {
     assert.equal((await call(`/api/history/${savedId}/upload`, 'POST', {})).status, 400);
     const dry = await (await call(`/api/history/${savedId}`)).json() as any;
     assert.deepEqual(dry.suggestions, []);
+  });
+
+  it('rejects a missing destination before requesting approval or starting either write', async () => {
+    await new RunHistory(async () => reportDir).update(savedId, { destination: undefined });
+    let prompts = 0;
+    await start(async () => { prompts++; return false; });
+    for (const route of ['tools/history/' + savedId + '/upload', 'api/history/' + savedId + '/parameters']) {
+      const response = await call('/' + route, 'POST', {});
+      assert.equal(response.status, 400);
+      assert.match(await response.text(), /no recorded Azure destination/);
+    }
+    assert.equal(prompts, 0);
+    await assert.rejects(readFile(join(dir, 'spawned.log')), { code: 'ENOENT' });
   });
 
   it('checks both ownerless write destinations before spawning a command', async () => {

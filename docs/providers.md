@@ -35,7 +35,7 @@ Chat uses the same provider interface as the runner; it supports text and native
 - **Usage meter.** After each turn the model gets one short message of its own after the tool results, which stay unchanged, for example `[Run budget] Turn 18 of 42, 61K of 120K tokens, about $0.84, 3m 10s of 9m.`, so it can pace itself instead of running into the limit. The system prompt says where the line comes from. Calls the run refused or held do not use a turn, so the turn count can stay the same for a few calls while the tokens go up. The tokens are the ones `AGENT_MAX_TOKENS_PER_TEST` counts, and the cost is left out when there is no price. Set `AGENT_USAGE_METER=false` to turn it off, for example if a small gateway model reacts badly to it. The idea comes from Microsoft Research's Freehand harness; its paper did not measure the meter on its own, so compare a few live cases with it on and off.
 - A **safety refusal** from the model ends a test case as blocked, with the reason, and Chat says the model declined.
 
-For the CLI, use `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN`, `LLM_API_FORMAT` (`anthropic` or `openai`) and `LLM_MODEL` in `.env`. Real process variables always take precedence.
+For the CLI, use `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN`, `LLM_API_FORMAT` (`anthropic` or `openai`) and `LLM_MODEL` in the process environment or configure the shared connection in Settings. A working-folder `.env` cannot select a gateway or model. Keep the credential with its endpoint. Real process variables always take precedence.
 
 ## When a company gateway does not connect
 

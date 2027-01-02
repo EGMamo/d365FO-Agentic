@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { describeSuggestions, parameterSuggestions } from '../core/suggestions.js';
 import { retirementDate, retirementWarning } from '../llm/models.js';
-import { activeModel, loadConfig, validateForRun } from '../config/index.js';
+import { activeModel, loadConfig, parseConfig, validateForRun } from '../config/index.js';
 import { dotenvFileProblems } from '../config/dotenv-check.js';
 import { AzureDevOpsClient } from '../devops/client.js';
 import { azdoAuthMode, azLogin, azTokenProblem } from '../devops/auth.js';
@@ -20,10 +20,10 @@ import { checkPlaywrightBrowser } from '../mcp/playwright-browser.js';
 import { ANTHROPIC_DEFAULT_BASE_URL, checkAnthropicEndpoint, normalizeAnthropicBaseUrl } from '../llm/endpoint.js';
 import { normalizeOpenAiBaseUrl } from '../llm/openai.js';
 import { allowedHosts, assertSafeEnvironment, describeEnvironment } from '../d365fo/environment.js';
-import { environmentForChild, lockedKeys, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
+import { pendingMigration, requireNetworkSettings, requireEvalDirectory, requireMigratedSettings, environmentForChild, lockedKeys, modelSelection, overriddenKeys, profileSelection } from '../config/load-env.js';
 import { lockedMessage } from '../profiles/secrets.js';
 import { checkResults } from '../reporting/results-file.js';
-import { readSavedResults } from '../reporting/saved.js';
+import { readSavedResults as loadSavedResults } from '../reporting/saved.js';
 import { agentHome } from '../profiles/paths.js';
 import { ProfileError } from '../profiles/store.js';
 import { DEFAULT_PORT, findRunningUi, startUiServer } from '../ui/server.js';
@@ -46,13 +46,20 @@ program
   .version('0.1.0')
   .option('--profile <name>', 'Use an environment profile (name or permanent id)');
 
+program.hook('preAction', (_program, command) => {
+  if (['run', 'replay', 'session-login', 'd365-data-login', 'devops-login', 'discover', 'upload', 'save-parameters'].includes(command.name())) {
+    requireMigratedSettings();
+  }
+});
+
 program
   .command('doctor')
   .description('Validate configuration and MCP server connectivity')
   .option('--probe', 'Also ask the F&O server whether the saved session is still accepted (one HTTP request, no browser)')
   .action(async (opts: { probe?: boolean }) => {
-    const cfg = loadConfig();
+    const cfg = parseConfig(process.env);
     const issues = validateForRun(cfg);
+    if (pendingMigration.length) issues.push('Move these .env settings to a saved profile or the process environment: ' + pendingMigration.join(', '));
     for (const p of dotenvFileProblems()) issues.push(p.message);
     for (const key of lockedKeys) issues.push(lockedMessage(key));
     console.log(profileSelection.name ? `Settings profile: ${profileSelection.name}` : 'Settings profile: none (using .env)');
@@ -60,6 +67,8 @@ program
       console.log(`  WARNING: ${overriddenKeys.join(', ')} ${overriddenKeys.length === 1 ? 'is' : 'are'} also set in this computer's environment, and that value is used instead of the one in ${profileSelection.name ? 'the profile' : '.env'}.`);
     }
     console.log(`Network: ${network.proxy ? `proxy ${redactProxy(network.proxy)}` : 'direct (no HTTPS_PROXY)'}; ${network.systemCertificates} certificate(s) added from the system store`);
+    // Even without --probe, doctor can contact the configured model endpoint.
+    requireNetworkSettings();
     for (const note of network.notes) console.log(`  NOTE: ${note}`);
     console.log(`LLM provider: ${cfg.LLM_PROVIDER} (${activeModel(cfg)})`);
     const retiring = retirementWarning(activeModel(cfg));
@@ -209,7 +218,7 @@ program
     console.log('Sign in yourself (MFA included), wait for the F&O dashboard, then close the browser window to save.');
     const saved = await interactiveSessionLogin(cfg, out);
     console.log(`\nSession saved to ${saved} (owner-only, gitignored by default; it grants access to your account, so keep it private).`);
-    console.log(`Set D365_STORAGE_STATE=${out} in .env to use it. Run \`doctor\` to check it later.`);
+    console.log(`Set D365_STORAGE_STATE=${out} in your saved profile or process environment to use it. Run \`doctor\` to check it later.`);
   });
 
 program
@@ -450,9 +459,10 @@ program
   .option('--note <text>', 'Why the expected verdict is right, for whoever reads the fixture later')
   .option('--force', 'Replace a fixture of the same name')
   .action(async (input: string, opts: { expect: string; out?: string; terms?: string; keep: string[]; id?: string; note?: string; force?: boolean }) => {
+    requireEvalDirectory(opts.out);
     let cfg: Partial<ReturnType<typeof loadConfig>> = {};
     try {
-      cfg = loadConfig();
+      cfg = parseConfig(process.env);
     } catch {
       // Settings are only used to look for secret values; scrubbing works without them.
     }
@@ -472,6 +482,7 @@ program
   .option('--with-model', 'Let the configured model drive each case again against the recorded pages (uses model calls) and report its accuracy')
   .option('--json <file>', 'Also write the report as JSON')
   .action(async (opts: { fixtures?: string; withModel?: boolean; json?: string }) => {
+    requireEvalDirectory(opts.fixtures);
     const dir = resolve(opts.fixtures ?? fixtureDir());
     let llmOpts = {};
     if (opts.withModel) {
@@ -502,12 +513,30 @@ program
     console.log(`Reports:\n  ${paths.html}\n  ${paths.json}\n  ${paths.junit}`);
   });
 
+async function readSavedResults(input: string, legacyLive = false) {
+  const saved = await loadSavedResults(input, legacyLive);
+  const expected = process.env.D365FO_WRITE_PROFILE_ID;
+  if (expected) {
+    const { meta } = saved;
+    const destination = process.env.D365FO_WRITE_DESTINATION;
+    if (!profileSelection.name || expected !== loadConfig().PROFILE_ID ||
+        (meta?.profileId ? meta.profileId !== expected : meta?.profile && meta.profile.toLowerCase() !== profileSelection.name.toLowerCase())) {
+      throw new ProfileError('The saved run or selected environment changed. Review the destination again.');
+    }
+    if (destination !== undefined && (!destination || destination !== new AzureDevOpsClient(loadConfig()).destination)) {
+      throw new ProfileError('The approved Azure project changed. Review the destination again.');
+    }
+  }
+  return saved;
+}
+
 /** A missing owner is never permission to write to the active project or a fallback .env. */
 function savedResultConfig() {
   if (profileSelection.error) throw new ProfileError(profileSelection.error);
   if (profileSelection.missing !== undefined) {
     throw new ProfileError(`The environment for this run (${profileSelection.missing}) is unavailable. Check the saved run or select a destination with --profile.`);
   }
+  if (!profileSelection.name) throw new ProfileError('Select the destination in Settings or with --profile before writing saved results.');
   return loadConfig();
 }
 
@@ -521,7 +550,7 @@ program
     const cfg = savedResultConfig();
     const client = new AzureDevOpsClient(cfg);
     const { results, meta, dir } = await readSavedResults(opts.input, opts.legacyLive);
-    if (meta?.destination && meta.destination !== client.destination) throw new Error('Restore the original Azure project before uploading.');
+    if (!meta?.destination || meta.destination !== client.destination) throw new Error('Restore the original Azure project before uploading.');
     if (meta?.source?.source === 'devops' && results.some(row => !row.testPointId)) throw new Error('A planned result is missing its Azure test point.');
     const planId = opts.plan ?? (meta?.source?.source === 'devops' ? meta.source.plan : cfg.AZDO_TEST_PLAN_ID);
     if (!planId) throw new Error('--plan or AZDO_TEST_PLAN_ID is required');
@@ -565,7 +594,7 @@ program
     const cfg = savedResultConfig();
     const file = opts.input ?? join(resolve(cfg.REPORT_DIR), 'results.json');
     const { results, meta } = await readSavedResults(file, opts.legacyLive);
-    if (meta?.destination && meta.destination !== new AzureDevOpsClient(cfg).destination) throw new Error('Restore the original Azure project before saving parameters.');
+    if (!meta?.destination || meta.destination !== new AzureDevOpsClient(cfg).destination) throw new Error('Restore the original Azure project before saving parameters.');
     const only = (opts.case ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     const list = parameterSuggestions(results, only);
     if (!list.length) {

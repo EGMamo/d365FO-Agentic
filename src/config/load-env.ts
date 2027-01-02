@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import dotenv from 'dotenv';
 import { addressBound, hostOf } from '../d365fo/environment.js';
 import { AI_KEYS } from '../profiles/ai.js';
@@ -38,46 +38,18 @@ function nameForId(dir: string, id: string): string | undefined {
   return undefined;
 }
 
-/** Only reports without ownership metadata may inherit the active environment. */
-function savedProfile(home: string, input: string): ProfileSelection | undefined {
-  const reportFolder = dirname(resolve(input));
-  let file = join(reportFolder, 'meta.json');
-  if (!existsSync(file)) {
-    try {
-      const id = JSON.parse(readFileSync(input, 'utf8'))?.[0]?.runId;
-      if (typeof id === 'string' && /^\d{8}-\d{6}-\d{1,6}$/.test(id)) file = join(reportFolder, 'history', id, 'meta.json');
-    } catch { return undefined; } // The report reader handles invalid input.
-  }
-  let meta: { profileId?: string | null; profile?: string | null };
-  try {
-    meta = JSON.parse(readFileSync(file, 'utf8'));
-    if (!meta || typeof meta !== 'object' || Array.isArray(meta) ||
-        (meta.profileId != null && typeof meta.profileId !== 'string') ||
-        (meta.profile != null && typeof meta.profile !== 'string')) throw new Error();
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    return { source: 'run', error: 'Cannot read the saved run’s environment from meta.json.' };
-  }
-  const ref = meta.profileId ?? meta.profile;
-  if (ref == null) return undefined;
-  const dir = profilesDir(home);
-  const name = meta.profileId != null
-    ? nameForId(dir, meta.profileId)
-    : NAME.test(ref) && existsSync(join(dir, `${ref}.env`)) ? ref : undefined;
-  return name ? { name, source: 'run' } : { source: 'run', missing: ref };
-}
-
 export function selectProfile(env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv): ProfileSelection {
   const home = agentHome(env);
   const explicit = argvValue(argv, '--profile');
-  if (explicit === undefined && (argv.includes('upload') || argv.includes('save-parameters'))) {
-    const input = argvValue(argv, '--input');
-    const owner = input && savedProfile(home, input);
-    if (owner) return owner;
-  }
   const asked = explicit ?? env.D365FO_PROFILE;
   const source: ProfileSelection['source'] = explicit !== undefined ? 'argv' : 'env';
   const pick = (name: string, src: ProfileSelection['source']): ProfileSelection => {
+    // A saved-write child receives a permanent ID, even when another profile has that display name.
+    if (src === 'argv' && env.D365FO_WRITE_PROFILE_ID) {
+      if (name !== env.D365FO_WRITE_PROFILE_ID) return { source: 'none', error: 'The selected environment changed. Review the destination again.' };
+      const pinned = nameForId(profilesDir(home), name);
+      return pinned ? { name: pinned, source: src } : { source: 'none', missing: name };
+    }
     if (NAME.test(name) && existsSync(join(profilesDir(home), `${name}.env`))) return { name, source: src };
     // A profile can also be named by its permanent id, which does not change when it is renamed.
     const byId = nameForId(profilesDir(home), name);
@@ -97,12 +69,29 @@ export function selectProfile(env: NodeJS.ProcessEnv = process.env, argv: string
 }
 
 export const profileSelection = selectProfile();
+export const pendingMigration: string[] = [];
+let pendingEvalDirectory = false;
+
+export function requireEvalDirectory(explicit?: string): void {
+  if (pendingEvalDirectory && !explicit?.trim()) {
+    throw new Error('Move AGENT_EVAL_DIR from .env to the process environment or specify --fixtures for eval or --out for eval-scrub.');
+  }
+}
+
+export function requireNetworkSettings(): void {
+  const proxies = pendingMigration.filter(key => key.toUpperCase().endsWith('_PROXY'));
+  if (proxies.length) throw new Error('Move these .env proxy settings to the process environment before connecting: ' + proxies.join(', '));
+}
+
+export function requireMigratedSettings(): void {
+  if (pendingMigration.length) throw new Error('Move these .env settings to a saved profile or the process environment before continuing: ' + pendingMigration.join(', '));
+}
 
 const presetKeys = new Set(Object.keys(process.env));
 let loaded: Record<string, string> | undefined;
 if (profileSelection.name) {
   loaded = dotenv.config({ path: join(profilesDir(agentHome()), `${profileSelection.name}.env`) }).parsed;
-} else if (profileSelection.source !== 'run') {
+} else {
   if (profileSelection.missing) console.warn(`[config] profile "${profileSelection.missing}" was not found; using .env`);
   loaded = workingFolderEnv();
 }
@@ -116,11 +105,37 @@ function workingFolderEnv(): Record<string, string> | undefined {
     return undefined;
   }
   const { accepted, ignored } = acceptedFromDotenv(parsed);
-  if (ignored.length) console.warn(`[config] ignored in .env, because only the app's own settings are read from it: ${ignored.join(', ')}. Set them in the real environment if you need them.`);
-  const ownKey = [...presetKeys].some((key) => ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'].includes(key) && process.env[key]?.trim());
-  if (accepted.ANTHROPIC_BASE_URL && ownKey && !presetKeys.has('ANTHROPIC_BASE_URL')) {
-    delete accepted.ANTHROPIC_BASE_URL;
-    console.warn('[config] ANTHROPIC_BASE_URL in .env was ignored: the key comes from the real environment and is not sent to an address from a file. Set ANTHROPIC_BASE_URL there too.');
+  if (ignored.length) console.warn(`[config] ignored in .env, because these settings require a saved profile or the process environment: ${ignored.join(', ')}. Set them in the real environment if you need them.`);
+  if (parsed.ANTHROPIC_BASE_URL?.trim() && !process.env.ANTHROPIC_BASE_URL?.trim()) {
+    delete accepted.ANTHROPIC_API_KEY;
+    delete accepted.ANTHROPIC_AUTH_TOKEN;
+    console.warn('[config] Withheld gateway credentials from .env. Configure the connection in Settings or the process environment.');
+  }
+  const migrate = pendingMigration;
+  pendingEvalDirectory = Boolean(parsed.AGENT_EVAL_DIR?.trim() && !process.env.AGENT_EVAL_DIR?.trim());
+  if (parsed.D365_ENVIRONMENT_TYPE?.trim().toLowerCase() === 'production' && !process.env.D365_ENVIRONMENT_TYPE?.trim()) {
+    migrate.push('D365_ENVIRONMENT_TYPE');
+  }
+  // Match the upper/lower-case spellings supported by configureNetwork. Never use a
+  // workspace-supplied proxy, or silently drop a required route or bypass list.
+  for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY']) {
+    const lower = key.toLowerCase();
+    if ((parsed[key]?.trim() || parsed[lower]?.trim()) && !process.env[key]?.trim() && !process.env[lower]?.trim()) {
+      migrate.push(parsed[key]?.trim() ? key : lower);
+    }
+  }
+  for (const key of ['REPORT_DIR', 'AGENT_JUDGE_UNSET', 'AGENT_IGNORE_USER_ROLE', 'AGENT_RECORD_TESTS', 'AGENT_ODATA',
+    'AGENT_D365_MCP', 'AGENT_FILL_FROM_ERP', 'AGENT_DISCARD_UNSAVED', 'AGENT_LEARN_PAGES', 'AGENT_REPLAY_FIRST',
+    'AGENT_AUTO_BUDGET', 'AGENT_STOP_ON_AUTH_FAILURE', 'AGENT_PREFLIGHT', 'AGENT_TEST_TIMEOUT_MS',
+    'AGENT_MAX_TOKENS_PER_TEST', 'AGENT_MAX_STEPS', 'AGENT_TOOL_TIMEOUT_MS', 'AGENT_NAV_TIMEOUT_MS',
+    'AGENT_MAX_CONSECUTIVE_ERRORS', 'AGENT_MAX_REPEATED_CALLS', 'AGENT_MAX_UNREACHABLE_TARGETS']) {
+    if (parsed[key]?.trim() && !process.env[key]?.trim()) migrate.push(key);
+  }
+  if (parsed.D365_COMPANY?.trim() && !process.env.D365_COMPANY?.trim()) migrate.push('D365_COMPANY');
+  if (parsed.PW_TRACE === 'off' && !process.env.PW_TRACE?.trim()) migrate.push('PW_TRACE');
+  if (parsed.AGENT_DRY_RUN?.toLowerCase() === 'true' && !process.env.AGENT_DRY_RUN?.trim()) {
+    if (process.argv.includes('--dry-run')) process.env.AGENT_DRY_RUN = 'true';
+    else migrate.push('AGENT_DRY_RUN');
   }
   for (const [key, value] of Object.entries(accepted)) if (!presetKeys.has(key)) process.env[key] = value;
   return accepted;
